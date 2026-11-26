@@ -1,0 +1,52 @@
+# callssh OS — system.toml
+#
+# This one file describes your whole machine. Edit it, then run:
+#
+#   callssh config check    # validate without changing anything
+#   callssh apply --dry-run # show what would change   (phase 2)
+#   callssh apply           # make it so               (phase 2)
+#
+# Every section is optional except schema_version. Unknown keys are errors,
+# so a typo never silently falls back to a default.
+
+schema_version = 1
+
+[system]
+# IANA zone. Leave it out to keep the current system setting.
+timezone = "Asia/Tehran"
+locale = "en_US.UTF-8"
+# XKB layouts in switch order.
+keyboard_layouts = ["us", "ir"]
+
+[appearance]
+theme = "callssh-dark"
+font = "JetBrainsMono Nerd Font"
+font_size = 11
+gaps = 6
+
+[keybindings]
+# The OS modifier: "super" or "alt". Built-in bindings are written as MOD+...
+modifier = "super"
+
+# Change only what you want different from docs/KEYBINDINGS.md.
+[keybindings.overrides]
+# "terminal.open" = "MOD+Return"
+
+[apps]
+terminal = "foot"
+editor = "nvim"
+browser = "firefox"
+
+[update]
+# stable | testing | nightly
+channel = "stable"
+# Keep this on: it is what makes every update reversible.
+snapshot_before_update = true
+keep_snapshots = 10
+
+# Project workspaces (phase 4). One [[project]] block per project.
+[[project]]
+name = "callssh-os"
+path = "~/code/callssh-os"
+terminals = ["git status", "cargo watch -x test"]
+open_editor = true

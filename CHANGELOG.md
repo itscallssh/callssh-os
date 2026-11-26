@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com),
+versioning: [SemVer](https://semver.org).
+
+## [Unreleased]
+
+## [0.0.1] - 2026-11-27
+### Added
+- `system.toml` schema v1: typed model, strict parser (unknown keys rejected),
+  validator reporting all errors at once.
+- `callssh config path | check | init` with atomic writes and backups.
+- `callssh doctor`: read-only checks for OS, UEFI, btrfs root, required tools
+  and config.
+- Installer (alpha): preflight checks, resumable idempotent steps, dry-run.
+- Docs: vision, architecture, ADRs 0001–0006, keybinding spec, config and CLI
+  reference, roadmap, contributing and release process.
+- CI: fmt, clippy (pedantic), tests, MSRV, shellcheck, Arch Linux container.

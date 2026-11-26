@@ -1,0 +1,68 @@
+<div align="center">
+
+# callssh OS
+
+**The system that remembers your work.**
+
+A keyboard-first Linux desktop for developers, built on Arch Linux and Hyprland,
+designed around one rule: *it never breaks.*
+
+[Vision](docs/VISION.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Keybindings](docs/KEYBINDINGS.md) · [فارسی](docs/fa/README.md)
+
+</div>
+
+> **Status: pre-alpha (phase 0 → 1).** Not ready for daily use. Test only in a
+> virtual machine or on a spare disk.
+
+## Why
+
+Most opinionated Linux setups are a beautiful collection of dotfiles. callssh OS
+is a system with a core:
+
+- **Project workspaces.** One key brings back a project exactly as you left it:
+  terminals, editor, browser profile, window layout. Even after a reboot.
+- **One command palette for everything.** Apps, files, windows, clipboard,
+  settings, and actions inside apps, all a few keystrokes away.
+- **One file describes your machine.** `system.toml` rebuilds your whole setup
+  on a new laptop with one command.
+- **Updates you can't be afraid of.** Every update is preceded by a btrfs
+  snapshot, checked after it lands, and rolled back automatically if it fails.
+  Packages come from a tested callssh repository, not straight from upstream.
+
+## What works today
+
+| Component | State |
+|---|---|
+| `callssh config check / init / path` | ✅ working, tested |
+| `callssh doctor` (read-only health checks) | ✅ working, tested |
+| Installer preflight checks and resumable step runner | ✅ working, tested |
+| Installer base steps (packages, snapper) | 🧪 alpha, VM only |
+| `callssh update / rollback / apply` | ⏳ phases 1–2 |
+| Shell, palette, project workspaces | ⏳ phases 3–4 |
+
+## Try it (developers)
+
+```sh
+git clone https://github.com/callssh/os && cd os
+cargo build --release
+./target/release/callssh doctor
+./target/release/callssh config init
+./target/release/callssh config check
+
+# On a fresh Arch VM (UEFI, btrfs root):
+./installer/install.sh --dry-run
+```
+
+## Requirements
+
+Arch Linux · UEFI boot · btrfs root filesystem · Intel or AMD graphics
+(NVIDIA support comes later, see [ADR 0005](docs/adr/0005-hardware-scope.md)).
+
+## Contributing
+
+Stability comes first, so every change needs tests and a rollback story.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+
+## License
+
+[GPL-3.0-only](LICENSE) © Saman Shirdel and contributors.

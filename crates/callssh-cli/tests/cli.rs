@@ -1,0 +1,82 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use std::process::{Command, Output};
+
+fn callssh(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_callssh"))
+        .args(args)
+        .output()
+        .expect("run callssh")
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().expect("exit code")
+}
+
+#[test]
+fn init_then_check_succeeds() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("nested/dir/system.toml");
+    let fs = f.to_str().expect("utf8");
+    assert_eq!(code(&callssh(&["config", "init", "--file", fs])), 0);
+    assert_eq!(code(&callssh(&["config", "check", "--file", fs])), 0);
+}
+
+#[test]
+fn init_never_overwrites_without_force() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("system.toml");
+    std::fs::write(&f, "mine").expect("write");
+    let fs = f.to_str().expect("utf8");
+    assert_eq!(code(&callssh(&["config", "init", "--file", fs])), 1);
+    assert_eq!(std::fs::read_to_string(&f).expect("read"), "mine");
+}
+
+#[test]
+fn init_force_keeps_a_backup() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("system.toml");
+    std::fs::write(&f, "mine").expect("write");
+    let fs = f.to_str().expect("utf8");
+    assert_eq!(
+        code(&callssh(&["config", "init", "--file", fs, "--force"])),
+        0
+    );
+    let bak = t.path().join("system.toml.bak");
+    assert_eq!(std::fs::read_to_string(bak).expect("bak"), "mine");
+    // No temp files are left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(t.path())
+        .expect("ls")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert_eq!(leftovers.len(), 0);
+}
+
+#[test]
+fn check_reports_errors_with_exit_1() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("system.toml");
+    std::fs::write(&f, "schema_version = 1\n[appearance]\nfont_size = 99\n").expect("write");
+    let o = callssh(&["config", "check", "--file", f.to_str().expect("utf8")]);
+    assert_eq!(code(&o), 1);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("appearance.font_size"));
+}
+
+#[test]
+fn check_missing_file_is_io_error() {
+    let o = callssh(&["config", "check", "--file", "/nonexistent/system.toml"]);
+    assert_eq!(code(&o), 3);
+}
+
+#[test]
+fn usage_error_is_exit_2() {
+    assert_eq!(code(&callssh(&["no-such-command"])), 2);
+}
+
+#[test]
+fn doctor_runs_and_never_panics() {
+    let o = callssh(&["doctor"]);
+    assert!(matches!(code(&o), 0 | 1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("root-fs"));
+}

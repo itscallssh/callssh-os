@@ -1,0 +1,27 @@
+# Roadmap
+
+A phase is done only when its **exit criterion** is met. Dates are estimates
+for one part-time developer.
+
+| Phase | Weeks | Scope | Exit criterion | Release |
+|---|---|---|---|---|
+| 0 Foundation | 1–2 | repo, docs, ADRs, keybinding spec, CI, config + doctor | CI green; specs reviewed | 0.0.1 |
+| 1 Stable base | 3–8 | installer, snapper, callssh repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
+| 2 Core + config | 9–14 | `callsshd` (D-Bus), planner, `apply --dry-run`, `apply` | whole machine rebuilt from one file in a VM | 0.2 |
+| 3 Shell + palette | 15–22 | QML bar, notifications, OSD, palette + plugin API | palette < 50 ms; shell idle < 150 MB | 0.3 |
+| 4 Projects | 23–30 | project workspaces, session save/restore | exact restore after reboot | 0.5 public beta |
+| 5 Experience | 31–38 | settings app, live themes, focus modes, shortcut hints | no common task needs a text editor | 0.8 |
+| 6 Launch | 39+ | ISO, docs site, plugin SDK, launch | two releases with no critical bugs | 1.0 |
+
+## Phase 0 checklist
+
+- [x] License, README, vision, architecture, ADRs 0001–0006
+- [x] Keybinding grammar and v1 table
+- [x] `system.toml` schema v1 with parser, validator, tests
+- [x] `callssh doctor` with injectable host and tests
+- [x] `callssh config path/check/init` with atomic writes and tests
+- [x] Installer preflight + resumable step runner + tests
+- [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
+- [ ] Create the `callssh` GitHub org and push
+- [ ] First real run of `install.sh --dry-run` on an Arch VM
+- [ ] Color palette and visual language

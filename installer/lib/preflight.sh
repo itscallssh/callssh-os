@@ -1,0 +1,126 @@
+# shellcheck shell=bash
+# Read-only checks that must pass before the installer changes anything.
+# They mirror `callssh doctor`, which cannot be used here because the
+# callssh binary is not installed yet.
+#
+# Every path is read under ${CALLSSH_ROOT:-} so tests can point the checks
+# at a fake root. Each check prints one line and returns 0 (pass), 1 (fail).
+
+: "${CALLSSH_ROOT:=}"
+: "${CALLSSH_MIN_FREE_GB:=10}"
+
+# Echo the value of KEY from an os-release file.
+_os_release_get() {
+    local key=$1 file=$2 line
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == "$key="* ]]; then
+            line=${line#*=}
+            line=${line#\"}; line=${line%\"}
+            line=${line#\'}; line=${line%\'}
+            printf '%s' "$line"
+            return 0
+        fi
+    done <"$file"
+    return 1
+}
+
+preflight_os() {
+    local f="$CALLSSH_ROOT/etc/os-release" id
+    if [[ ! -r $f ]]; then
+        log_err "os: cannot read /etc/os-release"
+        return 1
+    fi
+    id=$(_os_release_get ID "$f") || id=unknown
+    if [[ $id == arch ]]; then
+        log_ok "os: Arch Linux"
+        return 0
+    fi
+    log_err "os: '$id' is not Arch Linux; callssh OS installs on Arch only"
+    return 1
+}
+
+preflight_uefi() {
+    if [[ -d "$CALLSSH_ROOT/sys/firmware/efi" ]]; then
+        log_ok "uefi: booted in UEFI mode"
+        return 0
+    fi
+    log_err "uefi: not booted in UEFI mode; legacy BIOS is not supported"
+    return 1
+}
+
+preflight_root_fs() {
+    local f="$CALLSSH_ROOT/proc/self/mounts" dev mnt ty rest found=''
+    [[ -r $f ]] || f="$CALLSSH_ROOT/proc/mounts"
+    if [[ ! -r $f ]]; then
+        log_err "root-fs: cannot read the mount table"
+        return 1
+    fi
+    # The last entry for / wins, as in the kernel's view.
+    # shellcheck disable=SC2034  # dev and rest are positional placeholders
+    while read -r dev mnt ty rest; do
+        [[ $mnt == / ]] && found=$ty
+    done <"$f"
+    if [[ $found == btrfs ]]; then
+        log_ok "root-fs: / is btrfs"
+        return 0
+    fi
+    log_err "root-fs: / is '${found:-nothing}', not btrfs; snapshots need a btrfs root"
+    return 1
+}
+
+preflight_not_root() {
+    if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+        log_err "user: run as your normal user, not root; sudo is used where needed"
+        return 1
+    fi
+    log_ok "user: $(id -un)"
+}
+
+preflight_sudo() {
+    if command -v sudo >/dev/null 2>&1; then
+        log_ok "sudo: available"
+        return 0
+    fi
+    log_err "sudo: not installed (pacman -S sudo, then add your user to wheel)"
+    return 1
+}
+
+preflight_free_space() {
+    local avail_kb gb
+    avail_kb=$(df -Pk "${CALLSSH_ROOT:-/}" | awk 'NR==2 {print $4}')
+    gb=$((avail_kb / 1024 / 1024))
+    if ((gb >= CALLSSH_MIN_FREE_GB)); then
+        log_ok "disk: ${gb} GB free"
+        return 0
+    fi
+    log_err "disk: ${gb} GB free, need at least ${CALLSSH_MIN_FREE_GB} GB"
+    return 1
+}
+
+preflight_network() {
+    if [[ -n ${CALLSSH_OFFLINE:-} ]]; then
+        log_warn "network: skipped (CALLSSH_OFFLINE set); packages must come from a local mirror"
+        return 0
+    fi
+    if command -v curl >/dev/null 2>&1 &&
+        curl -fsS --max-time 10 -o /dev/null https://archlinux.org/mirrorlist/ 2>/dev/null; then
+        log_ok "network: archlinux.org reachable"
+        return 0
+    fi
+    log_err "network: cannot reach archlinux.org (set CALLSSH_OFFLINE=1 to use a local mirror)"
+    return 1
+}
+
+# Run every check, report all failures, return non-zero if any failed.
+preflight_all() {
+    local failed=0 check
+    for check in preflight_os preflight_uefi preflight_root_fs preflight_not_root \
+        preflight_sudo preflight_free_space preflight_network; do
+        "$check" || failed=$((failed + 1))
+    done
+    if ((failed > 0)); then
+        log_err "$failed preflight check(s) failed; nothing was changed"
+        return 1
+    fi
+    log_ok "all preflight checks passed"
+}

@@ -1,0 +1,90 @@
+pragma Singleton
+
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// Design tokens. Colors come only from the theme JSON written by
+// `callssh theme render quickshell`; QML never holds a color of its own.
+// The user's file wins; the system copy is the fallback.
+Singleton {
+    id: root
+
+    readonly property string userFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/callssh/theme.json"
+    readonly property string systemFile: "/usr/share/callssh/themes/chini.json"
+
+    property var data: ({})
+    readonly property var c: data.colors || ({})
+    readonly property bool ready: c.accent !== undefined
+    readonly property bool dark: data.variant === "dark"
+
+    // Colors
+    readonly property color base: c.base || "transparent"
+    readonly property color surface: c.surface || "transparent"
+    readonly property color raised: c.raised || "transparent"
+    readonly property color border: c.border || "transparent"
+    readonly property color text: c.text || "transparent"
+    readonly property color subtext: c.subtext || "transparent"
+    readonly property color muted: c.muted || "transparent"
+    readonly property color accent: c.accent || "transparent"
+    readonly property color accentSoft: c.accent_soft || "transparent"
+    readonly property color accentInk: c.on_accent || "transparent"
+    readonly property color turquoise: c.turquoise || "transparent"
+    readonly property color turquoiseSoft: c.turquoise_soft || "transparent"
+    readonly property color success: c.success || "transparent"
+    readonly property color warning: c.warning || "transparent"
+    readonly property color danger: c.danger || "transparent"
+    readonly property color dangerSoft: c.danger_soft || "transparent"
+    // Shadow ink: the theme's text color, faint. Used only for shadows.
+    readonly property color shadow: Qt.rgba(text.r, text.g, text.b, dark ? 0.45 : 0.12)
+
+    // Shape
+    readonly property int radiusWindow: (data.shape && data.shape.radius_window) || 14
+    readonly property int radiusControl: (data.shape && data.shape.radius_control) || 10
+    readonly property int borderWidth: (data.shape && data.shape.border_width) || 1
+
+    // Type
+    readonly property string font: "Inter"
+    readonly property string fontFa: "Vazirmatn"
+    readonly property string fontMono: "JetBrains Mono"
+
+    // Motion: 160 ms, none when the user asks for reduced motion.
+    readonly property bool reducedMotion: Quickshell.env("CALLSSH_REDUCED_MOTION") === "1"
+    readonly property int motion: reducedMotion ? 0 : 160
+
+    function load(text) {
+        try {
+            const d = JSON.parse(text);
+            if (d && d.colors && d.colors.accent) {
+                root.data = d;
+                return true;
+            }
+        } catch (e) {
+            console.warn("callssh: theme file is not valid JSON:", e);
+        }
+        return false;
+    }
+
+    FileView {
+        id: userView
+        path: root.userFile
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            if (!root.load(text()))
+                systemView.reload();
+        }
+        onLoadFailed: systemView.reload()
+    }
+
+    FileView {
+        id: systemView
+        path: root.systemFile
+        blockLoading: true
+        onLoaded: {
+            if (!root.ready)
+                root.load(text());
+        }
+    }
+}

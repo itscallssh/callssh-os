@@ -154,6 +154,7 @@ post_install() {
     rm -rf -- "$MNT/usr/local/share/callssh/target"
     cp -rT -- "$SHARE/target" "$MNT"
     chmod 755 "$MNT/usr/local/lib/callssh/setup-user" "$MNT/usr/local/lib/callssh/firstboot"
+    seal_system_files
     # Snapper for / and /home. archinstall skips this when it reads the layout
     # from a config file (4.5), so do it here; skip configs that exist.
     local cfg mp
@@ -166,8 +167,32 @@ post_install() {
     arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
     arch-chroot "$MNT" fc-cache -f >/dev/null
     arch-chroot "$MNT" systemctl enable callssh-firstboot.service
+    arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
     arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/local/lib/callssh/setup-user
     ok "callssh installed for $USERNAME"
+}
+
+# The system part of the desktop (Hyprland, hypridle, the shell, theme
+# JSON) lives in /usr/share/callssh: owned by root, not writable by the
+# user, and listed with checksums in MANIFEST.sha256 so `callssh doctor`
+# notices any change. Users override in ~/.config, never here.
+seal_system_files() {
+    local d=$MNT/usr/share/callssh
+    install -d -- "$d/themes" "$MNT/usr/share/doc/callssh"
+    install -m644 -- "$SHARE/docs/KEYBINDINGS.md" "$MNT/usr/share/doc/callssh/KEYBINDINGS.md"
+    local t
+    for t in chini lajvard; do
+        arch-chroot "$MNT" callssh theme render quickshell --theme "$t" \
+            --output "/usr/share/callssh/themes/$t.json"
+    done
+    chown -R root:root -- "$d"
+    find "$d" -type d -exec chmod 755 {} +
+    find "$d" -type f -exec chmod 644 {} +
+    (cd "$d" && find . -type f ! -name MANIFEST.sha256 -print0 | LC_ALL=C sort -z |
+        xargs -0 sha256sum) >"$d/MANIFEST.sha256.tmp"
+    mv -- "$d/MANIFEST.sha256.tmp" "$d/MANIFEST.sha256"
+    chmod 644 -- "$d/MANIFEST.sha256"
+    ok "system files sealed ($(wc -l <"$d/MANIFEST.sha256") files)"
 }
 
 finish() {

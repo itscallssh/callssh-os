@@ -59,6 +59,8 @@ cp -r "$ROOT/installer" "$S/installer"
 cp -r "$ROOT/themes" "$S/themes"
 cp "$ROOT/docs/KEYBINDINGS.md" "$ROOT/LICENSE" "$S/docs/"
 cp -rT "$ROOT/iso/target" "$S/target"
+# The shell (Quickshell QML) is installed read-only under /usr/share/callssh.
+cp -r "$ROOT/shell" "$S/target/usr/share/callssh/shell"
 
 say "fetching Vazirmatn (OFL-1.1)"
 zip="$WORK/vazirmatn.zip"

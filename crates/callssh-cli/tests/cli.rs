@@ -89,19 +89,19 @@ fn theme_check_passes_for_builtins() {
 #[test]
 fn theme_render_writes_atomically_without_backup() {
     let t = tempfile::tempdir().expect("tmp");
-    let f = t.path().join("hypr/callssh-theme.conf");
+    let f = t.path().join("hypr/callssh-theme.lua");
     let fs = f.to_str().expect("utf8");
     let o = callssh(&[
         "theme", "render", "hyprland", "--theme", "chini", "--output", fs,
     ]);
     assert_eq!(code(&o), 0);
     let text = std::fs::read_to_string(&f).expect("read");
-    assert!(text.contains("background_color = rgb(F6F3EC)"));
+    assert!(text.contains("background_color = \"rgb(F6F3EC)\""));
     assert_eq!(
         code(&callssh(&["theme", "render", "hyprland", "--output", fs])),
         0
     );
-    assert!(!t.path().join("hypr/callssh-theme.conf.bak").exists());
+    assert!(!t.path().join("hypr/callssh-theme.lua.bak").exists());
 }
 
 #[test]

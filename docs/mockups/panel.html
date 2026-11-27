@@ -1,0 +1,98 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1600px;height:1000px;background:#F6F3EC;font-family:Inter,Vazirmatn,sans-serif;position:relative;overflow:hidden;
+--surface:#FFFDF8;--raised:#ECEFF5;--border:#D6DCE8;--text:#13203F;--sub:#46536E;--muted:#5D6785;--accent:#1D44C2;--soft:#DCE6FB;--tq:#0A6E6D;--ok:#23774A;--red:#B3261E}
+.wall{position:absolute;inset:0;opacity:.04}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.dim{opacity:.28}
+.island{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);height:56px;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:28px;box-shadow:0 10px 30px rgba(19,32,63,.10);display:flex;align-items:center;gap:6px;color:var(--sub);font-size:15px;white-space:nowrap}
+.pill{height:44px;border-radius:22px;display:flex;align-items:center;gap:9px;padding:0 16px}
+.proj{background:var(--soft);color:var(--accent);font-weight:600}
+.branch b,.focus b{color:var(--text);font-weight:500}
+.dirty{font-size:12px;font-weight:600;color:var(--tq);background:#DCEEEC;padding:2px 7px;border-radius:9px}
+.ws{display:flex;gap:6px;align-items:center;padding:0 10px}
+.ws i{width:7px;height:7px;border-radius:4px;background:var(--border)}.ws i.has{background:var(--muted)}.ws i.on{width:22px;background:var(--accent)}
+.status{gap:16px;padding:0 18px}
+.status.open{background:var(--soft);color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.clock{display:flex;flex-direction:column;align-items:flex-end;padding:0 14px 0 8px;line-height:1.15}
+.clock b{color:var(--text);font-weight:600;font-size:16px}
+.clock small{font-family:Vazirmatn;font-size:12px;color:var(--muted)}
+/* panel */
+.panel{position:absolute;bottom:100px;left:calc(50% + 40px);transform:translateX(-50%);width:420px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 18px 50px rgba(19,32,63,.16),0 2px 6px rgba(19,32,63,.06);padding:16px;color:var(--text);font-size:14px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile{height:58px;border-radius:10px;background:var(--raised);display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--sub)}
+.tile div{display:flex;flex-direction:column;line-height:1.3}
+.tile b{color:var(--text);font-weight:600;font-size:14px}
+.tile small{font-size:12px;color:var(--muted)}
+.tile.on{background:var(--accent);color:#FFFDF8}.tile.on b,.tile.on small{color:#FFFDF8}
+.slider{display:flex;align-items:center;gap:12px;margin-top:14px;color:var(--sub)}
+.track{flex:1;height:6px;border-radius:3px;background:var(--raised);position:relative}
+.track span{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--accent)}
+.track em{position:absolute;top:50%;width:16px;height:16px;border-radius:8px;background:var(--surface);border:2px solid var(--accent);transform:translate(-50%,-50%)}
+.val{width:38px;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+h4{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:18px 2px 8px;display:flex;justify-content:space-between}
+h4 span{text-transform:none;letter-spacing:0;font-weight:500}
+.net{height:44px;border-radius:10px;display:flex;align-items:center;gap:12px;padding:0 10px;color:var(--sub)}
+.net b{flex:1;color:var(--text);font-weight:500}
+.net small{color:var(--muted);font-size:12px}
+.net.cur{background:var(--soft)}.net.cur b{color:var(--accent);font-weight:600}.net.cur{color:var(--accent)}
+.net.sel{box-shadow:inset 0 0 0 1.5px var(--accent)}
+.batt{display:flex;align-items:center;gap:10px;padding:0 2px;color:var(--sub)}
+.batt b{color:var(--text);font-weight:600}
+.seg{display:grid;grid-template-columns:1fr 1fr 1fr;background:var(--raised);border-radius:10px;padding:3px;margin-top:10px}
+.seg div{height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--sub);font-size:13px}
+.seg .on{background:var(--surface);color:var(--accent);font-weight:600;box-shadow:0 1px 3px rgba(19,32,63,.12)}
+.foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:14px;font-size:12px;color:var(--muted)}
+kbd{font-family:Inter;font-size:11px;background:var(--raised);border:1px solid var(--border);border-radius:5px;padding:1px 6px;color:var(--sub);margin-right:4px}
+</style></head><body>
+<svg class="wall" width="1600" height="1000"><defs><pattern id="g" width="120" height="120" patternUnits="userSpaceOnUse"><g fill="none" stroke="#1D44C2" stroke-width="2"><polygon points="60,10 74,46 110,60 74,74 60,110 46,74 10,60 46,46"/><polygon points="60,32 80,40 88,60 80,80 60,88 40,80 32,60 40,40"/><path d="M0 0L46 46M120 0L74 46M0 120L46 74M120 120L74 74"/></g></pattern></defs><rect width="1600" height="1000" fill="url(#g)"/></svg>
+<script>
+const P={
+code:'<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+branch:'<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+vol:'<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+bt:'<path d="m7 7 10 10-5 5V2l5 5L7 17"/>',
+moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+bell:'<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/>',
+lock:'<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+check:'<path d="M20 6 9 17l-5-5"/>',
+plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+};
+const s=(p,st='')=>`<svg class="i" viewBox="0 0 24 24" style="${st}">${p}</svg>`;
+function wifi(l){const a=['<path d="M8.5 16.429a5 5 0 0 1 7 0"/>','<path d="M5 12.859a10 10 0 0 1 14 0"/>','<path d="M2 8.82a15 15 0 0 1 20 0"/>'];return `<svg class="i" viewBox="0 0 24 24"><path d="M12 20h.01"/>${a.map((x,k)=>k<l?x:x.replace('<path','<path class="dim"')).join('')}</svg>`}
+function batt(p){return `<svg class="i" viewBox="0 0 24 24" style="width:26px"><rect width="18" height="11" x="1.5" y="6.5" rx="2.5"/><line x1="22.5" x2="22.5" y1="10.5" y2="13.5"/><rect x="4.5" y="9.5" width="${12*p/100}" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`}
+const C=2*Math.PI*9;
+document.write(`
+<div class="panel">
+ <div class="tiles">
+  <div class="tile on">${wifi(3)}<div><b>Wi-Fi</b><small>Saman-5G</small></div></div>
+  <div class="tile">${s(P.bt)}<div><b>Bluetooth</b><small>Off</small></div></div>
+  <div class="tile">${s(P.bell)}<div><b>Do not disturb</b><small>Off</small></div></div>
+  <div class="tile">${s(P.moon)}<div><b>Night light</b><small>From 19:00</small></div></div>
+ </div>
+ <div class="slider">${s(P.vol)}<div class="track"><span style="width:62%"></span><em style="left:62%"></em></div><div class="val">62%</div></div>
+ <div class="slider">${s(P.sun)}<div class="track"><span style="width:80%"></span><em style="left:80%"></em></div><div class="val">80%</div></div>
+ <h4>Wi-Fi networks <span>4 found</span></h4>
+ <div class="net cur">${wifi(3)}<b>Saman-5G</b><small>Connected</small>${s(P.check)}</div>
+ <div class="net sel">${wifi(3)}<b>Saman-2.4G</b>${s(P.lock,'width:16px;height:16px')}</div>
+ <div class="net">${wifi(2)}<b>Firuze Cafe</b><small>Open</small></div>
+ <div class="net">${wifi(1)}<b>Office-Guest</b>${s(P.lock,'width:16px;height:16px')}</div>
+ <div class="net">${s(P.plus)}<b style="color:var(--sub);font-weight:400">Hidden network…</b></div>
+ <h4>Battery <span>3h 40m left</span></h4>
+ <div class="batt">${batt(78)}<b>78%</b><span style="color:var(--muted)">On battery</span></div>
+ <div class="seg"><div>Power saver</div><div class="on">Balanced</div><div>Performance</div></div>
+ <div class="foot"><span><kbd>↑↓</kbd>Move</span><span><kbd>Enter</kbd>Connect</span><span><kbd>Space</kbd>Toggle</span><span><kbd>Esc</kbd>Close</span></div>
+</div>
+<div class="island">
+ <div class="pill proj">${s(P.code)}callssh-os</div>
+ <div class="pill branch">${s(P.branch)}<b>main</b><span class="dirty">+2</span></div>
+ <div class="ws"><i class="on"></i><i class="has"></i><i></i><i class="has"></i><i></i></div>
+ <div class="pill focus"><svg class="i" viewBox="0 0 24 24" style="width:22px;height:22px"><circle cx="12" cy="12" r="9" class="dim"/><circle cx="12" cy="12" r="9" stroke="var(--accent)" stroke-dasharray="${C*.6} ${C}" transform="rotate(-90 12 12)"/></svg><b>24:12</b></div>
+ <div class="pill status open">${s(P.vol)}${wifi(3)}${batt(78)}</div>
+ <div class="clock"><b>11:50</b><small>جمعه ۶ آذر</small></div>
+</div>`);
+</script>
+</body></html>

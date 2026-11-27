@@ -38,6 +38,13 @@ fn healthy() -> (tempfile::TempDir, Host) {
         "home/u/.config/callssh/system.toml",
         callssh_config::EXAMPLE,
     );
+    // A sealed system part: one empty file and its checksum.
+    write(r, "usr/share/callssh/hypr/callssh.lua", "");
+    write(
+        r,
+        "usr/share/callssh/MANIFEST.sha256",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ./hypr/callssh.lua\n",
+    );
     let host = Host {
         root: r.to_path_buf(),
         path_dirs: vec![bin],

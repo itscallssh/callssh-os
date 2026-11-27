@@ -9,6 +9,8 @@ use callssh_config::Severity as ConfigSeverity;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod system_files;
+
 /// Where checks look. `root` is prefixed to every absolute path read, and
 /// `path_dirs` replaces `$PATH` for binary lookups.
 #[derive(Debug, Clone)]
@@ -31,11 +33,11 @@ impl Host {
         }
     }
 
-    fn path(&self, abs: &str) -> PathBuf {
+    pub(crate) fn path(&self, abs: &str) -> PathBuf {
         self.root.join(abs.trim_start_matches('/'))
     }
 
-    fn read(&self, abs: &str) -> Option<String> {
+    pub(crate) fn read(&self, abs: &str) -> Option<String> {
         std::fs::read_to_string(self.path(abs)).ok()
     }
 
@@ -149,6 +151,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
             "install it from the callssh repo (phase 1)",
         ),
         check_config(host),
+        system_files::check(host, host.root == Path::new("/")),
     ]
 }
 

@@ -1,0 +1,149 @@
+pragma Singleton
+
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// Machine status from `callssh status --watch` (Rust), plus the actions the
+// panels run. Every action goes through `callssh`, never through a shell
+// string, so names and passwords cannot be misread as commands.
+Singleton {
+    id: root
+
+    property var wifi: null          // { enabled, ssid, signal }
+    property var battery: null       // { percent, state, minutes, low }
+    property var brightness: null    // percent or null
+    property var powerProfile: null  // "power-saver" | "balanced" | "performance" | null
+    property var dnd: null           // bool or null (mako not running)
+    property bool nightLight: false
+    property bool online: false      // the status process is delivering
+
+    // Wi-Fi networks for the panel, newest scan.
+    property var networks: []
+    property bool scanning: false
+    property string wifiBusy: ""     // SSID being connected, or ""
+    property string wifiError: ""
+
+    readonly property int wifiLevel: {
+        if (!wifi || !wifi.enabled || !wifi.ssid) return 0;
+        const s = wifi.signal || 0;
+        return s >= 67 ? 3 : s >= 34 ? 2 : 1;
+    }
+
+    function apply(line) {
+        let s;
+        try { s = JSON.parse(line); } catch (e) { return; }
+        root.wifi = s.wifi;
+        root.battery = s.battery;
+        root.brightness = s.brightness;
+        root.powerProfile = s.power_profile;
+        root.dnd = s.dnd;
+        root.nightLight = s.night_light === true;
+        // hyprsunset starts neutral at login: put night light back on.
+        if (!root.online && !root.restored && root.nightLight) {
+            root.restored = true;
+            setNightLight(true);
+        }
+        root.online = true;
+    }
+    property bool restored: false
+
+    // Run `callssh <args>`; `done(ok, stderr)` is called when it exits.
+    function run(args, done, stdinText) {
+        const p = runner.createObject(root, {
+            command: ["callssh"].concat(args),
+            stdinEnabled: stdinText !== undefined,
+            input: stdinText !== undefined ? stdinText : ""
+        });
+        p.finished.connect((ok, err) => {
+            if (done) done(ok, err);
+            refresh();
+            p.destroy();
+        });
+        p.running = true;
+    }
+
+    function refresh() {
+        if (!once.running) once.running = true;
+    }
+
+    function scan(rescan) {
+        if (scanList.running) return;
+        root.scanning = true;
+        scanList.command = ["callssh", "wifi", "list"].concat(rescan ? ["--rescan"] : []);
+        scanList.running = true;
+    }
+
+    function connect(ssid, password) {
+        root.wifiBusy = ssid;
+        root.wifiError = "";
+        const args = ["wifi", "connect", ssid].concat(password !== undefined ? ["--password-stdin"] : []);
+        run(args, (ok, err) => {
+            root.wifiBusy = "";
+            root.wifiError = ok ? "" : (err || "Could not connect");
+            scan(false);
+        }, password);
+    }
+
+    function setWifi(on) { run(["wifi", on ? "on" : "off"], () => scan(false)); }
+    function disconnect() { run(["wifi", "disconnect"], () => scan(false)); }
+    function forget(ssid) { run(["wifi", "forget", ssid], () => scan(false)); }
+    function setBrightness(p) { root.brightness = p; run(["brightness", String(Math.round(p))]); }
+    function setProfile(p) { root.powerProfile = p; run(["power-profile", p]); }
+    function setDnd(on) { root.dnd = on; run(["dnd", on ? "on" : "off"]); }
+    function setNightLight(on) { root.nightLight = on; run(["night-light", on ? "on" : "off"]); }
+
+    Component {
+        id: runner
+        Process {
+            id: proc
+            signal finished(bool ok, string err)
+            property string input: ""
+            stderr: StdioCollector { id: errOut }
+            // The password goes over stdin, then stdin is closed so
+            // callssh sees the end of it. It is never kept afterwards.
+            onStarted: {
+                if (stdinEnabled) {
+                    write(input);
+                    input = "";
+                    stdinEnabled = false;
+                }
+            }
+            onExited: (code, status) => proc.finished(code === 0, errOut.text.trim().replace(/^error: /, ""))
+        }
+    }
+
+    Process {
+        id: watch
+        command: ["callssh", "status", "--watch"]
+        running: true
+        stdout: SplitParser { onRead: line => root.apply(line) }
+        onExited: {
+            root.online = false;
+            restart.start();
+        }
+    }
+
+    // If the status process dies, start it again, but not in a tight loop.
+    Timer {
+        id: restart
+        interval: 3000
+        onTriggered: watch.running = true
+    }
+
+    Process {
+        id: once
+        command: ["callssh", "status"]
+        stdout: SplitParser { onRead: line => root.apply(line) }
+    }
+
+    Process {
+        id: scanList
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { root.networks = JSON.parse(text); } catch (e) { root.networks = []; }
+            }
+        }
+        onExited: root.scanning = false
+    }
+}

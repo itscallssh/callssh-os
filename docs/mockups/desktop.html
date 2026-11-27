@@ -1,0 +1,116 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{--base:#F6F3EC;--surface:#FFFDF8;--raised:#ECEFF5;--border:#D6DCE8;--text:#13203F;--sub:#46536E;--muted:#5D6785;--accent:#1D44C2;--soft:#DCE6FB;--tq:#0A6E6D;--ok:#23774A;--warn:#9A5B00;--red:#B3261E;--mag:#7B2E8F}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1920px;height:1080px;background:var(--base);font-family:Inter,Vazirmatn,sans-serif;color:var(--text);position:relative;overflow:hidden}
+.wall{position:absolute;inset:0;opacity:.04}
+.win{position:absolute;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 6px 24px rgba(19,32,63,.08),0 1px 3px rgba(19,32,63,.06);overflow:hidden}
+.win.focus{border:2px solid var(--accent)}
+.term{font-family:"JetBrains Mono",monospace;font-size:16px;line-height:1.6;padding:22px 24px;white-space:pre;color:var(--text)}
+.g{color:var(--ok)}.r{color:var(--red)}.y{color:var(--warn)}.b{color:var(--accent)}.m{color:var(--mag)}.c{color:var(--tq)}.d{color:var(--muted)}
+.cur{background:var(--accent);color:var(--surface)}
+.rail{position:absolute;left:14px;top:50%;transform:translateY(-50%);width:64px;padding:10px 0;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 6px 24px rgba(19,32,63,.08);display:flex;flex-direction:column;align-items:center;gap:8px}
+.chip{width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--sub);position:relative}
+.chip.on{background:var(--soft);color:var(--accent)}
+.chip.on::before{content:"";position:absolute;left:-10px;top:12px;width:3px;height:20px;border-radius:2px;background:var(--accent)}
+.letter{font-weight:600;font-size:17px}
+svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.island{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);height:48px;padding:0 8px;background:var(--surface);border:1px solid var(--border);border-radius:24px;box-shadow:0 8px 28px rgba(19,32,63,.10);display:flex;align-items:center;gap:2px;font-size:15px;white-space:nowrap}
+.seg{display:flex;align-items:center;gap:8px;padding:0 12px;height:36px;border-radius:18px;color:var(--sub)}
+.seg.p{background:var(--soft);color:var(--accent);font-weight:600}
+.seg b{color:var(--text);font-weight:500}
+.sep{width:1px;height:20px;background:var(--border)}
+.seg svg.i{width:18px;height:18px}
+.fa{font-family:Vazirmatn;direction:rtl}
+</style></head><body>
+<svg class="wall" width="1920" height="1080"><defs><pattern id="g" width="120" height="120" patternUnits="userSpaceOnUse">
+<g fill="none" stroke="#1D44C2" stroke-width="2">
+<polygon points="60,10 74,46 110,60 74,74 60,110 46,74 10,60 46,46"/>
+<polygon points="60,32 80,40 88,60 80,80 60,88 40,80 32,60 40,40"/>
+<path d="M0 0L46 46M120 0L74 46M0 120L46 74M120 120L74 74"/></g></pattern></defs>
+<rect width="1920" height="1080" fill="url(#g)"/></svg>
+
+<!-- project rail (shown expanded: MOD held) -->
+<div class="rail">
+ <div class="chip on"><svg class="i" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>
+ <div class="chip"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></div>
+ <div class="chip"><svg class="i" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></div>
+ <div class="chip"><span class="letter">S</span></div>
+ <div class="chip"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg></div>
+</div>
+
+<!-- left: terminal (focused) -->
+<div class="win focus" style="left:96px;top:14px;width:900px;height:980px">
+<div class="term"><span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> callssh doctor
+<span class="g">  pass</span>  os          Arch Linux (rolling)
+<span class="g">  pass</span>  uefi        firmware: UEFI 64-bit
+<span class="g">  pass</span>  root-fs     btrfs, subvol=@, compress=zstd
+<span class="g">  pass</span>  pacman      keyring ok, 0 pending
+<span class="g">  pass</span>  snapper     root + home, timeline on
+<span class="g">  pass</span>  hyprland    0.57.2
+<span class="g">  pass</span>  quickshell  0.3.2
+<span class="g">  pass</span>  config      /etc/callssh/system.toml (sealed)
+<span class="d">8 checks, 8 passed</span>
+
+<span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> snapper list
+ <span class="d">#  │ Date                │ Description</span>
+ 0  │                     │ current
+ 1  │ 2026-11-27 11:31:04 │ <span class="m">callssh: fresh install</span>
+ 2  │ 2026-11-27 12:00:00 │ timeline
+
+<span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> callssh theme check
+<span class="g">chini: ok</span>    <span class="d">(lowest contrast 4.71:1, warning on raised)</span>
+<span class="g">lajvard: ok</span>
+
+<span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> <span class="cur"> </span></div>
+</div>
+
+<!-- right top: editor -->
+<div class="win" style="left:1010px;top:14px;width:896px;height:600px">
+<div class="term" style="font-size:15px"><span class="d"> 1 </span><span class="m">use</span> callssh_status::{<span class="b">Battery</span>, <span class="b">Wifi</span>};
+<span class="d"> 2 </span>
+<span class="d"> 3 </span><span class="d">/// Picks the line icon the island draws.</span>
+<span class="d"> 4 </span><span class="m">pub fn</span> <span class="b">wifi_icon</span>(w: &amp;<span class="b">Wifi</span>) -&gt; &amp;<span class="m">'static</span> <span class="b">str</span> {
+<span class="d"> 5 </span>    <span class="m">match</span> w.strength {
+<span class="d"> 6 </span>        <span class="y">0</span>        =&gt; <span class="g">"wifi-off"</span>,
+<span class="d"> 7 </span>        <span class="y">1</span>..=<span class="y">33</span>   =&gt; <span class="g">"wifi-low"</span>,
+<span class="d"> 8 </span>        <span class="y">34</span>..=<span class="y">66</span>  =&gt; <span class="g">"wifi-high"</span>,
+<span class="d"> 9 </span>        _        =&gt; <span class="g">"wifi"</span>,
+<span class="d">10 </span>    }
+<span class="d">11 </span>}
+<span class="d">12 </span>
+<span class="d">13 </span><span class="m">pub fn</span> <span class="b">battery_icon</span>(b: &amp;<span class="b">Battery</span>) -&gt; &amp;<span class="m">'static</span> <span class="b">str</span> {
+<span class="d">14 </span>    <span class="m">match</span> (b.charging, b.percent) {
+<span class="d">15 </span>        (<span class="y">true</span>, _)        =&gt; <span class="g">"battery-charging"</span>,
+<span class="d">16 </span>        (_, <span class="y">0</span>..=<span class="y">15</span>)     =&gt; <span class="g">"battery-warning"</span>,
+<span class="d">17 </span>        (_, <span class="y">16</span>..=<span class="y">60</span>)    =&gt; <span class="g">"battery-medium"</span>,
+<span class="d">18 </span>        _                 =&gt; <span class="g">"battery-full"</span>,
+<span class="d">19 </span>    }
+<span class="d">20 </span>}</div>
+</div>
+
+<!-- right bottom: git log -->
+<div class="win" style="left:1010px;top:628px;width:896px;height:366px">
+<div class="term" style="font-size:15px"><span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> git log --oneline -4
+<span class="y">027c656</span> feat(iso): alpha installer ISO, theme render
+<span class="y">0fb4b5a</span> feat(design): real line icons
+<span class="y">fed2cbd</span> feat(theme): Chini visual language
+<span class="y">1811fae</span> feat: phase 0 foundation
+
+<span class="b">~/code/callssh-os</span> <span class="c">main</span> <span class="d">❯</span> cargo test -q
+<span class="g">test result: ok. 50 passed; 0 failed</span></div>
+</div>
+
+<!-- context island -->
+<div class="island">
+ <div class="seg p"><svg class="i" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>callssh-os</div>
+ <div class="seg"><svg class="i" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><b>main</b></div>
+ <div class="sep"></div>
+ <div class="seg"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><b>24:12</b></div>
+ <div class="sep"></div>
+ <div class="seg"><svg class="i" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg><svg class="i" viewBox="0 0 24 24"><rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/><line x1="6" x2="6" y1="11" y2="13"/><line x1="10" x2="10" y1="11" y2="13"/></svg><b>78%</b></div>
+ <div class="sep"></div>
+ <div class="seg"><b>11:50</b><span class="fa">جمعه ۶ آذر</span></div>
+</div>
+</body></html>

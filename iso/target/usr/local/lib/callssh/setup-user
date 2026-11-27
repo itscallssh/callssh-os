@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Set up callssh for the current user: system.toml, theme files and app
-# configs. Never overwrites a file the user already has.
+# Set up callssh for the current user: system.toml, generated theme files
+# and the small user entry files. The system part of every config lives
+# read-only in /usr/share/callssh and is never copied here.
+# Never overwrites a file the user already has, except generated theme
+# files, which belong to callssh.
 set -Eeuo pipefail
 
 : "${XDG_CONFIG_HOME:=$HOME/.config}"
 readonly SKEL=/usr/local/share/callssh/skel
 readonly THEME=${CALLSSH_THEME:-chini}
+readonly C=$XDG_CONFIG_HOME
 
 place() { # place <skel file> <dest>: copy unless the user has one
     [[ -e $2 ]] && return 0
@@ -14,17 +18,22 @@ place() { # place <skel file> <dest>: copy unless the user has one
 
 callssh config init >/dev/null 2>&1 || true   # exits 1 if one exists; fine
 
-# Generated theme files: always rewritten, they are owned by callssh.
-callssh theme render hyprland --theme "$THEME" --output "$XDG_CONFIG_HOME/hypr/callssh-theme.conf"
-callssh theme render foot --theme "$THEME" --output "$XDG_CONFIG_HOME/foot/callssh-theme.ini"
-callssh theme render fuzzel --theme "$THEME" --output "$XDG_CONFIG_HOME/fuzzel/callssh-theme.ini"
+# Generated from the theme: always rewritten.
+render() { callssh theme render "$1" --theme "$THEME" --output "$2"; }
+render hyprland "$C/hypr/callssh-theme.lua"
+render hyprlock "$C/hypr/hyprlock.conf"
+render quickshell "$C/callssh/theme.json"
+render foot "$C/foot/callssh-theme.ini"
+render fuzzel "$C/fuzzel/callssh-theme.ini"
+render mako "$C/mako/config"
 
-place hypr/hyprland.conf "$XDG_CONFIG_HOME/hypr/hyprland.conf"
-place foot/foot.ini "$XDG_CONFIG_HOME/foot/foot.ini"
-if [[ ! -e $XDG_CONFIG_HOME/fuzzel/fuzzel.ini ]]; then
-    install -d -- "$XDG_CONFIG_HOME/fuzzel"
-    cat "$SKEL/fuzzel/fuzzel.ini" "$XDG_CONFIG_HOME/fuzzel/callssh-theme.ini" \
-        >"$XDG_CONFIG_HOME/fuzzel/fuzzel.ini"
+# Entry files the user owns.
+place hypr/hyprland.lua "$C/hypr/hyprland.lua"
+place hypr/user.lua "$C/hypr/user.lua"
+place foot/foot.ini "$C/foot/foot.ini"
+if [[ ! -e $C/fuzzel/fuzzel.ini ]]; then
+    install -d -- "$C/fuzzel"
+    cat "$SKEL/fuzzel/fuzzel.ini" "$C/fuzzel/callssh-theme.ini" >"$C/fuzzel/fuzzel.ini"
 fi
 
 # Start the desktop on tty1 after login.

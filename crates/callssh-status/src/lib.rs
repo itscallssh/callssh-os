@@ -87,8 +87,14 @@ impl Host<System> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or_else(|| Error::Invalid("XDG_RUNTIME_DIR is not set".into()))?;
+        // CALLSSH_SYSFS_ROOT lets tests and screenshots point the battery
+        // and backlight reads at a fake /sys tree. Only reads use it.
+        let root = std::env::var_os("CALLSSH_SYSFS_ROOT")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| PathBuf::from("/"));
         Ok(Self {
-            root: PathBuf::from("/"),
+            root,
             runner: System,
             state_dir,
             runtime_dir,

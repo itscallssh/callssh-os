@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
+
+### Added (shell, work in progress)
+- Quickshell shell: Context Island, Project Rail with switcher (MOD+P), keyboard-first panels for quick settings, Wi-Fi, Bluetooth, sound, display and power.
+- Hyprland config in Lua (0.57+): read-only system part in /usr/share/callssh, user entry file and user.lua.
+- `callssh doctor` system-files check against MANIFEST.sha256.
+- Theme render targets: hyprland (Lua), mako, hyprlock, quickshell.
+- tests/hypr_lua_check.py validates the Lua config against Hyprland 0.57.2 stubs.
+
 ### Added
 - Visual language "Chini" (docs/DESIGN.md) and themes chini (light) and lajvard (dark).
 - callssh-theme crate: theme model and WCAG AA contrast checks enforced by tests.

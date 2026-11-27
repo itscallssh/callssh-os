@@ -50,8 +50,17 @@ enum Command {
     /// Wi-Fi networks and the radio.
     #[command(subcommand)]
     Wifi(WifiCmd),
-    /// Set screen brightness in percent (never below 5).
-    Brightness { percent: u8 },
+    /// Screen brightness in percent (never below 5): `40` sets it, `+5` and
+    /// `-5` step it, `--dim 30` saves the level and dims (idle), `--restore`
+    /// brings the saved level back.
+    Brightness {
+        #[arg(allow_hyphen_values = true, required_unless_present_any = ["dim", "restore"])]
+        value: Option<String>,
+        #[arg(long, value_name = "PERCENT", conflicts_with_all = ["value", "restore"])]
+        dim: Option<u8>,
+        #[arg(long, conflicts_with = "value")]
+        restore: bool,
+    },
     /// Set the power profile: power-saver, balanced or performance.
     PowerProfile { profile: String },
     /// Do not disturb.
@@ -140,7 +149,11 @@ fn main() -> ExitCode {
         },
         Command::Status { watch, interval } => shell_cmds::status(watch, interval),
         Command::Wifi(c) => shell_cmds::wifi(c),
-        Command::Brightness { percent } => shell_cmds::brightness(percent),
+        Command::Brightness {
+            value,
+            dim,
+            restore,
+        } => shell_cmds::brightness(value.as_deref(), dim, restore),
         Command::PowerProfile { profile } => shell_cmds::power_profile(&profile),
         Command::Dnd { state } => shell_cmds::dnd(state),
         Command::NightLight { state } => shell_cmds::night_light(state),

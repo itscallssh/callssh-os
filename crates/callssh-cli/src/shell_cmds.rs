@@ -151,16 +151,59 @@ pub fn wifi(cmd: WifiCmd) -> ExitCode {
     }
 }
 
-pub fn brightness(percent: u8) -> ExitCode {
+/// What `callssh brightness` was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrightnessOp {
+    Set(u8),
+    Step(i16),
+}
+
+fn parse_brightness(v: &str) -> Result<BrightnessOp, Error> {
+    let v = v.trim().trim_end_matches('%');
+    let bad = || Error::Invalid(format!("brightness must be 0..=100, +N or -N, got {v:?}"));
+    if let Some(rest) = v.strip_prefix('+') {
+        let n: u8 = rest.parse().map_err(|_| bad())?;
+        return Ok(BrightnessOp::Step(i16::from(n.min(100))));
+    }
+    if let Some(rest) = v.strip_prefix('-') {
+        let n: u8 = rest.parse().map_err(|_| bad())?;
+        return Ok(BrightnessOp::Step(-i16::from(n.min(100))));
+    }
+    v.parse::<u8>().map(BrightnessOp::Set).map_err(|_| bad())
+}
+
+pub fn brightness(value: Option<&str>, dim: Option<u8>, restore: bool) -> ExitCode {
+    use callssh_status::backlight;
+    // Validate before touching the machine, so usage errors are exit 2
+    // even where there is no backlight.
+    let op = match value.map(parse_brightness).transpose() {
+        Ok(op) => op,
+        Err(e) => return fail(&e),
+    };
+    if let Some(BrightnessOp::Set(p)) = op
+        && p > 100
+    {
+        return fail(&Error::Invalid(format!(
+            "brightness must be 0..=100, got {p}"
+        )));
+    }
     let h = match host() {
         Ok(h) => h,
         Err(c) => return c,
     };
-    match callssh_status::backlight::set(&h, percent) {
-        Ok(p) => {
+    let r = match (op, dim, restore) {
+        (Some(BrightnessOp::Set(p)), _, _) => backlight::set(&h, p).map(Some),
+        (Some(BrightnessOp::Step(d)), _, _) => backlight::step(&h, d).map(Some),
+        (None, Some(p), _) => backlight::dim(&h, p).map(Some),
+        (None, None, true) => backlight::restore(&h),
+        (None, None, false) => Err(Error::Invalid("nothing to do".into())),
+    };
+    match r {
+        Ok(Some(p)) => {
             println!("{p}");
             ExitCode::SUCCESS
         }
+        Ok(None) => ExitCode::SUCCESS,
         Err(e) => fail(&e),
     }
 }
@@ -218,5 +261,22 @@ pub fn project_list(path: Option<std::path::PathBuf>) -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::from(EXIT_FAILED)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BrightnessOp, parse_brightness};
+
+    #[test]
+    fn brightness_values() {
+        assert_eq!(parse_brightness("40").ok(), Some(BrightnessOp::Set(40)));
+        assert_eq!(parse_brightness("40%").ok(), Some(BrightnessOp::Set(40)));
+        assert_eq!(parse_brightness("+5").ok(), Some(BrightnessOp::Step(5)));
+        assert_eq!(parse_brightness("-5%").ok(), Some(BrightnessOp::Step(-5)));
+        assert_eq!(parse_brightness("+250").ok(), Some(BrightnessOp::Step(100)));
+        assert!(parse_brightness("+300").is_err());
+        assert!(parse_brightness("abc").is_err());
+        assert!(parse_brightness("").is_err());
     }
 }

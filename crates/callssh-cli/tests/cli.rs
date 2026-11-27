@@ -118,6 +118,9 @@ fn callssh_env(args: &[&str], dir: &std::path::Path) -> Output {
         .args(args)
         .env("XDG_RUNTIME_DIR", dir)
         .env("XDG_STATE_HOME", dir)
+        // A fake, empty /sys: tests must never read or change this
+        // machine's real battery or backlight.
+        .env("CALLSSH_SYSFS_ROOT", dir)
         // No helper programs: every part of the status must degrade to null.
         .env("PATH", dir)
         .output()
@@ -148,6 +151,18 @@ fn wifi_refuses_bad_names_as_usage_errors() {
     let t = tempfile::tempdir().expect("tmp");
     assert_eq!(code(&callssh_env(&["wifi", "connect", ""], t.path())), 2);
     assert_eq!(code(&callssh_env(&["brightness", "101"], t.path())), 2);
+    assert_eq!(code(&callssh_env(&["brightness", "bright"], t.path())), 2);
+    assert_eq!(
+        code(&callssh_env(&["brightness", "--restore", "40"], t.path())),
+        2
+    );
+    // A machine without a backlight: a step is a clear usage error, and a
+    // restore with nothing saved is a quiet no-op.
+    assert_eq!(code(&callssh_env(&["brightness", "-5"], t.path())), 2);
+    assert_eq!(
+        code(&callssh_env(&["brightness", "--restore"], t.path())),
+        0
+    );
     assert_eq!(code(&callssh_env(&["power-profile", "turbo"], t.path())), 2);
 }
 

@@ -139,7 +139,8 @@ pub fn read<R: Runner>(host: &Host<R>) -> Status {
 }
 
 /// Write `bytes` to `path` atomically: a temp file in the same directory,
-/// synced, then renamed over the target.
+/// synced, renamed over the target, then the directory synced. On error the
+/// temp file is removed.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     use std::io::Write;
     let io = |source| Error::Io {
@@ -150,10 +151,20 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         .parent()
         .ok_or_else(|| Error::Invalid(format!("{} has no parent", path.display())))?;
     std::fs::create_dir_all(dir).map_err(io)?;
-    let mut tmp = tempfile_in(dir).map_err(io)?;
-    tmp.1.write_all(bytes).map_err(io)?;
-    tmp.1.sync_all().map_err(io)?;
-    std::fs::rename(&tmp.0, path).map_err(io)
+    let (tmp_path, mut file) = tempfile_in(dir).map_err(io)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
+        // Persist the rename itself, so a crash cannot bring the old file back.
+        std::fs::File::open(dir)?.sync_all()
+    })();
+    if result.is_err() {
+        // Never leave a half-written temp file behind.
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result.map_err(io)
 }
 
 fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
@@ -171,4 +182,35 @@ fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
         }
     }
     Err(std::io::Error::other("no free temp file name"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_atomic;
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp_files() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let p = t.path().join("a/b/state");
+        assert!(write_atomic(&p, b"one\n").is_ok());
+        assert!(write_atomic(&p, b"two\n").is_ok());
+        assert_eq!(std::fs::read_to_string(&p).ok().as_deref(), Some("two\n"));
+        let names: Vec<_> = std::fs::read_dir(t.path().join("a/b"))
+            .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert_eq!(names.len(), 1, "temp files left: {names:?}");
+    }
+
+    #[test]
+    fn write_atomic_cleans_up_when_rename_fails() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        // The target is a non-empty directory, so the rename must fail.
+        let p = t.path().join("target");
+        assert!(std::fs::create_dir_all(p.join("x")).is_ok());
+        assert!(write_atomic(&p, b"x").is_err());
+        let names: Vec<_> = std::fs::read_dir(t.path())
+            .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert_eq!(names, vec![std::ffi::OsString::from("target")]);
+    }
 }

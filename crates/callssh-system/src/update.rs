@@ -192,7 +192,6 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     // SNAP_PAC_SKIP).
     let mut skip_snap_pac = vec!["SNAP_PAC_SKIP=y", "pacman"];
     skip_snap_pac.extend(&pacman_args);
-    crate::fail_point("update:pacman")?;
     let code = match m.exec.live("env", &skip_snap_pac) {
         Ok(code) => code,
         Err(e) => {
@@ -395,17 +394,19 @@ fn recover_undo<E: Exec>(
     });
     j.phase = Phase::Undoing { pre, post };
     journal::write(m, j)?;
+    // pacman was killed holding its lock, and no pacman is running now
+    // (checked above): remove the lock before the undo's health check runs
+    // pacman.
+    let lck = m.path(PACMAN_LOCK);
+    if lck.exists() {
+        std::fs::remove_file(&lck).map_err(crate::io_err(&lck))?;
+    }
     let (desktop, known) = (j.desktop.clone(), j.known.clone());
     undo(m, pre, post, &desktop, &known).map_err(|e| {
         Error::Invalid(format!(
             "an interrupted update could not be undone ({e}). The next boot tries again. Your system before that update is snapshot {pre}: to go back to it now, run `sudo callssh rollback {pre}`, then reboot"
         ))
     })?;
-    // pacman was killed holding its lock; no pacman is running now.
-    let lck = m.path(PACMAN_LOCK);
-    if lck.exists() {
-        std::fs::remove_file(&lck).map_err(crate::io_err(&lck))?;
-    }
     finish(m, j, "undone after the update was interrupted");
     Ok(Recovered::Undone {
         pre,

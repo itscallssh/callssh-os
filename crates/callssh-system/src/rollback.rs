@@ -1,0 +1,279 @@
+//! `callssh rollback N`: make snapshot N the root again, from the next boot.
+//!
+//! The procedure is the Arch wiki's "Restoring / to its previous snapshot"
+//! for the suggested snapper layout, done from the running system (as the
+//! `snapper-rollback` tool does) instead of from a live USB:
+//!
+//! 1. mount the btrfs top level (`subvolid=5`) at [`TOP`];
+//! 2. rename `@` to `@.broken-<UTC time>`, so nothing is lost and the
+//!    rollback itself can be undone;
+//! 3. `btrfs subvolume snapshot @snapshots/N/snapshot @` (a writable copy);
+//! 4. drop any `subvolid=` from the new root's fstab;
+//! 5. put the kernel files of snapshot N into `/boot`.
+//!
+//! The running system keeps using the old root (now named `@.broken-…`)
+//! until the reboot. Any step that fails puts back what the earlier steps
+//! changed.
+
+use crate::{Error, Exec, Machine, boot, layout, update};
+
+/// Where the btrfs top level is mounted during a rollback.
+pub const TOP: &str = "/run/callssh/btrfs-top";
+
+/// A finished rollback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Done {
+    pub number: u32,
+    /// The previous root, kept under this name at the top level.
+    pub kept_as: String,
+}
+
+/// Roll back to snapshot `number`. `unix_now` names the kept root.
+///
+/// # Errors
+///
+/// Fails, with everything put back, when the user is not root, an update
+/// or pacman is running, the layout is wrong, the snapshot does not exist,
+/// or a step fails.
+pub fn run<E: Exec>(m: &Machine<E>, number: u32, unix_now: u64) -> Result<Done, Error> {
+    if number == 0 {
+        return Err(Error::Invalid(
+            "snapshot 0 is the running system; pick a number from `callssh rollback --list`".into(),
+        ));
+    }
+    if !m.is_root() {
+        return Err(Error::NotRoot);
+    }
+    let _lock = update::lock(m)?;
+    if m.path(update::PACMAN_LOCK).exists() {
+        return Err(Error::Busy(
+            "pacman is running; try again when it is done".into(),
+        ));
+    }
+    let lay = layout::check(m)?;
+    let snap = m.path(&format!("/.snapshots/{number}/snapshot"));
+    if !snap.is_dir() {
+        return Err(Error::Invalid(format!(
+            "there is no snapshot {number} (see `callssh rollback --list`)"
+        )));
+    }
+    if !boot::has_kernel(&boot::backup_dir_in(&snap)) {
+        return Err(Error::Invalid(format!(
+            "snapshot {number} has no copy of its kernel ({}); it was taken before callssh kept one, so booting it could fail. Pick a newer snapshot",
+            boot::BACKUP_DIR
+        )));
+    }
+
+    let top_dir = m.path(TOP);
+    std::fs::create_dir_all(&top_dir).map_err(crate::io_err(&top_dir))?;
+    m.exec.output(
+        "mount",
+        &["-t", "btrfs", "-o", "subvolid=5", &lay.device, TOP],
+    )?;
+    let result = swap_root(m, number, unix_now);
+    // Unmount even on failure; a failure here does not undo a good rollback.
+    let _ = m.exec.output("sync", &[]);
+    let _ = m.exec.output("umount", &[TOP]);
+    result
+}
+
+fn swap_root<E: Exec>(m: &Machine<E>, number: u32, unix_now: u64) -> Result<Done, Error> {
+    let top = m.path(TOP);
+    let root = top.join(layout::ROOT_SUBVOL);
+    let source_rel = format!("{}/{number}/snapshot", layout::SNAPSHOTS_SUBVOL);
+    if !root.is_dir() || !top.join(&source_rel).is_dir() {
+        return Err(Error::Layout(format!(
+            "the btrfs top level has no {} or {source_rel}",
+            layout::ROOT_SUBVOL
+        )));
+    }
+    let kept_as = format!(
+        "{}.broken-{}",
+        layout::ROOT_SUBVOL,
+        crate::utc_stamp(unix_now)
+    );
+    let kept = top.join(&kept_as);
+    if kept.exists() {
+        return Err(Error::Busy(format!(
+            "{kept_as} already exists; wait a second and retry"
+        )));
+    }
+
+    std::fs::rename(&root, &kept).map_err(crate::io_err(&root))?;
+    let put_back = || {
+        let _ = std::fs::rename(&kept, &root);
+    };
+
+    let src = format!("{TOP}/{source_rel}");
+    let dst = format!("{TOP}/{}", layout::ROOT_SUBVOL);
+    if let Err(e) = m
+        .exec
+        .output("btrfs", &["subvolume", "snapshot", &src, &dst])
+    {
+        put_back();
+        return Err(e);
+    }
+
+    let finish = (|| {
+        let fstab = root.join("etc/fstab");
+        if let Ok(text) = std::fs::read_to_string(&fstab) {
+            let clean = layout::strip_subvolid(&text);
+            if clean != text {
+                crate::write_atomic(&fstab, clean.as_bytes())?;
+            }
+        }
+        boot::restore_from(m, &boot::backup_dir_in(&root))
+    })();
+    if let Err(e) = finish {
+        // Back to the root we started from, with its own kernel files.
+        let _ = m.exec.output("btrfs", &["subvolume", "delete", &dst]);
+        put_back();
+        let _ = boot::restore_from(m, &m.path(boot::BACKUP_DIR));
+        return Err(e);
+    }
+    Ok(Done { number, kept_as })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::tests::write_boot;
+    use crate::fake::{Reply, Script};
+    use crate::layout::tests::{FSTAB, good_root};
+    use std::path::Path;
+
+    const NOW: u64 = 1_795_000_000;
+    const KEPT: &str = "@.broken-20261118T110640Z";
+    const MOUNT: &str = "mount -t btrfs -o subvolid=5 /dev/vda2 /run/callssh/btrfs-top";
+    const SNAP: &str = "btrfs subvolume snapshot /run/callssh/btrfs-top/@snapshots/7/snapshot /run/callssh/btrfs-top/@";
+
+    /// The running root (kernel 6.18) and snapshot 7 (kernel 6.17, with the
+    /// old subvolid fstab), visible both at /.snapshots and in the top level.
+    fn setup() -> Option<tempfile::TempDir> {
+        let t = tempfile::tempdir().ok()?;
+        let r = t.path();
+        good_root(r);
+        write_boot(r, "k6.18");
+        std::fs::write(r.join("proc/self/status"), "Uid:\t0\t0\t0\t0\n").ok()?;
+        for base in [
+            r.join(".snapshots/7/snapshot"),
+            r.join("run/callssh/btrfs-top/@snapshots/7/snapshot"),
+        ] {
+            let b = base.join("var/lib/callssh/boot");
+            std::fs::create_dir_all(&b).ok()?;
+            std::fs::write(b.join("vmlinuz-linux"), "k6.17").ok()?;
+            std::fs::write(b.join("initramfs-linux.img"), "k6.17").ok()?;
+            std::fs::create_dir_all(base.join("etc")).ok()?;
+            std::fs::write(
+                base.join("etc/fstab"),
+                FSTAB.replace("subvol=/@\t", "subvolid=256,subvol=/@\t"),
+            )
+            .ok()?;
+        }
+        std::fs::create_dir_all(r.join("run/callssh/btrfs-top/@/etc")).ok()?;
+        Some(t)
+    }
+
+    /// What `btrfs subvolume snapshot` does: copy the snapshot to `@`.
+    fn copy_snapshot(r: &Path) -> impl Fn() + use<> {
+        let top = r.join("run/callssh/btrfs-top");
+        move || {
+            let _ = copy_tree(&top.join("@snapshots/7/snapshot"), &top.join("@"));
+        }
+    }
+
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                copy_tree(&e.path(), &to.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn m(r: &Path, s: Script) -> Machine<Script> {
+        Machine {
+            root: r.to_owned(),
+            exec: s,
+        }
+    }
+
+    #[test]
+    fn swaps_root_keeps_the_old_one_and_restores_its_kernel() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = Script::default()
+            .out(MOUNT, "")
+            .effect(SNAP, copy_snapshot(r), Reply::Out(String::new()))
+            .out("sync", "")
+            .out("umount /run/callssh/btrfs-top", "");
+        let mach = m(r, s);
+        let got = run(&mach, 7, NOW);
+        assert_eq!(
+            got.ok(),
+            Some(Done {
+                number: 7,
+                kept_as: KEPT.into()
+            })
+        );
+        assert!(mach.exec.done(), "{:?}", mach.exec.seen());
+        let top = r.join("run/callssh/btrfs-top");
+        assert!(top.join(KEPT).join("etc").is_dir(), "old root kept");
+        let fstab = std::fs::read_to_string(top.join("@/etc/fstab")).unwrap_or_default();
+        assert!(layout::fstab_subvolid_lines(&fstab).is_empty(), "{fstab}");
+        assert_eq!(
+            std::fs::read_to_string(r.join("boot/vmlinuz-linux"))
+                .ok()
+                .as_deref(),
+            Some("k6.17")
+        );
+    }
+
+    #[test]
+    fn failed_snapshot_puts_the_root_back() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = Script::default()
+            .out(MOUNT, "")
+            .fail(SNAP, "ERROR: cannot snapshot")
+            .out("sync", "")
+            .out("umount /run/callssh/btrfs-top", "");
+        let mach = m(r, s);
+        assert!(run(&mach, 7, NOW).is_err());
+        let top = r.join("run/callssh/btrfs-top");
+        assert!(top.join("@/etc").is_dir());
+        assert!(!top.join(KEPT).exists());
+        assert!(mach.exec.done(), "{:?}", mach.exec.seen());
+        assert_eq!(
+            std::fs::read_to_string(r.join("boot/vmlinuz-linux"))
+                .ok()
+                .as_deref(),
+            Some("k6.18")
+        );
+    }
+
+    #[test]
+    fn refuses_bad_numbers_and_snapshots_without_a_kernel_copy() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        assert!(matches!(
+            run(&m(r, Script::default()), 0, NOW),
+            Err(Error::Invalid(_))
+        ));
+        assert!(
+            matches!(run(&m(r, Script::default()), 99, NOW), Err(Error::Invalid(e)) if e.contains("no snapshot 99"))
+        );
+        assert!(
+            std::fs::remove_dir_all(r.join(".snapshots/7/snapshot/var/lib/callssh/boot")).is_ok()
+        );
+        let mach = m(r, Script::default());
+        assert!(
+            matches!(run(&mach, 7, NOW), Err(Error::Invalid(e)) if e.contains("no copy of its kernel"))
+        );
+        assert_eq!(mach.exec.seen(), Vec::<String>::new());
+    }
+}

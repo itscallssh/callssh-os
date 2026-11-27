@@ -1,0 +1,115 @@
+//! A scripted [`Exec`] for tests: every call must be expected, in order.
+
+use crate::{Error, Exec};
+use std::cell::RefCell;
+
+pub enum Reply {
+    Out(String),
+    Fail(String),
+    Code(i32),
+    /// Run a side effect (simulate what the program does to files), then
+    /// answer with the inner reply.
+    Effect(Box<dyn Fn()>, Box<Reply>),
+}
+
+#[derive(Default)]
+pub struct Script {
+    pub calls: RefCell<Vec<(String, Reply)>>,
+    pub seen: RefCell<Vec<String>>,
+}
+
+impl std::fmt::Debug for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Script")
+    }
+}
+
+impl Script {
+    pub fn out(self, cmd: &str, out: &str) -> Self {
+        self.calls
+            .borrow_mut()
+            .push((cmd.to_owned(), Reply::Out(out.to_owned())));
+        self
+    }
+    pub fn fail(self, cmd: &str, stderr: &str) -> Self {
+        self.calls
+            .borrow_mut()
+            .push((cmd.to_owned(), Reply::Fail(stderr.to_owned())));
+        self
+    }
+    pub fn code(self, cmd: &str, code: i32) -> Self {
+        self.calls
+            .borrow_mut()
+            .push((cmd.to_owned(), Reply::Code(code)));
+        self
+    }
+    pub fn effect(self, cmd: &str, f: impl Fn() + 'static, then: Reply) -> Self {
+        self.calls
+            .borrow_mut()
+            .push((cmd.to_owned(), Reply::Effect(Box::new(f), Box::new(then))));
+        self
+    }
+    /// Every expected call was made.
+    pub fn done(&self) -> bool {
+        self.calls.borrow().is_empty()
+    }
+    pub fn seen(&self) -> Vec<String> {
+        self.seen.borrow().clone()
+    }
+
+    fn next(&self, program: &str, args: &[&str]) -> Result<Reply, Error> {
+        let cmd = std::iter::once(program)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.seen.borrow_mut().push(cmd.clone());
+        let mut calls = self.calls.borrow_mut();
+        if calls.is_empty() {
+            return Err(Error::Invalid(format!("unexpected call: {cmd}")));
+        }
+        let (want, reply) = calls.remove(0);
+        if want != cmd {
+            return Err(Error::Invalid(format!("expected `{want}`, got `{cmd}`")));
+        }
+        Ok(resolve(reply))
+    }
+}
+
+fn resolve(r: Reply) -> Reply {
+    match r {
+        Reply::Effect(f, then) => {
+            f();
+            resolve(*then)
+        }
+        other => other,
+    }
+}
+
+impl Exec for Script {
+    fn output(&self, program: &str, args: &[&str]) -> Result<String, Error> {
+        match self.next(program, args)? {
+            Reply::Out(s) => Ok(s),
+            Reply::Code(0) => Ok(String::new()),
+            Reply::Fail(stderr) => Err(Error::Failed {
+                program: program.to_owned(),
+                code: Some(1),
+                stderr,
+            }),
+            Reply::Code(c) => Err(Error::Failed {
+                program: program.to_owned(),
+                code: Some(c),
+                stderr: String::new(),
+            }),
+            Reply::Effect(..) => Err(Error::Invalid("nested effect".into())),
+        }
+    }
+
+    fn live(&self, program: &str, args: &[&str]) -> Result<i32, Error> {
+        match self.next(program, args)? {
+            Reply::Code(c) => Ok(c),
+            Reply::Out(_) => Ok(0),
+            Reply::Fail(_) => Ok(1),
+            Reply::Effect(..) => Err(Error::Invalid("nested effect".into())),
+        }
+    }
+}

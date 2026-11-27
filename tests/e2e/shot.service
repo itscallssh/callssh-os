@@ -1,0 +1,14 @@
+[Unit]
+Description=callssh desktop screenshots (VM only)
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/root/shot/shot-guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyAMA0
+
+[Install]
+WantedBy=multi-user.target

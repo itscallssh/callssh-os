@@ -20,7 +20,8 @@ for one part-time developer.
 - [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
 - [ ] callssh pacman repository with pinned, tested versions and signing (ADR 0004)
-- [ ] CI: install the ISO in a VM, break an update on purpose, prove undo and rollback
+- [x] VM test: break updates on purpose, prove undo and rollback (tests/e2e, aarch64 QEMU)
+- [ ] Same test in CI on x86_64 from the ISO
 - [ ] 30 days of daily use with zero breakage (exit criterion)
 
 ## Phase 0 checklist

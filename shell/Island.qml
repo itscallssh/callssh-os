@@ -175,6 +175,16 @@ PanelWindow {
                     name: "bell-off"
                     color: status.ink
                 }
+                // A machine with nothing to report (a desktop on a cable, a
+                // VM) still gets a visible door to quick settings, never an
+                // empty pill.
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !(win.sink !== null && win.sink.audio !== null) && Status.wifi === null
+                        && Status.battery === null && Status.dnd !== true
+                    name: "settings"
+                    color: status.ink
+                }
             }
 
             // Clock and Persian date

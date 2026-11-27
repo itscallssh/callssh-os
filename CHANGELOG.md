@@ -11,6 +11,13 @@ versioning: [SemVer](https://semver.org).
 - Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `callssh doctor` (`rollback`).
 - pacman hook and `callssh boot backup`: every snapshot carries its kernel.
 - docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
+- tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
+
+### Fixed (found by tests/e2e)
+- Undo restores package files snapper misses (content changed, mtime kept): they are copied back from the pre snapshot.
+- `callssh update --dry-run` needs fakeroot (checkupdates); it is now in the base packages.
+- The island's status pill was empty on machines with nothing to report; it shows a settings icon.
+- No cursor theme was installed; adwaita-cursors added and XCURSOR_THEME set.
 
 ### Fixed
 - Brightness: reads and writes use the same backlight device (firmware > platform > raw); keys and idle dimming go through `callssh brightness` (`+N`, `-N`, `--dim`, `--restore`).

@@ -21,6 +21,7 @@ pub struct WifiStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Security {
+    /// No password: open, or OWE (Enhanced Open), which encrypts without one.
     Open,
     /// WPA/WPA2 personal (a password).
     Psk,
@@ -28,6 +29,8 @@ pub enum Security {
     Sae,
     /// 802.1X (enterprise). Connect from the network settings app.
     Enterprise,
+    /// WEP: broken encryption, refused.
+    Wep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,16 +66,52 @@ pub fn split_terse(line: &str) -> Vec<String> {
     out
 }
 
+/// Classify nmcli's SECURITY field. nmcli writes space-separated words:
+/// `WEP`, `WPA1`, `WPA2`, `WPA3`, `OWE`, `OWE-TM`, `802.1X`,
+/// `WPA-EAP-SUITE-B-192`, or nothing for an open network
+/// (`NetworkManager`, `src/nmcli/devices.c`).
 fn security_of(field: &str) -> Security {
-    let f = field.trim();
-    if f.is_empty() || f == "--" {
+    let words: Vec<&str> = field.split_whitespace().collect();
+    let has = |w: &str| words.contains(&w);
+    if words.is_empty() || words == ["--"] {
         Security::Open
-    } else if f.contains("802.1X") {
+    } else if has("WEP") {
+        Security::Wep
+    } else if has("802.1X") || has("WPA-EAP-SUITE-B-192") {
         Security::Enterprise
-    } else if f.contains("WPA3") && !f.contains("WPA2") && !f.contains("WPA1") {
+    } else if has("WPA1") || has("WPA2") {
+        // WPA2/WPA3 transition networks take a WPA2 password too.
+        Security::Psk
+    } else if has("WPA3") {
         Security::Sae
+    } else if has("OWE") || has("OWE-TM") {
+        Security::Open
     } else {
         Security::Psk
+    }
+}
+
+/// Check a password against what the network's key management accepts:
+/// WPA-PSK takes 8..=63 characters or a raw key of 64 hex digits; WPA3
+/// (SAE) has no 63-character limit, so it takes 8..=128.
+fn check_password(security: Security, pw: &str) -> Result<(), Error> {
+    let ok = match security {
+        Security::Sae => (8..=128).contains(&pw.len()),
+        _ => {
+            (8..=63).contains(&pw.len())
+                || (pw.len() == 64 && pw.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+    };
+    if ok {
+        Ok(())
+    } else if security == Security::Sae {
+        Err(Error::Invalid(
+            "a WPA3 password is 8 to 128 characters".into(),
+        ))
+    } else {
+        Err(Error::Invalid(
+            "a Wi-Fi password is 8 to 63 characters, or 64 hex digits".into(),
+        ))
     }
 }
 
@@ -303,15 +342,14 @@ pub fn connect<R: Runner>(host: &Host<R>, ssid: &str, password: Option<&str>) ->
         Security::Enterprise => Err(Error::Unsupported(format!(
             "{ssid} uses enterprise (802.1X) sign-in; set it up with `nmtui`"
         ))),
+        Security::Wep => Err(Error::Unsupported(format!(
+            "{ssid} uses WEP, which is broken and not supported"
+        ))),
         Security::Psk | Security::Sae => {
             let pw = password
                 .filter(|p| !p.is_empty())
                 .ok_or_else(|| Error::Invalid(format!("{ssid} needs a password")))?;
-            if !(8..=63).contains(&pw.len()) {
-                return Err(Error::Invalid(
-                    "a Wi-Fi password is 8 to 63 characters".into(),
-                ));
-            }
+            check_password(security, pw)?;
             let key_mgmt = if security == Security::Sae {
                 "sae"
             } else {
@@ -588,5 +626,30 @@ mod tests {
             Err(Error::Unsupported(_))
         ));
         assert!(h.runner.done());
+    }
+
+    #[test]
+    fn security_words_from_nmcli() {
+        assert_eq!(security_of(""), Security::Open);
+        assert_eq!(security_of("--"), Security::Open);
+        assert_eq!(security_of("OWE"), Security::Open);
+        assert_eq!(security_of("OWE-TM"), Security::Open);
+        assert_eq!(security_of("WEP"), Security::Wep);
+        assert_eq!(security_of("WPA1 WPA2"), Security::Psk);
+        assert_eq!(security_of("WPA2 WPA3"), Security::Psk);
+        assert_eq!(security_of("WPA3"), Security::Sae);
+        assert_eq!(security_of("WPA2 802.1X"), Security::Enterprise);
+        assert_eq!(security_of("WPA-EAP-SUITE-B-192"), Security::Enterprise);
+    }
+
+    #[test]
+    fn password_rules() {
+        assert!(check_password(Security::Psk, "1234567").is_err());
+        assert!(check_password(Security::Psk, "12345678").is_ok());
+        assert!(check_password(Security::Psk, &"a".repeat(63)).is_ok());
+        assert!(check_password(Security::Psk, &"g".repeat(64)).is_err());
+        assert!(check_password(Security::Psk, &"aF09".repeat(16)).is_ok());
+        assert!(check_password(Security::Sae, &"x".repeat(100)).is_ok());
+        assert!(check_password(Security::Sae, "short").is_err());
     }
 }

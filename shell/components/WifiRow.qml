@@ -22,7 +22,10 @@ ListRow {
     }
     onActivated: {
         if (net.active) return;
-        if (net.known || net.security === "open") Status.connect(net.ssid);
+        // Saved and open networks connect at once. Enterprise and WEP need no
+        // password prompt: callssh refuses them with a clear reason, which
+        // the page shows.
+        if (net.known || ["open", "enterprise", "wep"].includes(net.security)) Status.connect(net.ssid);
         else { Ui.wifiTarget = net.ssid; Ui.open("wifi", Ui.page === "quick" ? "quick" : ""); }
     }
     onRemoved: if (net.known) Status.forget(net.ssid)

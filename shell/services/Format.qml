@@ -35,7 +35,8 @@ Singleton {
     function security(n) {
         switch (n.security) {
         case "open": return "Open";
-        case "enterprise": return "Enterprise";
+        case "enterprise": return "Enterprise, set up with nmtui";
+        case "wep": return "WEP, not supported";
         default: return "";
         }
     }

@@ -97,7 +97,7 @@ boot() { # boot <stage>
         -append "root=/dev/vda rootfstype=btrfs rootflags=subvol=@ rw console=ttyAMA0 loglevel=4" \
         -drive "file=$WORK/root.img,if=virtio,format=raw" \
         -drive "file=$WORK/boot.img,if=virtio,format=raw" \
-        -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$WORK/stage$1.log" -no-reboot || true
 }
 

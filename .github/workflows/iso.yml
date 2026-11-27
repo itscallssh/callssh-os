@@ -1,22 +1,40 @@
 name: ISO
 
+# Build the installer ISO. Run it by hand from the Actions tab
+# ("Run workflow"), or push a v* tag to also attach it to a release.
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write   # only used to attach the ISO to a release on tags
+
+concurrency:
+  group: iso-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container:
       image: archlinux:latest
+      # mkarchiso needs root and device access inside the container.
       options: --privileged
     steps:
-      - run: pacman -Syu --noconfirm --needed archiso rust git file
+      # base-devel: cargo needs a C linker (cc), which the rust package
+      # alone does not pull in. libarchive gives bsdtar for the font.
+      - run: pacman -Syu --noconfirm --needed archiso base-devel rust git file libarchive
       - uses: actions/checkout@v4
-      - run: iso/build.sh --out out
+      - run: bash iso/build.sh --out out
       - uses: actions/upload-artifact@v4
         with:
           name: callssh-iso
           path: out/callssh-*
           retention-days: 14
+          compression-level: 0   # the ISO is already compressed
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/callssh-*

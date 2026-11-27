@@ -126,16 +126,41 @@ pub struct Status {
     pub night_light: bool,
 }
 
-/// Read everything. Never fails; unreadable parts are `None`.
-pub fn read<R: Runner>(host: &Host<R>) -> Status {
-    Status {
+/// The parts of [`Status`] that come from helper programs (`nmcli`,
+/// `powerprofilesctl`, `makoctl`). Each read starts processes, so a watch
+/// refreshes these far less often than the file-backed parts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Helpers {
+    pub wifi: Option<wifi::WifiStatus>,
+    pub power_profile: Option<String>,
+    pub dnd: Option<bool>,
+}
+
+/// Read the helper-backed parts. Never fails; unreadable parts are `None`.
+pub fn read_helpers<R: Runner>(host: &Host<R>) -> Helpers {
+    Helpers {
         wifi: wifi::status(host).ok(),
-        battery: battery::read(host),
-        brightness: backlight::read(host).map(backlight::Backlight::percent),
         power_profile: prefs::power_profile(host).ok(),
         dnd: prefs::dnd(host).ok(),
+    }
+}
+
+/// Combine fresh file-backed parts (battery, backlight, night light: plain
+/// file reads, no processes) with the given helper-backed parts.
+pub fn read_with<R: Runner>(host: &Host<R>, helpers: &Helpers) -> Status {
+    Status {
+        wifi: helpers.wifi.clone(),
+        battery: battery::read(host),
+        brightness: backlight::read(host).map(backlight::Backlight::percent),
+        power_profile: helpers.power_profile.clone(),
+        dnd: helpers.dnd,
         night_light: prefs::night_light(host),
     }
+}
+
+/// Read everything. Never fails; unreadable parts are `None`.
+pub fn read<R: Runner>(host: &Host<R>) -> Status {
+    read_with(host, &read_helpers(host))
 }
 
 /// Write `bytes` to `path` atomically: a temp file in the same directory,
@@ -186,7 +211,27 @@ fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_atomic;
+    use super::{Helpers, Host, read_with, write_atomic};
+    use crate::exec::fake::Script;
+
+    #[test]
+    fn fast_reads_start_no_processes() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let h = Host {
+            root: t.path().to_owned(),
+            // No expected calls: any helper program would fail the test.
+            runner: Script::default(),
+            state_dir: t.path().join("s"),
+            runtime_dir: t.path().to_owned(),
+        };
+        let helpers = Helpers {
+            dnd: Some(true),
+            ..Helpers::default()
+        };
+        let s = read_with(&h, &helpers);
+        assert_eq!(s.dnd, Some(true));
+        assert!(h.runner.seen.borrow().is_empty());
+    }
 
     #[test]
     fn write_atomic_replaces_and_leaves_no_temp_files() {

@@ -86,7 +86,15 @@ fn print_json<T: Serialize>(v: &T) -> ExitCode {
 }
 
 /// `callssh status [--watch]`.
-pub fn status(watch: bool, interval: u64) -> ExitCode {
+///
+/// With `--watch`, the file-backed parts (battery, brightness, night light)
+/// are read every `interval` seconds; they cost a few file reads and start
+/// no processes. The helper-backed parts (Wi-Fi, power profile, do not
+/// disturb) start processes, so they are refreshed only every
+/// `helper_interval` seconds. The shell gets those live from D-Bus anyway
+/// and runs `callssh status` once after each change it makes; here they are
+/// a fallback.
+pub fn status(watch: bool, interval: u64, helper_interval: u64) -> ExitCode {
     let h = match host() {
         Ok(h) => h,
         Err(c) => return c,
@@ -95,10 +103,17 @@ pub fn status(watch: bool, interval: u64) -> ExitCode {
         return print_json(&callssh_status::read(&h));
     }
     let interval = Duration::from_secs(interval.clamp(1, 60));
+    let helper_every = Duration::from_secs(helper_interval.clamp(5, 3600));
+    let mut helpers = callssh_status::read_helpers(&h);
+    let mut helpers_at = std::time::Instant::now();
     let mut last = String::new();
     let stdout = std::io::stdout();
     loop {
-        let Ok(line) = serde_json::to_string(&callssh_status::read(&h)) else {
+        if helpers_at.elapsed() >= helper_every {
+            helpers = callssh_status::read_helpers(&h);
+            helpers_at = std::time::Instant::now();
+        }
+        let Ok(line) = serde_json::to_string(&callssh_status::read_with(&h, &helpers)) else {
             return ExitCode::from(EXIT_FAILED);
         };
         if line != last {
@@ -246,17 +261,24 @@ pub fn project_list(path: Option<std::path::PathBuf>) -> ExitCode {
         return print_json(&Vec::<ProjectOut>::new());
     }
     match callssh_config::load(&path) {
-        Ok(l) => print_json(
-            &l.config
-                .projects
-                .into_iter()
-                .map(|p| ProjectOut {
-                    name: p.name,
-                    path: p.path.to_string_lossy().into_owned(),
-                    icon: p.icon,
-                })
-                .collect::<Vec<_>>(),
-        ),
+        Ok(l) => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            print_json(
+                &l.config
+                    .projects
+                    .into_iter()
+                    .map(|p| ProjectOut {
+                        name: p.name,
+                        // `~/` is expanded here: the shell hands this path to
+                        // git and the terminal, and neither expands `~`.
+                        path: callssh_config::expand_home(&p.path, home.as_deref())
+                            .to_string_lossy()
+                            .into_owned(),
+                        icon: p.icon,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(EXIT_FAILED)

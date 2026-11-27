@@ -3,14 +3,27 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
+import Quickshell.Services.UPower
 
-// Machine status from `callssh status --watch` (Rust), plus the actions the
-// panels run. Every action goes through `callssh`, never through a shell
+// Machine status, plus the actions the panels run.
+//
+// Reading: Wi-Fi and the power profile come live from D-Bus through
+// Quickshell (Quickshell.Networking, PowerProfiles), so they change the
+// moment the machine does and cost nothing while idle. Battery, brightness
+// and night light come from `callssh status --watch` (Rust), which only
+// reads files on its fast tick; its Wi-Fi and profile values are a fallback
+// for when the D-Bus services are missing.
+//
+// Acting: every action goes through `callssh`, never through a shell
 // string, so names and passwords cannot be misread as commands.
 Singleton {
     id: root
 
-    property var wifi: null          // { enabled, ssid, signal }
+    // { enabled, ssid, signal }: live from NetworkManager when there is a
+    // Wi-Fi device, else what callssh last reported.
+    readonly property var wifi: liveWifi !== null ? liveWifi : rustWifi
+    property var rustWifi: null
     property var battery: null       // { percent, state, minutes, low }
     property var brightness: null    // percent or null
     property var powerProfile: null  // "power-saver" | "balanced" | "performance" | null
@@ -30,13 +43,47 @@ Singleton {
         return s >= 67 ? 3 : s >= 34 ? 2 : 1;
     }
 
+    // The Wi-Fi device NetworkManager manages, if any.
+    readonly property var wifiDevice: {
+        const devs = Networking.devices.values;
+        for (let i = 0; i < devs.length; i++)
+            if (devs[i].type === DeviceType.Wifi) return devs[i];
+        return null;
+    }
+    readonly property var liveWifi: {
+        const d = root.wifiDevice;
+        if (d === null) return null;
+        if (!Networking.wifiEnabled) return { enabled: false, ssid: null, signal: null };
+        const nets = d.networks.values;
+        for (let i = 0; i < nets.length; i++) {
+            if (nets[i].connected)
+                return { enabled: true, ssid: nets[i].name, signal: Math.round(nets[i].signalStrength * 100) };
+        }
+        return { enabled: true, ssid: null, signal: null };
+    }
+
+    // power-profiles-daemon tells us about every change, including ones made
+    // outside the shell (powerprofilesctl, another app).
+    Connections {
+        target: PowerProfiles
+        function onProfileChanged() {
+            switch (PowerProfiles.profile) {
+            case PowerProfile.PowerSaver: root.powerProfile = "power-saver"; break;
+            case PowerProfile.Balanced: root.powerProfile = "balanced"; break;
+            case PowerProfile.Performance: root.powerProfile = "performance"; break;
+            }
+            root.profileLive = true;
+        }
+    }
+    property bool profileLive: false
+
     function apply(line) {
         let s;
         try { s = JSON.parse(line); } catch (e) { return; }
-        root.wifi = s.wifi;
+        root.rustWifi = s.wifi;
         root.battery = s.battery;
         root.brightness = s.brightness;
-        root.powerProfile = s.power_profile;
+        if (!root.profileLive) root.powerProfile = s.power_profile;
         root.dnd = s.dnd;
         root.nightLight = s.night_light === true;
         // hyprsunset starts neutral at login: put night light back on.

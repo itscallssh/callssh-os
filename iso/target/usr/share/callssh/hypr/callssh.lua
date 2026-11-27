@@ -136,8 +136,10 @@ hl.bind("XF86AudioRaiseVolume", run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK
 hl.bind("XF86AudioLowerVolume", run("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), hw)
 hl.bind("XF86AudioMute", run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), { locked = true })
 hl.bind("XF86AudioMicMute", run("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), { locked = true })
-hl.bind("XF86MonBrightnessUp", run("brightnessctl --class=backlight set 5%+"), hw)
-hl.bind("XF86MonBrightnessDown", run("brightnessctl --class=backlight --min-value=5% set 5%-"), hw)
+-- Brightness goes through callssh so the keys, the shell and idle dimming
+-- all change the same backlight device, never below 5%.
+hl.bind("XF86MonBrightnessUp", run("callssh brightness +5"), hw)
+hl.bind("XF86MonBrightnessDown", run("callssh brightness -5"), hw)
 hl.bind("XF86AudioPlay", run("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPause", run("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioNext", run("playerctl next"), { locked = true })

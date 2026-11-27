@@ -43,9 +43,14 @@ enum Command {
         /// Keep running and print a new line whenever something changes.
         #[arg(long)]
         watch: bool,
-        /// Seconds between reads with --watch (1..=60).
+        /// Seconds between reads of battery and brightness with --watch
+        /// (1..=60). These are file reads only.
         #[arg(long, default_value_t = 2)]
         interval: u64,
+        /// Seconds between reads of Wi-Fi, power profile and do not disturb
+        /// with --watch (5..=3600). These start helper programs.
+        #[arg(long, default_value_t = 30)]
+        helper_interval: u64,
     },
     /// Wi-Fi networks and the radio.
     #[command(subcommand)]
@@ -147,7 +152,11 @@ fn main() -> ExitCode {
                 output,
             } => theme_render(&target, &theme, output.as_deref()),
         },
-        Command::Status { watch, interval } => shell_cmds::status(watch, interval),
+        Command::Status {
+            watch,
+            interval,
+            helper_interval,
+        } => shell_cmds::status(watch, interval, helper_interval),
         Command::Wifi(c) => shell_cmds::wifi(c),
         Command::Brightness {
             value,

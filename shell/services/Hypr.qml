@@ -4,9 +4,11 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 
-// Hyprland dispatches. Since 0.55 a Lua config makes `hyprctl dispatch`
-// take Lua (hl.dsp...); 0.57 has only Lua. The legacy form is kept for
-// older Hyprland only.
+// Hyprland dispatches. callssh targets Hyprland 0.57+, whose config is Lua
+// only, so every dispatch is a Lua dispatcher expression (hl.dsp...).
+// Do not branch on Hyprland.usingLua: Quickshell reports it as false until
+// its Hyprland module has initialized, and a legacy-syntax dispatch sent in
+// that window fails on a Lua-only Hyprland.
 Singleton {
     // A Lua string literal: quotes and backslashes escaped, no newlines.
     function lua(s) {
@@ -19,17 +21,11 @@ Singleton {
 
     function focusWorkspace(ws) {
         const sel = typeof ws === "number" ? String(ws) : lua(ws);
-        if (Hyprland.usingLua)
-            Hyprland.dispatch("hl.dsp.focus({ workspace = " + sel + " })");
-        else
-            Hyprland.dispatch("workspace " + ws);
+        Hyprland.dispatch("hl.dsp.focus({ workspace = " + sel + " })");
     }
 
     // Run `cmd` (already shell-quoted) with its window on workspace `ws`.
     function execOn(ws, cmd) {
-        if (Hyprland.usingLua)
-            Hyprland.dispatch("hl.dsp.exec_cmd(" + lua(cmd) + ", { workspace = " + lua(ws + " silent") + " })");
-        else
-            Hyprland.dispatch("exec [workspace " + ws + " silent] " + cmd);
+        Hyprland.dispatch("hl.dsp.exec_cmd(" + lua(cmd) + ", { workspace = " + lua(ws + " silent") + " })");
     }
 }

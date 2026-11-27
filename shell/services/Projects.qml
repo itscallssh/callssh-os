@@ -63,9 +63,13 @@ Singleton {
     }
 
     // Branch and the number of changed files, for the island.
+    // --no-optional-locks: a background status must never take the index
+    // lock, or the user's own `git commit` can fail with "index.lock exists"
+    // (git-status(1), "Background refresh"). A Process takes no shell, so a
+    // path with spaces or quotes is passed as one argument.
     Process {
         id: git
-        command: root.current ? ["git", "-C", root.current.path, "status", "--porcelain=v1", "--branch"] : ["true"]
+        command: root.current ? ["git", "--no-optional-locks", "-C", root.current.path, "status", "--porcelain=v1", "--branch"] : ["true"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const lines = text.split("\n").filter(l => l.length > 0);
@@ -76,11 +80,13 @@ Singleton {
         }
         onExited: code => { if (code !== 0) { root.branch = ""; root.changes = 0; } }
     }
+    // Every 5 s, and never two at once: on a large repository a status can
+    // take longer than the interval.
     Timer {
-        interval: 4000
+        interval: 5000
         repeat: true
         running: root.current !== null
         triggeredOnStart: true
-        onTriggered: git.running = true
+        onTriggered: if (!git.running) git.running = true
     }
 }

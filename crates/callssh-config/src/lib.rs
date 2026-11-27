@@ -115,6 +115,17 @@ pub fn default_path() -> Option<PathBuf> {
     )
 }
 
+/// Expand a leading `~/` (the only form `system.toml` allows besides
+/// absolute paths) against `home`. Other paths are returned unchanged.
+/// Programs that take the path later (git, the terminal) never see `~`,
+/// which no shell is there to expand.
+pub fn expand_home(path: &std::path::Path, home: Option<&std::path::Path>) -> PathBuf {
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(h)) if h.is_absolute() => h.join(rest),
+        _ => path.to_owned(),
+    }
+}
+
 fn default_path_from(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
     // The XDG spec says relative values must be ignored.
     let base = xdg
@@ -126,6 +137,23 @@ fn default_path_from(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expands_only_a_leading_tilde() {
+        use std::path::Path;
+        let h = Some(Path::new("/home/s"));
+        assert_eq!(
+            expand_home(Path::new("~/code/x"), h),
+            Path::new("/home/s/code/x")
+        );
+        assert_eq!(expand_home(Path::new("/srv/x"), h), Path::new("/srv/x"));
+        assert_eq!(expand_home(Path::new("~other/x"), h), Path::new("~other/x"));
+        assert_eq!(expand_home(Path::new("~/x"), None), Path::new("~/x"));
+        assert_eq!(
+            expand_home(Path::new("~/x"), Some(Path::new("rel"))),
+            Path::new("~/x")
+        );
+    }
 
     #[test]
     fn xdg_wins_over_home() {

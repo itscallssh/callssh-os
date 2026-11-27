@@ -184,6 +184,21 @@ fn project_list_reads_system_toml_and_tolerates_absence() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!(v[0]["name"], "callssh-os");
     assert_eq!(v[0]["icon"], "code");
+
+    // `~/` reaches the shell already expanded.
+    std::fs::write(
+        &f,
+        "schema_version = 1\n[[project]]\nname = \"x\"\npath = \"~/code/x\"\n",
+    )
+    .expect("write");
+    let o = Command::new(env!("CARGO_BIN_EXE_callssh"))
+        .args(["project", "list", "--file", fs])
+        .env("HOME", "/home/s")
+        .output()
+        .expect("run");
+    assert_eq!(code(&o), 0);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!(v[0]["path"], "/home/s/code/x");
 }
 
 #[test]

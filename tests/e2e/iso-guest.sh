@@ -93,7 +93,7 @@ stage1() {
     doc=$(callssh doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
-        ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc")"
+        ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
     systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
     id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"

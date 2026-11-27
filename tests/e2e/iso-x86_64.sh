@@ -73,7 +73,7 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
     rm -f -- "$sock"
     python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" &
     shooter=$!
-    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 4 -m 4096 \
+    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
@@ -98,4 +98,11 @@ for n in 1 2 3 4; do
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
 done
 grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log | sed 's/^.*E2E: /E2E: /' || true
-grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log
+if ! grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log; then
+    for f in "$WORK"/install.log "$WORK"/boot*.log; do
+        [[ -f $f ]] || continue
+        printf '\n----- last lines of %s -----\n' "$f"
+        tail -n 120 -- "$f" | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'
+    done
+    exit 1
+fi

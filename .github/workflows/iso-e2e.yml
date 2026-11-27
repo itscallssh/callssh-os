@@ -46,6 +46,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    permissions:
+      contents: write   # only to publish the logs and screens to an e2e/ branch
     steps:
       - uses: actions/checkout@v4
       - name: Host tools
@@ -78,3 +80,16 @@ jobs:
           name: iso-e2e-screens
           path: /tmp/iso-e2e/shots/*.png
           if-no-files-found: ignore
+      # Logs and screenshots also go to a throwaway branch, readable with
+      # plain git (artifacts need the web UI).
+      - if: always()
+        run: |
+          set -e
+          d=$(mktemp -d)
+          cp /tmp/iso-e2e/*.log "$d/" 2>/dev/null || true
+          mkdir -p "$d/shots" && cp /tmp/iso-e2e/shots/*.png "$d/shots/" 2>/dev/null || true
+          cd "$d"
+          git init -q -b main .
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "ISO E2E run ${{ github.run_id }}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/e2e/iso-${{ github.run_id }}

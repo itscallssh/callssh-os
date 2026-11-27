@@ -9,6 +9,7 @@ versioning: [SemVer](https://semver.org).
 - callssh-theme crate: theme model and WCAG AA contrast checks enforced by tests.
 ### Changed
 - Default theme is now chini.
+- Icons are real line icons, never tile patterns; projects take an optional `icon`.
 
 ## [0.0.1] - 2026-11-27
 ### Added

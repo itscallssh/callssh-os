@@ -185,6 +185,14 @@ impl SystemConfig {
                     "must be absolute or start with `~/`",
                 ));
             }
+            if let Some(icon) = &p.icon
+                && !is_icon_name(icon)
+            {
+                out.push(Diagnostic::error(
+                    format!("{base}.icon"),
+                    format!("`{icon}` must be 1-48 chars of a-z, 0-9 and `-`"),
+                ));
+            }
             for (j, t) in p.terminals.iter().enumerate() {
                 if t.trim().is_empty() {
                     out.push(Diagnostic::error(
@@ -253,6 +261,12 @@ fn is_project_name(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
+fn is_icon_name(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 const MODIFIERS: [&str; 4] = ["MOD", "SHIFT", "CTRL", "ALT"];
 
 /// Normalize a chord like `mod+shift+Return` to `MOD+SHIFT+RETURN` so two
@@ -318,6 +332,13 @@ mod tests {
         assert!(!is_plausible_tz("tehran"));
         assert!(!is_plausible_tz("Asia/"));
         assert!(!is_plausible_tz("Asia/Teh ran"));
+    }
+
+    #[test]
+    fn icon_names() {
+        assert!(is_icon_name("git-branch"));
+        assert!(!is_icon_name("Git Branch"));
+        assert!(!is_icon_name(""));
     }
 
     #[test]

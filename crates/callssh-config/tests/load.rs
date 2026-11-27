@@ -131,3 +131,13 @@ fn load_reads_from_disk_and_reports_io_errors() {
         Err(ConfigError::Io { .. })
     ));
 }
+
+#[test]
+fn bad_project_icon_is_an_error() {
+    let text =
+        "schema_version = 1\n[[project]]\nname = \"a\"\npath = \"/a\"\nicon = \"Not An Icon\"\n";
+    let Err(ConfigError::Invalid { diagnostics, .. }) = load_str(text, p()) else {
+        panic!("expected Invalid");
+    };
+    assert!(diagnostics.iter().any(|d| d.field == "project[0].icon"));
+}

@@ -28,3 +28,4 @@ Unknown keys are **errors**. Every section is optional except `schema_version`.
 | `[[project]].terminals` | [string] | `[]` | non-empty entries |
 | `[[project]].open_editor` | bool | `false` | |
 | `[[project]].browser_profile` | string | unset | |
+| `[[project]].icon` | string | unset | icon name, `a-z0-9-`, 1–48; unset shows the initial |

@@ -10,17 +10,33 @@ a thread of turquoise, and geometric patterns.
 ## Five signature elements
 
 1. **No bar, no dock.** The screen belongs to your work.
-2. **Project Rail** (left edge). A slim porcelain strip of project emblems.
+2. **Project Rail** (left edge). A slim porcelain strip of project icons.
    It is 6 px wide at rest and opens to 64 px while `MOD` is held or on hover.
-   The active project glows cobalt. `MOD+P` opens the full switcher.
+   The active project sits on an `accent_soft` chip with a cobalt icon.
+   `MOD+P` opens the full switcher.
 3. **Context Island** (bottom center). One floating pill holds everything a
    bar would: project name, git branch, focus mode, network, battery, clock.
    It shrinks to a dot in focus mode.
-4. **Every project has its own tile.** Each project gets a generated girih
-   pattern (seeded from its name) used as its emblem and, at 4% opacity, as
-   the wallpaper. You know which project you are in before you read anything.
+4. **Every project has its own wallpaper tint.** The wallpaper is a girih
+   pattern at 4% opacity, seeded from the project name, so each project
+   feels different. The pattern lives only in the wallpaper; it is never used
+   for icons.
 5. **Hold `MOD` to see the keys.** After 400 ms, every visible element shows
    its shortcut as a small porcelain chip. This is how the system teaches.
+
+## Icons
+
+Icons are always the real symbol, never a pattern or a tile.
+
+- One line-icon family everywhere (shell, palette, settings): 24 px grid,
+  1.75 px stroke, round caps and joins, no fills except active states.
+- Color: `subtext` at rest, `accent` when active or focused.
+- Status icons (network, battery, git branch, focus, clock) follow the
+  Context Island style in the concept image.
+- Projects pick an icon by name in `system.toml` (`icon = "code"`); without
+  one, the rail shows the project's initial in the same stroke style.
+- Candidate base set: Lucide (ISC license); final choice recorded as an ADR
+  before phase 3.
 
 ## Windows
 

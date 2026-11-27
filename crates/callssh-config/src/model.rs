@@ -154,4 +154,8 @@ pub struct Project {
     /// Browser profile name; `None` means the default profile.
     #[serde(default)]
     pub browser_profile: Option<String>,
+    /// Icon name from the system icon set (`[a-z0-9-]`), shown in the
+    /// Project Rail. `None` shows the project's initial.
+    #[serde(default)]
+    pub icon: Option<String>,
 }

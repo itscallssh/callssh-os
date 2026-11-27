@@ -5,6 +5,13 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1)
+- `callssh update`: pacman upgrade between a snapper pre/post pair, health check, automatic in-place undo (`snapper undochange`) with the old kernel files put back into `/boot`.
+- `callssh rollback N` and `--list`: make a snapshot the whole system from the next boot; the current root is kept as `@.broken-<UTC>`.
+- Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `callssh doctor` (`rollback`).
+- pacman hook and `callssh boot backup`: every snapshot carries its kernel.
+- docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
+
 ### Fixed
 - Brightness: reads and writes use the same backlight device (firmware > platform > raw); keys and idle dimming go through `callssh brightness` (`+N`, `-N`, `--dim`, `--restore`).
 - Atomic writes in callssh-status sync the directory and never leave temp files.

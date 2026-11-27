@@ -22,6 +22,8 @@ crates/
   callssh-config   system.toml model, parser, validator (no I/O beyond reading)
   callssh-doctor   read-only health checks against an injectable Host
   callssh-theme    theme tokens + WCAG contrast checks for shipped themes
+  callssh-status   machine status and controls for the shell
+  callssh-system   update with automatic undo, rollback, btrfs layout, /boot copy
   callssh-cli      the `callssh` binary; thin glue over the libraries
 installer/         bash installer: preflight, resumable steps, package lists
 config/            shipped example config (tested to be valid)
@@ -39,20 +41,28 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0004](adr/0004-own-package-repo.md) Our own pacman repo with release channels
 - [0005](adr/0005-hardware-scope.md) Intel/AMD only until 1.0-beta
 - [0006](adr/0006-snapshot-before-change.md) Snapshot before every system change
+- [0007](adr/0007-iso-installer-uses-archinstall.md) The ISO installer drives archinstall
+- [0008](adr/0008-rollback-by-subvolume-swap.md) Undo updates in place; roll back by swapping the root subvolume
 
 Visual language: [DESIGN.md](DESIGN.md).
 
 ## Safe update flow (phase 1)
 
 ```
-callssh update
-  1. doctor preflight (abort on FAIL)
-  2. snapper pre-snapshot "callssh update <from> -> <to>"
-  3. pacman -Syu against the callssh channel only
-  4. post-update health check (services, compositor starts, shell loads)
-  5. pass  -> post-snapshot, prune to keep_snapshots
-     fail  -> automatic rollback to the pre-snapshot, report what failed
+sudo callssh update                       (crates/callssh-system)
+  1. checks: root, update lock, no pacman lock, @/@snapshots layout
+  2. copy /boot kernel files into @ (/var/lib/callssh/boot)
+  3. snapper pre snapshot
+  4. pacman -Syu (snap-pac skipped: this pair covers the transaction)
+  5. copy /boot again, snapper post snapshot
+  6. health: pacman -Dk, kernel files for every installed kernel,
+     pacman/snapper/Hyprland/qs/callssh start
+  7. pass  -> prune to keep_snapshots
+     fail  -> snapper undochange pre..post, old kernel files back in /boot
 ```
+
+`sudo callssh rollback N` swaps the root subvolume for snapshot N, from the
+next boot. See [ROLLBACK.md](ROLLBACK.md) and ADR 0008.
 
 ## Config apply flow (phase 2)
 

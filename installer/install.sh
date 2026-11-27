@@ -69,12 +69,63 @@ step_packages() {
     run sudo pacman -S --needed --noconfirm "${pkgs[@]}"
 }
 
+# snapper for / in the layout `callssh update` and `rollback` need: the
+# snapshots in the separate subvolume @snapshots, mounted at /.snapshots by
+# name (Arch wiki, Snapper: "Configuration of snapper and mount point").
 step_snapper_config() {
     if sudo snapper -c root list >/dev/null 2>&1; then
         log_dim "snapper root config already exists"
+        if [[ $(findmnt -no FSROOT /.snapshots 2>/dev/null) != /@snapshots ]]; then
+            log_warn "/.snapshots is not the subvolume @snapshots: callssh update and rollback will refuse to run (see callssh doctor)"
+        fi
         return 0
     fi
+    if [[ $(findmnt -no FSROOT / 2>/dev/null) != /@ ]]; then
+        log_err "/ is not the btrfs subvolume @; rollback needs the @ layout (install from the callssh ISO)"
+        return 1
+    fi
+    local dev uuid top
+    dev=$(findmnt -nvo SOURCE /)
+    uuid=$(findmnt -no UUID /)
     run sudo snapper -c root create-config /
+    # create-config made a nested .snapshots inside @; snapshots must live
+    # outside @ so replacing @ keeps them.
+    run sudo btrfs subvolume delete /.snapshots
+    top=$(mktemp -d)
+    run sudo mount -t btrfs -o subvolid=5 -- "$dev" "$top"
+    if [[ ! -d $top/@snapshots ]]; then
+        run sudo btrfs subvolume create "$top/@snapshots"
+    fi
+    run sudo umount -- "$top"
+    rmdir -- "$top"
+    run sudo install -d -m 750 /.snapshots
+    if ! grep -qE '[[:space:]]/\.snapshots[[:space:]]' /etc/fstab; then
+        append_fstab "UUID=$uuid	/.snapshots	btrfs	rw,noatime,subvol=/@snapshots	0 0"
+    fi
+    run sudo mount /.snapshots
+    run sudo chmod 750 /.snapshots
+    # Mount by name only: a restored @ is a new subvolume with a new id.
+    run sudo sed -i -E '/[[:space:]]btrfs[[:space:]]/ { s/,subvolid=[0-9]+//g; s/subvolid=[0-9]+,//g }' /etc/fstab
+}
+
+append_fstab() {
+    if ((DRY_RUN)); then
+        log_dim "\$ append to /etc/fstab: $1"
+        return 0
+    fi
+    printf '%s\n' "$1" | sudo tee -a /etc/fstab >/dev/null
+}
+
+# Every snapshot must carry the kernel that matches its modules: install the
+# pacman hook that copies /boot into @, and take the first copy.
+step_boot_copy() {
+    if ! command -v callssh >/dev/null 2>&1; then
+        log_warn "callssh is not installed yet; the /boot copy starts once it is"
+        return 0
+    fi
+    run sudo install -Dm644 "$INSTALLER_DIR/../iso/rootfs/etc/pacman.d/hooks/95-callssh-boot-backup.hook" \
+        /etc/pacman.d/hooks/95-callssh-boot-backup.hook
+    run sudo callssh boot backup
 }
 
 step_post_snapshot() {
@@ -95,7 +146,8 @@ main() {
 
     run_step pre-snapshot step_pre_snapshot "snapshot / before changing anything"
     run_step packages step_packages "install base packages"
-    run_step snapper-config step_snapper_config "configure snapper for /"
+    run_step snapper-config step_snapper_config "configure snapper for / (@snapshots)"
+    run_step boot-copy step_boot_copy "keep a copy of the kernel files in every snapshot"
     run_step post-snapshot step_post_snapshot "snapshot the freshly installed base"
 
     log_ok "done. Next: callssh doctor"

@@ -133,9 +133,35 @@ pub fn check<E: Exec>(m: &Machine<E>) -> Result<Layout, Error> {
             "/etc/fstab mounts a btrfs subvolume by id ({line}); a restored @ gets a new id and would not mount. Remove `subvolid=…` and keep `subvol=`"
         )));
     }
+    if let Some(entry) = pinned_boot_entries(m).first() {
+        return Err(Error::Layout(format!(
+            "the boot entry {entry} picks the root by subvolid=; a restored @ gets a new id and would not boot. Use rootflags=subvol=@"
+        )));
+    }
     Ok(Layout {
         device: root.source.clone(),
     })
+}
+
+/// systemd-boot entries whose options pin a subvolume by id.
+fn pinned_boot_entries<E: Exec>(m: &Machine<E>) -> Vec<String> {
+    let dir = m.path("/boot/loader/entries");
+    let mut out: Vec<String> = std::fs::read_dir(&dir)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| {
+                    std::fs::read_to_string(e.path()).is_ok_and(|t| {
+                        t.lines().any(|l| {
+                            l.trim_start().starts_with("options") && l.contains("subvolid=")
+                        })
+                    })
+                })
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
 }
 
 /// btrfs lines of an fstab that pin a subvolume by `subvolid=`.
@@ -271,6 +297,27 @@ UUID=boot\t/boot\tvfat\trw,relatime\t0 2
         );
 
         good_root(t.path());
+        let entries = t.path().join("boot/loader/entries");
+        assert!(std::fs::create_dir_all(&entries).is_ok());
+        assert!(
+            std::fs::write(
+                entries.join("arch.conf"),
+                "options root=PARTUUID=x rw rootflags=subvolid=256\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            matches!(check(&machine(t.path())), Err(Error::Layout(e)) if e.contains("arch.conf"))
+        );
+        assert!(
+            std::fs::write(
+                entries.join("arch.conf"),
+                "options root=PARTUUID=x rw rootflags=subvol=@\n"
+            )
+            .is_ok()
+        );
+        assert!(check(&machine(t.path())).is_ok());
+
         let pinned = FSTAB.replace("subvol=/@\t", "subvolid=256,subvol=/@\t");
         assert!(std::fs::write(t.path().join("etc/fstab"), pinned).is_ok());
         assert!(

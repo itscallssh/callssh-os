@@ -13,6 +13,16 @@ for one part-time developer.
 | 5 Experience | 31–38 | settings app, live themes, focus modes, shortcut hints | no common task needs a text editor | 0.8 |
 | 6 Launch | 39+ | ISO, docs site, plugin SDK, launch | two releases with no critical bugs | 1.0 |
 
+## Phase 1 checklist
+
+- [x] `callssh update`: pre/post snapshots, health check, automatic undo
+- [x] `callssh rollback N` / `--list`: root subvolume swap, kernel files restored
+- [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
+- [x] pacman hook keeping a copy of `/boot` in every snapshot
+- [ ] callssh pacman repository with pinned, tested versions and signing (ADR 0004)
+- [ ] CI: install the ISO in a VM, break an update on purpose, prove undo and rollback
+- [ ] 30 days of daily use with zero breakage (exit criterion)
+
 ## Phase 0 checklist
 
 - [x] License, README, vision, architecture, ADRs 0001–0006

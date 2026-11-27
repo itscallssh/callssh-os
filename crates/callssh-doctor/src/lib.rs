@@ -122,6 +122,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         check_os(host),
         check_uefi(host),
         check_root_fs(host),
+        check_rollback_layout(host),
         check_binary(
             host,
             "pacman",
@@ -251,6 +252,37 @@ fn check_root_fs(host: &Host) -> CheckResult {
             "root-fs",
             "no filesystem mounted at /",
             "check /proc/self/mounts",
+        ),
+    }
+}
+
+/// `callssh update` and `callssh rollback` need `@` at `/` and the separate
+/// `@snapshots` at `/.snapshots`, mounted by name (see callssh-system's
+/// layout module). Only checked on a btrfs root; `root-fs` covers the rest.
+fn check_rollback_layout(host: &Host) -> CheckResult {
+    let mounts = host
+        .read("/proc/self/mounts")
+        .or_else(|| host.read("/proc/mounts"))
+        .unwrap_or_default();
+    if root_fstype(&mounts).as_deref() != Some("btrfs") {
+        return warn("rollback", "not checked: / is not btrfs", "see root-fs");
+    }
+    let m = callssh_system::Machine {
+        root: host.root.clone(),
+        exec: callssh_system::System,
+    };
+    match callssh_system::layout::check(&m) {
+        Ok(l) => pass(
+            "rollback",
+            format!(
+                "@ and @snapshots on {}: updates and rollback are safe",
+                l.device
+            ),
+        ),
+        Err(e) => fail(
+            "rollback",
+            e.to_string(),
+            "callssh update and rollback refuse to run until this is fixed (the ISO installer sets it up)",
         ),
     }
 }

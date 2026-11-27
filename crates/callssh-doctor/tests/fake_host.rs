@@ -27,6 +27,18 @@ fn healthy() -> (tempfile::TempDir, Host) {
         "proc/self/mounts",
         "/dev/sda2 / btrfs rw,subvol=/@ 0 0\n",
     );
+    // The callssh layout: @ at /, @snapshots at /.snapshots, by name.
+    write(
+        r,
+        "proc/self/mountinfo",
+        "36 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvol=/@\n38 36 0:30 /@snapshots /.snapshots rw - btrfs /dev/sda2 rw,subvol=/@snapshots\n",
+    );
+    write(
+        r,
+        "etc/fstab",
+        "UUID=a / btrfs rw,subvol=/@ 0 0\nUUID=a /.snapshots btrfs rw,subvol=/@snapshots 0 0\n",
+    );
+    write(r, "etc/snapper/configs/root", "SUBVOLUME=\"/\"\n");
     let bin = r.join("usr/bin");
     fs::create_dir_all(&bin).expect("bin");
     for b in ["pacman", "snapper", "Hyprland", "quickshell"] {
@@ -118,4 +130,15 @@ fn config_states() {
     fs::remove_file(&cfg).expect("rm");
     assert_eq!(status_of(&host, "config"), Status::Warn);
     drop(t);
+}
+
+#[test]
+fn snapshots_inside_root_fail_the_rollback_check() {
+    let (t, host) = healthy();
+    write(
+        t.path(),
+        "proc/self/mountinfo",
+        "36 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvol=/@\n",
+    );
+    assert_eq!(status_of(&host, "rollback"), Status::Fail);
 }

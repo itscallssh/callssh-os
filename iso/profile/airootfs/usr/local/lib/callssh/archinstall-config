@@ -43,6 +43,9 @@ def disk_layout(disk: str, total: int, sector: int) -> dict:
     subvols = [
         {"name": "@", "mountpoint": "/"},
         {"name": "@home", "mountpoint": "/home"},
+        # snapper's snapshots of @ live outside it, so a rollback that
+        # replaces @ keeps them (Arch wiki, Snapper: suggested layout).
+        {"name": "@snapshots", "mountpoint": "/.snapshots"},
         {"name": "@log", "mountpoint": "/var/log"},
         {"name": "@pkg", "mountpoint": "/var/cache/pacman/pkg"},
     ]

@@ -26,8 +26,8 @@
 | `callssh power-profile <power-saver\|balanced\|performance>` | Unreleased | yes |
 | `callssh dnd <on\|off>`, `callssh night-light <on\|off>` | Unreleased | yes |
 | `callssh project list [--file F]` | Unreleased | never; JSON, `~/` expanded |
-| `callssh update` | phase 1 | yes, snapshotted |
-| `callssh rollback` | phase 1 | yes |
+| `callssh update [--dry-run] [-y] [--file F]` | Unreleased | yes, between a snapper pre/post pair; undone automatically on failure; needs root (not for `--dry-run`) |
+| `callssh rollback N`, `callssh rollback --list` | Unreleased | yes, from the next boot; the current root is kept; needs root |
 | `callssh apply [--dry-run]` | phase 2 | yes, snapshotted |
 
 Commands that are not implemented are not shown. We do not ship stubs.

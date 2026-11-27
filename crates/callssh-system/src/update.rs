@@ -112,7 +112,12 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     layout::check(m)?;
     boot::backup(m)?;
     let pre = snapper::create_pre(&m.exec, DESCRIPTION)?;
-    let code = m.exec.live("pacman", &pacman_args)?;
+    // snap-pac would take its own pre/post pair inside ours; this pair
+    // already covers the whole transaction, so skip it (snap-pac reads
+    // SNAP_PAC_SKIP).
+    let mut skip_snap_pac = vec!["SNAP_PAC_SKIP=y", "pacman"];
+    skip_snap_pac.extend(&pacman_args);
+    let code = m.exec.live("env", &skip_snap_pac)?;
     // The pacman hook copies /boot after every transaction; do it here too
     // so the post snapshot is consistent even without the hook.
     let boot_copy = if code == 0 {
@@ -358,7 +363,7 @@ mod tests {
         let s = Script::default()
             .out(PRE, "10\n")
             .effect(
-                "pacman -Syu --noconfirm",
+                "env SNAP_PAC_SKIP=y pacman -Syu --noconfirm",
                 upgrade_kernel(r.to_owned()),
                 Reply::Code(0),
             )
@@ -402,7 +407,7 @@ mod tests {
         let s = Script::default()
             .out(PRE, "20\n")
             .effect(
-                "pacman -Syu --noconfirm",
+                "env SNAP_PAC_SKIP=y pacman -Syu --noconfirm",
                 upgrade_kernel(r.clone()),
                 Reply::Code(1),
             )
@@ -449,7 +454,7 @@ mod tests {
         assert!(std::fs::write(bin.join("Hyprland"), "").is_ok());
         let s = Script::default()
             .out(PRE, "30\n")
-            .code("pacman -Syu --noconfirm", 0)
+            .code("env SNAP_PAC_SKIP=y pacman -Syu --noconfirm", 0)
             .out(&post(30), "31\n")
             .out(
                 "snapper --no-dbus -c root status 30..31",
@@ -477,7 +482,7 @@ mod tests {
         let Some(t) = setup() else { return };
         let s = Script::default()
             .out(PRE, "40\n")
-            .code("pacman -Syu --noconfirm", 1)
+            .code("env SNAP_PAC_SKIP=y pacman -Syu --noconfirm", 1)
             .out(&post(40), "41\n")
             .out("snapper --no-dbus -c root status 40..41", "c..... /usr\n")
             .fail("snapper --no-dbus -c root undochange 40..41", "boom");
@@ -494,7 +499,7 @@ mod tests {
         let Some(t) = setup() else { return };
         let s = Script::default()
             .out(PRE, "50\n")
-            .code("pacman -Syu", 1)
+            .code("env SNAP_PAC_SKIP=y pacman -Syu", 1)
             .out(&post(50), "51\n")
             .out("snapper --no-dbus -c root status 50..51", "");
         let m = machine(t.path(), s);

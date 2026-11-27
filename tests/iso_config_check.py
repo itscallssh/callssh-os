@@ -45,7 +45,7 @@ def main() -> int:
     boot, root = mod.partitions
     assert boot.fs_type == FilesystemType.FAT32 and str(boot.mountpoint) == "/boot"
     assert root.fs_type == FilesystemType.BTRFS
-    assert [str(s.name) for s in root.btrfs_subvols] == ["@", "@home", "@log", "@pkg"]
+    assert [str(s.name) for s in root.btrfs_subvols] == ["@", "@home", "@snapshots", "@log", "@pkg"]
     # Snapper is configured by callssh-install itself (post_install):
     # archinstall 4.5 does not set it up for layouts read from a config file.
     assert conf.bootloader_config.bootloader.value == "Systemd-boot"

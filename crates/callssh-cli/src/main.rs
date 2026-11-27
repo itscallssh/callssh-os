@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod shell_cmds;
+mod sys_cmds;
 use shell_cmds::{OnOff, WifiCmd};
 
 const EXIT_FAILED: u8 = 1;
@@ -81,6 +82,39 @@ enum Command {
     /// Projects from system.toml.
     #[command(subcommand)]
     Project(ProjectCmd),
+    /// Upgrade the system between two snapshots; a failed or broken upgrade
+    /// is undone automatically. Needs root.
+    Update {
+        /// Show what would be upgraded; change nothing (no root needed).
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not ask pacman's questions; take the defaults.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Read update settings from this system.toml.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Make an earlier snapshot the whole system again, from the next boot.
+    /// The current system is kept and can be restored. Needs root.
+    Rollback {
+        /// Snapshot number (see --list).
+        #[arg(required_unless_present = "list")]
+        number: Option<u32>,
+        /// List the snapshots you can roll back to.
+        #[arg(long, conflicts_with = "number")]
+        list: bool,
+    },
+    /// Kernel files in /boot (run by a pacman hook; rarely by hand).
+    #[command(subcommand, hide = true)]
+    Boot(BootCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum BootCmd {
+    /// Copy the kernel files of /boot into /var/lib/callssh/boot, so every
+    /// snapshot carries the kernel that matches its modules.
+    Backup,
 }
 
 #[derive(Debug, Subcommand)]
@@ -167,6 +201,9 @@ fn main() -> ExitCode {
         Command::Dnd { state } => shell_cmds::dnd(state),
         Command::NightLight { state } => shell_cmds::night_light(state),
         Command::Project(ProjectCmd::List { file }) => shell_cmds::project_list(file),
+        Command::Update { dry_run, yes, file } => sys_cmds::update(dry_run, yes, file),
+        Command::Rollback { number, list } => sys_cmds::rollback(number, list),
+        Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
     }
 }
 

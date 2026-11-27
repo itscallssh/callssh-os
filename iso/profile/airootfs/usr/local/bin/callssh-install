@@ -155,21 +155,63 @@ post_install() {
     cp -rT -- "$SHARE/rootfs" "$MNT"
     chmod 755 "$MNT/usr/local/lib/callssh/setup-user" "$MNT/usr/local/lib/callssh/firstboot"
     seal_system_files
-    # Snapper for / and /home. archinstall skips this when it reads the layout
-    # from a config file (4.5), so do it here; skip configs that exist.
-    local cfg mp
-    for cfg in root home; do
-        mp=/; [[ $cfg == home ]] && mp=/home
-        if [[ ! -f $MNT/etc/snapper/configs/$cfg ]]; then
-            arch-chroot "$MNT" snapper --no-dbus -c "$cfg" create-config "$mp"
-        fi
-    done
+    # Snapper. archinstall skips this when it reads the layout from a config
+    # file (4.5), so do it here; skip configs that exist.
+    setup_snapper_root
+    if [[ ! -f $MNT/etc/snapper/configs/home ]]; then
+        arch-chroot "$MNT" snapper --no-dbus -c home create-config /home
+    fi
+    unpin_subvolumes
+    # The first copy of the kernel files; the pacman hook keeps it current.
+    arch-chroot "$MNT" /usr/local/bin/callssh boot backup >/dev/null
     arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
     arch-chroot "$MNT" fc-cache -f >/dev/null
     arch-chroot "$MNT" systemctl enable callssh-firstboot.service
     arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
     arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/local/lib/callssh/setup-user
     ok "callssh installed for $USERNAME"
+}
+
+# snapper for / with its snapshots in the separate subvolume @snapshots, so
+# `callssh rollback` can replace @ without losing them. This is the Arch
+# wiki's "Configuration of snapper and mount point": create-config makes a
+# nested .snapshots subvolume inside @, which is deleted and replaced by
+# @snapshots mounted at /.snapshots (archinstall already created it and
+# wrote its fstab line).
+setup_snapper_root() {
+    [[ -f $MNT/etc/snapper/configs/root ]] && return 0
+    local dev
+    dev=$(findmnt -nvo SOURCE -- "$MNT") || die "cannot find the device of $MNT"
+    if mountpoint -q -- "$MNT/.snapshots"; then
+        umount -- "$MNT/.snapshots"
+    fi
+    if [[ -d $MNT/.snapshots ]]; then
+        rmdir -- "$MNT/.snapshots" || die "$MNT/.snapshots is not empty"
+    fi
+    arch-chroot "$MNT" snapper --no-dbus -c root create-config /
+    btrfs subvolume delete -- "$MNT/.snapshots" >/dev/null
+    install -d -m 750 -- "$MNT/.snapshots"
+    mount -t btrfs -o subvol=@snapshots -- "$dev" "$MNT/.snapshots"
+    chmod 750 -- "$MNT/.snapshots"
+    ok "snapper: snapshots of / live in @snapshots"
+}
+
+# Mount btrfs subvolumes by name only. genfstab writes subvolid=N too, and a
+# root restored by `callssh rollback` is a new subvolume with a new id, so a
+# pinned id would stop it from mounting. Same for the boot entries.
+unpin_subvolumes() {
+    sed -i -E '/[[:space:]]btrfs[[:space:]]/ { s/,subvolid=[0-9]+//g; s/subvolid=[0-9]+,//g }' -- "$MNT/etc/fstab"
+    local e
+    for e in "$MNT"/boot/loader/entries/*.conf; do
+        [[ -f $e ]] || continue
+        sed -i -E 's/,subvolid=[0-9]+//g; s/subvolid=[0-9]+,//g' -- "$e"
+    done
+    if grep -E '[[:space:]]btrfs[[:space:]]' -- "$MNT/etc/fstab" | grep -q 'subvolid='; then
+        die "could not remove subvolid= from $MNT/etc/fstab"
+    fi
+    grep -q '[[:space:]]/\.snapshots[[:space:]]' -- "$MNT/etc/fstab" ||
+        die "$MNT/etc/fstab has no /.snapshots line; rollback would lose the snapshots"
+    ok "fstab and boot entries mount subvolumes by name"
 }
 
 # The system part of the desktop (Hyprland, hypridle, the shell, theme

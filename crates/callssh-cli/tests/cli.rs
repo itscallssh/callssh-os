@@ -213,3 +213,31 @@ fn theme_renders_json_for_the_shell() {
             .is_some_and(|s| s.starts_with('#'))
     );
 }
+
+#[test]
+fn system_changes_refuse_cleanly() {
+    let t = tempfile::tempdir().expect("tmp");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_callssh"))
+            .args(args)
+            .env("HOME", t.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SUDO_USER")
+            .output()
+            .expect("run")
+    };
+    // Usage errors never reach the machine.
+    assert_eq!(code(&run(&["rollback"])), 2);
+    assert_eq!(code(&run(&["rollback", "3", "--list"])), 2);
+    assert_eq!(code(&run(&["rollback", "0"])), 2);
+    // A broken system.toml stops an update before anything runs.
+    std::fs::create_dir_all(t.path().join(".config/callssh")).expect("dir");
+    std::fs::write(
+        t.path().join(".config/callssh/system.toml"),
+        "schema_version = 1\nbogus = 1\n",
+    )
+    .expect("write");
+    let o = run(&["update"]);
+    assert_eq!(code(&o), 2);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("callssh config check"));
+}

@@ -5,6 +5,20 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- Brightness: reads and writes use the same backlight device (firmware > platform > raw); keys and idle dimming go through `callssh brightness` (`+N`, `-N`, `--dim`, `--restore`).
+- Atomic writes in callssh-status sync the directory and never leave temp files.
+- Wi-Fi: nmcli security words classified exactly; WEP refused, OWE treated as open, 64-hex PSK and long WPA3 passwords accepted.
+- Project paths starting with `~/` are expanded before reaching git and the terminal.
+- Background `git status` uses `--no-optional-locks`, so it can never block the user's commits.
+- Lua dispatches no longer depend on `Hyprland.usingLua`, which is false until Quickshell's Hyprland module initializes.
+- Theme changes now reach mako and fuzzel (user-owned configs include the generated theme; old generated files kept as `.bak`).
+
+### Changed
+- Wi-Fi and power profile in the shell are live from D-Bus (Quickshell.Networking, PowerProfiles); `status --watch` starts helper programs every 30 s instead of every 2 s.
+- `iso/target` renamed `iso/rootfs`.
+- CI: Lua config check, setup-user tests, QML parse gate, offscreen shell start log.
+
 ### Added (shell, work in progress)
 - Quickshell shell: Context Island, Project Rail with switcher (MOD+P), keyboard-first panels for quick settings, Wi-Fi, Bluetooth, sound, display and power.
 - Hyprland config in Lua (0.57+): read-only system part in /usr/share/callssh, user entry file and user.lua.

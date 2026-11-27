@@ -19,7 +19,13 @@
 | `callssh config init [--file F] [--force]` | 0.0.1 | writes the config file only; atomic; `--force` keeps `.bak` |
 | `callssh theme list` | Unreleased | never |
 | `callssh theme check` | Unreleased | never; exit 1 if a built-in theme fails WCAG AA |
-| `callssh theme render <hyprland\|foot\|fuzzel> [--theme T] [--output F]` | Unreleased | writes F only; atomic, no backup (generated file) |
+| `callssh theme render <hyprland\|foot\|fuzzel\|mako\|hyprlock\|quickshell> [--theme T] [--output F]` | Unreleased | writes F only; atomic, no backup (generated file) |
+| `callssh status [--watch] [--interval S] [--helper-interval S]` | Unreleased | never; JSON. `--watch` reads files every `S` (2) seconds and starts helper programs only every `--helper-interval` (30) seconds |
+| `callssh wifi <list [--rescan]\|connect SSID [--password-stdin]\|disconnect\|forget SSID\|on\|off>` | Unreleased | yes; a password only ever on stdin |
+| `callssh brightness <N\|+N\|-N>`, `--dim N`, `--restore` | Unreleased | yes; one backlight device (firmware > platform > raw), never below 5% |
+| `callssh power-profile <power-saver\|balanced\|performance>` | Unreleased | yes |
+| `callssh dnd <on\|off>`, `callssh night-light <on\|off>` | Unreleased | yes |
+| `callssh project list [--file F]` | Unreleased | never; JSON, `~/` expanded |
 | `callssh update` | phase 1 | yes, snapshotted |
 | `callssh rollback` | phase 1 | yes |
 | `callssh apply [--dry-run]` | phase 2 | yes, snapshotted |

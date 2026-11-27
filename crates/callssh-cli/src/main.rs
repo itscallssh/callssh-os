@@ -10,6 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod shell_cmds;
+use shell_cmds::{OnOff, WifiCmd};
+
 const EXIT_FAILED: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_IO: u8 = 3;
@@ -35,6 +38,44 @@ enum Command {
     /// Built-in themes: list, check, and render app configs.
     #[command(subcommand)]
     Theme(ThemeCmd),
+    /// Machine status as JSON (Wi-Fi, battery, brightness, …).
+    Status {
+        /// Keep running and print a new line whenever something changes.
+        #[arg(long)]
+        watch: bool,
+        /// Seconds between reads with --watch (1..=60).
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
+    /// Wi-Fi networks and the radio.
+    #[command(subcommand)]
+    Wifi(WifiCmd),
+    /// Set screen brightness in percent (never below 5).
+    Brightness { percent: u8 },
+    /// Set the power profile: power-saver, balanced or performance.
+    PowerProfile { profile: String },
+    /// Do not disturb.
+    Dnd {
+        #[arg(value_enum)]
+        state: OnOff,
+    },
+    /// Night light (warm screen).
+    NightLight {
+        #[arg(value_enum)]
+        state: OnOff,
+    },
+    /// Projects from system.toml.
+    #[command(subcommand)]
+    Project(ProjectCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCmd {
+    /// List projects as JSON.
+    List {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -43,7 +84,7 @@ enum ThemeCmd {
     List,
     /// Check every built-in theme for contrast (WCAG AA).
     Check,
-    /// Render a theme for an app (hyprland, foot, fuzzel) to stdout or --output.
+    /// Render a theme for an app (hyprland, foot, fuzzel, quickshell) to stdout or --output.
     Render {
         target: String,
         #[arg(long, default_value = "chini")]
@@ -97,6 +138,13 @@ fn main() -> ExitCode {
                 output,
             } => theme_render(&target, &theme, output.as_deref()),
         },
+        Command::Status { watch, interval } => shell_cmds::status(watch, interval),
+        Command::Wifi(c) => shell_cmds::wifi(c),
+        Command::Brightness { percent } => shell_cmds::brightness(percent),
+        Command::PowerProfile { profile } => shell_cmds::power_profile(&profile),
+        Command::Dnd { state } => shell_cmds::dnd(state),
+        Command::NightLight { state } => shell_cmds::night_light(state),
+        Command::Project(ProjectCmd::List { file }) => shell_cmds::project_list(file),
     }
 }
 

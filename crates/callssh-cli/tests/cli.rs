@@ -112,3 +112,74 @@ fn theme_render_rejects_unknown_names() {
         2
     );
 }
+
+fn callssh_env(args: &[&str], dir: &std::path::Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_callssh"))
+        .args(args)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("XDG_STATE_HOME", dir)
+        // No helper programs: every part of the status must degrade to null.
+        .env("PATH", dir)
+        .output()
+        .expect("run callssh")
+}
+
+#[test]
+fn status_without_any_helpers_is_still_valid_json() {
+    let t = tempfile::tempdir().expect("tmp");
+    let o = callssh_env(&["status"], t.path());
+    assert_eq!(code(&o), 0);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    for k in [
+        "wifi",
+        "battery",
+        "brightness",
+        "power_profile",
+        "dnd",
+        "night_light",
+    ] {
+        assert!(v.get(k).is_some(), "{k} missing");
+    }
+    assert_eq!(v["night_light"], serde_json::Value::Bool(false));
+}
+
+#[test]
+fn wifi_refuses_bad_names_as_usage_errors() {
+    let t = tempfile::tempdir().expect("tmp");
+    assert_eq!(code(&callssh_env(&["wifi", "connect", ""], t.path())), 2);
+    assert_eq!(code(&callssh_env(&["brightness", "101"], t.path())), 2);
+    assert_eq!(code(&callssh_env(&["power-profile", "turbo"], t.path())), 2);
+}
+
+#[test]
+fn project_list_reads_system_toml_and_tolerates_absence() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("system.toml");
+    let fs = f.to_str().expect("utf8");
+    let o = callssh(&["project", "list", "--file", fs]);
+    assert_eq!(code(&o), 0);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "[]");
+    std::fs::write(
+        &f,
+        "schema_version = 1\n[[project]]\nname = \"callssh-os\"\npath = \"/home/s/code/callssh-os\"\nicon = \"code\"\n",
+    )
+    .expect("write");
+    let o = callssh(&["project", "list", "--file", fs]);
+    assert_eq!(code(&o), 0);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!(v[0]["name"], "callssh-os");
+    assert_eq!(v[0]["icon"], "code");
+}
+
+#[test]
+fn theme_renders_json_for_the_shell() {
+    let o = callssh(&["theme", "render", "quickshell", "--theme", "lajvard"]);
+    assert_eq!(code(&o), 0);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!(v["variant"], "dark");
+    assert!(
+        v["colors"]["on_accent"]
+            .as_str()
+            .is_some_and(|s| s.starts_with('#'))
+    );
+}

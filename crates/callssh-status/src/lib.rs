@@ -1,0 +1,168 @@
+//! Machine status for the callssh shell.
+//!
+//! The shell (Quickshell) draws; this crate reads and changes state. It talks
+//! to the machine only through standard tools and files: `nmcli` for Wi-Fi,
+//! `/sys/class/power_supply` for the battery, `/sys/class/backlight` and
+//! `brightnessctl` for the screen, `powerprofilesctl`, `makoctl`, and
+//! `hyprctl hyprsunset`.
+//!
+//! Reading never fails as a whole: a part that cannot be read is `None`, so a
+//! machine without a battery or without Wi-Fi still gets a status.
+//!
+//! Secrets never appear on a command line. A Wi-Fi password is passed to
+//! `NetworkManager` through a 0600 file in `$XDG_RUNTIME_DIR` that is removed
+//! right after use.
+
+pub mod backlight;
+pub mod battery;
+pub mod exec;
+pub mod prefs;
+pub mod wifi;
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub use exec::{Runner, System};
+
+/// Default deadline for a helper program.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// Deadline for a Wi-Fi scan or connection attempt.
+pub const SLOW_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("could not run {program}: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{program} took longer than {seconds}s and was stopped")]
+    Timeout { program: String, seconds: u64 },
+    #[error("{program} failed{}{}", code.map(|c| format!(" (exit {c})")).unwrap_or_default(), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
+    Failed {
+        program: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+/// Where status is read from. Tests point `root` at a temp dir.
+#[derive(Debug, Clone)]
+pub struct Host<R: Runner> {
+    pub root: PathBuf,
+    pub runner: R,
+    /// `$XDG_STATE_HOME/callssh`: small state the shell keeps (night light).
+    pub state_dir: PathBuf,
+    /// `$XDG_RUNTIME_DIR`: where short-lived secret files go.
+    pub runtime_dir: PathBuf,
+}
+
+impl Host<System> {
+    /// The real machine and the current user's directories.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `XDG_RUNTIME_DIR`, or both `XDG_STATE_HOME` and `HOME`, are unset.
+    pub fn system() -> Result<Self, Error> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let state_dir = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.map(|h| h.join(".local/state")))
+            .ok_or_else(|| Error::Invalid("neither XDG_STATE_HOME nor HOME is set".into()))?
+            .join("callssh");
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| Error::Invalid("XDG_RUNTIME_DIR is not set".into()))?;
+        Ok(Self {
+            root: PathBuf::from("/"),
+            runner: System,
+            state_dir,
+            runtime_dir,
+        })
+    }
+}
+
+impl<R: Runner> Host<R> {
+    pub(crate) fn sys(&self, abs: &str) -> PathBuf {
+        self.root.join(abs.trim_start_matches('/'))
+    }
+
+    pub(crate) fn run(&self, program: &str, args: &[&str]) -> Result<String, Error> {
+        self.runner.run(program, args, None, TIMEOUT)
+    }
+}
+
+/// Everything the island shows, in one JSON object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub wifi: Option<wifi::WifiStatus>,
+    pub battery: Option<battery::Battery>,
+    /// Screen brightness in percent, when the machine has a backlight.
+    pub brightness: Option<u8>,
+    /// `power-saver`, `balanced` or `performance`, when power-profiles-daemon runs.
+    pub power_profile: Option<String>,
+    /// Do not disturb, when mako runs.
+    pub dnd: Option<bool>,
+    pub night_light: bool,
+}
+
+/// Read everything. Never fails; unreadable parts are `None`.
+pub fn read<R: Runner>(host: &Host<R>) -> Status {
+    Status {
+        wifi: wifi::status(host).ok(),
+        battery: battery::read(host),
+        brightness: backlight::read(host).map(backlight::Backlight::percent),
+        power_profile: prefs::power_profile(host).ok(),
+        dnd: prefs::dnd(host).ok(),
+        night_light: prefs::night_light(host),
+    }
+}
+
+/// Write `bytes` to `path` atomically: a temp file in the same directory,
+/// synced, then renamed over the target.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    use std::io::Write;
+    let io = |source| Error::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Invalid(format!("{} has no parent", path.display())))?;
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let mut tmp = tempfile_in(dir).map_err(io)?;
+    tmp.1.write_all(bytes).map_err(io)?;
+    tmp.1.sync_all().map_err(io)?;
+    std::fs::rename(&tmp.0, path).map_err(io)
+}
+
+fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let pid = std::process::id();
+    for n in 0..100u32 {
+        let p = dir.join(format!(".callssh-{pid}-{n}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
+            Ok(f) => return Ok((p, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free temp file name"))
+}

@@ -15,16 +15,20 @@ pub enum Target {
     Foot,
     /// Included from `~/.config/fuzzel/fuzzel.ini`.
     Fuzzel,
+    /// JSON read by the callssh shell (Quickshell): every token plus a few
+    /// derived ones, so QML never holds a color of its own.
+    Quickshell,
 }
 
 impl Target {
-    pub const ALL: [Self; 3] = [Self::Hyprland, Self::Foot, Self::Fuzzel];
+    pub const ALL: [Self; 4] = [Self::Hyprland, Self::Foot, Self::Fuzzel, Self::Quickshell];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Hyprland => "hyprland",
             Self::Foot => "foot",
             Self::Fuzzel => "fuzzel",
+            Self::Quickshell => "quickshell",
         }
     }
 
@@ -47,7 +51,95 @@ pub fn render(theme: &Theme, target: Target) -> String {
         Target::Hyprland => hyprland(theme),
         Target::Foot => foot(theme),
         Target::Fuzzel => fuzzel(theme),
+        Target::Quickshell => quickshell(theme),
     }
+}
+
+/// `a` laid over `b` with opacity `alpha` (0..=1), as an opaque color.
+fn mix(a: crate::Rgb, b: crate::Rgb, alpha: f64) -> crate::Rgb {
+    let ch = |x: u8, y: u8| {
+        let v = f64::from(x) * alpha + f64::from(y) * (1.0 - alpha);
+        // Clamped to 0..=255 first, so the cast cannot truncate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let v = v.round().clamp(0.0, 255.0) as u8;
+        v
+    };
+    crate::Rgb(ch(a.0, b.0), ch(a.1, b.1), ch(a.2, b.2))
+}
+
+/// The color text on an accent-filled control uses: whichever of the
+/// theme's surface or base reads better on the accent.
+pub fn on_accent(t: &Theme) -> crate::Rgb {
+    let c = &t.colors;
+    if c.surface.contrast(c.accent) >= c.base.contrast(c.accent) {
+        c.surface
+    } else {
+        c.base
+    }
+}
+
+/// Soft (tinted) backgrounds for status colors, opaque.
+pub fn soft(t: &Theme, color: crate::Rgb) -> crate::Rgb {
+    let alpha = match t.variant {
+        Variant::Light => 0.14,
+        Variant::Dark => 0.22,
+    };
+    mix(color, t.colors.surface, alpha)
+}
+
+fn quickshell(t: &Theme) -> String {
+    let c = &t.colors;
+    let shadow = match t.shape.shadow {
+        Shadow::None => "none",
+        Shadow::Soft => "soft",
+        Shadow::Deep => "deep",
+    };
+    let variant = match t.variant {
+        Variant::Light => "light",
+        Variant::Dark => "dark",
+    };
+    let q = |x: crate::Rgb| format!("\"#{}\"", x.hex());
+    let pairs: Vec<(&str, String)> = vec![
+        ("base", q(c.base)),
+        ("surface", q(c.surface)),
+        ("raised", q(c.raised)),
+        ("border", q(c.border)),
+        ("text", q(c.text)),
+        ("subtext", q(c.subtext)),
+        ("muted", q(c.muted)),
+        ("accent", q(c.accent)),
+        ("accent_soft", q(c.accent_soft)),
+        ("on_accent", q(on_accent(t))),
+        ("turquoise", q(c.turquoise)),
+        ("turquoise_soft", q(soft(t, c.turquoise))),
+        ("success", q(c.success)),
+        ("warning", q(c.warning)),
+        ("danger", q(c.danger)),
+        ("danger_soft", q(soft(t, c.danger))),
+    ];
+    let mut s = String::new();
+    let _ = writeln!(s, "{{");
+    let _ = writeln!(
+        s,
+        "  \"_generated\": \"callssh theme render quickshell --theme {}\",",
+        t.name
+    );
+    let _ = writeln!(s, "  \"name\": \"{}\",", t.name);
+    let _ = writeln!(s, "  \"variant\": \"{variant}\",");
+    let _ = writeln!(s, "  \"colors\": {{");
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        let comma = if i + 1 < pairs.len() { "," } else { "" };
+        let _ = writeln!(s, "    \"{k}\": {v}{comma}");
+    }
+    let _ = writeln!(s, "  }},");
+    let _ = writeln!(s, "  \"shape\": {{");
+    let _ = writeln!(s, "    \"radius_window\": {},", t.shape.radius_window);
+    let _ = writeln!(s, "    \"radius_control\": {},", t.shape.radius_control);
+    let _ = writeln!(s, "    \"border_width\": {},", t.shape.border_width);
+    let _ = writeln!(s, "    \"shadow\": \"{shadow}\"");
+    let _ = writeln!(s, "  }}");
+    let _ = writeln!(s, "}}");
+    s
 }
 
 fn hyprland(t: &Theme) -> String {
@@ -196,6 +288,54 @@ mod tests {
     }
 
     #[test]
+    fn quickshell_is_valid_json_with_every_token() {
+        for th in all() {
+            let j = render(&th, Target::Quickshell);
+            assert!(j.trim_start().starts_with('{') && j.trim_end().ends_with('}'));
+            for k in [
+                "base",
+                "surface",
+                "raised",
+                "border",
+                "text",
+                "subtext",
+                "muted",
+                "accent",
+                "accent_soft",
+                "on_accent",
+                "turquoise",
+                "turquoise_soft",
+                "success",
+                "warning",
+                "danger",
+                "danger_soft",
+            ] {
+                assert!(j.contains(&format!("\"{k}\": \"#")), "{k} missing");
+            }
+            assert!(j.contains(&format!("\"accent\": \"#{}\"", th.colors.accent.hex())));
+        }
+    }
+
+    #[test]
+    fn derived_colors_keep_text_readable() {
+        for th in all() {
+            let c = &th.colors;
+            // Text on an accent-filled tile.
+            assert!(on_accent(&th).contrast(c.accent) >= 4.5, "{}", th.name);
+            // Danger text on its soft background, and body text on it.
+            let ds = soft(&th, c.danger);
+            assert!(c.danger.contrast(ds) >= 4.5, "{} danger", th.name);
+            assert!(
+                c.text.contrast(ds) >= 4.5,
+                "{} text on danger_soft",
+                th.name
+            );
+            let ts = soft(&th, c.turquoise);
+            assert!(c.turquoise.contrast(ts) >= 4.5, "{} turquoise", th.name);
+        }
+    }
+
+    #[test]
     fn foot_uses_the_section_for_its_variant() {
         let chini = builtin("chini").expect("exists").expect("parses");
         let f = render(&chini, Target::Foot);
@@ -211,7 +351,10 @@ mod tests {
             for t in Target::ALL {
                 let a = render(&th, t);
                 assert_eq!(a, render(&th, t));
-                assert!(a.starts_with("# Generated by `callssh theme render"));
+                assert!(
+                    a.starts_with("# Generated by `callssh theme render")
+                        || a.contains("\"_generated\": \"callssh theme render")
+                );
             }
         }
     }

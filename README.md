@@ -14,6 +14,13 @@ designed around one rule: *it never breaks.*
 > **Status: pre-alpha (phase 0 → 1).** Not ready for daily use. Test only in a
 > virtual machine or on a spare disk.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Desktop](docs/screenshots/desktop-1.png) | ![Desktop](docs/screenshots/desktop-2.png) |
+| ![Desktop](docs/screenshots/desktop-3.png) | ![Quick settings and doctor](docs/screenshots/desktop-4.png) |
+
 ## Why
 
 Most opinionated Linux setups are a beautiful collection of dotfiles. callssh OS
@@ -54,6 +61,13 @@ cargo build --release
 # On a fresh Arch VM (UEFI, btrfs root):
 ./installer/install.sh --dry-run
 ```
+
+## Getting the ISO
+
+The ISO is built by GitHub Actions ([iso.yml](.github/workflows/iso.yml)):
+open **Actions → ISO → Run workflow** and download the `callssh-iso` artifact,
+or push a `v*` tag to attach the ISO to a release. Moving the repository to
+the `callssh` organization is covered in [docs/ORGANIZATION.md](docs/ORGANIZATION.md).
 
 ## Requirements
 

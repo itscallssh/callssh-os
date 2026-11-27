@@ -3,7 +3,7 @@
 The ISO boots a live system with `callssh-install`, which installs callssh
 OS to a disk you choose. Alpha: use it in a virtual machine.
 
-## Build (on Arch or Omarchy)
+## Build (on any Arch Linux machine, or in GitHub Actions)
 
 ```sh
 sudo pacman -S --needed archiso rust

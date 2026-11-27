@@ -27,6 +27,9 @@ When two principles conflict, the higher one wins.
    `system.toml`, it is not part of the system.
 5. **Fast.** Explicit, measured budgets for memory, startup and latency.
 6. **Beautiful by default.** Screenshots should look good without tweaking.
+7. **Its own system.** callssh OS borrows no other desktop's look, configs
+   or tools. Arch Linux is only the package base (ADR 0001); everything the
+   user sees and touches is designed and built here.
 
 ## How it differs from dotfile-based setups
 

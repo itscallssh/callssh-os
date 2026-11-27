@@ -6,20 +6,69 @@ your mind. Design: [ADR 0008](adr/0008-rollback-by-subvolume-swap.md).
 
 ## `sudo callssh update`
 
-1. Checks: root, no other update or pacman running, the btrfs layout below.
-2. Copies the kernel files of `/boot` into the root (so the snapshot has them).
-3. Snapshot *before* (snapper pre).
-4. `pacman -Syu` (add `-y` to skip pacman's questions).
-5. Snapshot *after* (snapper post).
-6. Health check: `pacman -Dk`; every installed kernel has its `vmlinuz` and
-   initramfs in `/boot`; `pacman`, `snapper`, `Hyprland`, `qs` and `callssh`
-   start.
-7. Healthy: old snapshots are pruned to `update.keep_snapshots`.
-   Not healthy, or pacman failed: everything is undone in place
-   (`snapper undochange`, then every file of the changed packages copied
-   back from the before snapshot) and the old kernel goes back into `/boot`.
+1. Checks: root, no other update or pacman running, no earlier update left
+   unfinished, the btrfs layout below, the snapper filter
+   `/etc/snapper/filters/callssh.txt`, at least 1 GiB free.
+2. Health check *before*, so a problem the system already had is not
+   blamed on the update (it is reported as a warning instead).
+3. Copies the kernel files of `/boot` into the root (so the snapshot has
+   them; skipped when the copy is already identical).
+4. Snapshot *before* (snapper pre).
+5. `pacman -Syu` (add `-y` to skip pacman's questions).
+6. Snapshot *after* (snapper post).
+7. Health check *after*: `pacman -Dk`; every installed kernel has its
+   modules index (`modules.dep`), `vmlinuz` and a non-empty initramfs in
+   `/boot`; every file a boot loader entry names exists; `/etc/fstab`
+   mounts `/` and `/etc/passwd` has root; `pacman`, `snapper`, `systemd`
+   and `callssh` are executable and start, and so do `Hyprland` and `qs`
+   when they were installed before. A program whose file is gone is a
+   failure, never skipped.
+8. Healthy: old snapshots are pruned to `update.keep_snapshots`.
+   Not healthy, pacman failed, or the after snapshot could not be taken:
+   everything is undone in place (`snapper undochange`, then every file of
+   the changed packages copied back from the before snapshot) and the
+   kernel files of the before snapshot go back into `/boot`.
 
 `callssh update --dry-run` lists what would be upgraded and changes nothing.
+
+### When an update is cut off
+
+Power loss, a crash or a kill can stop an update anywhere. Before each step
+`callssh update` writes where it is to `/var/lib/callssh/update/journal`
+(atomically, synced to disk). At the next boot,
+`callssh-update-recover.service` reads it before anyone can log in:
+
+| The journal says | What happens |
+|---|---|
+| finished, or no journal | nothing |
+| started, pre-taken (pacman never ran) | closed; nothing changed |
+| pacman, applied, undoing | an *after* snapshot of the broken state is taken (when there is room), then everything is undone to the *before* snapshot, `/boot` included, and pacman's stale lock removed |
+| verified | the update had passed its health check; kept |
+
+If the running kernel was the half-installed one, the service reboots once
+into the restored kernel. If the undo itself fails, the journal stays and
+the next boot tries again; `sudo callssh rollback N` (N is the *before*
+snapshot the message names) is always available. A new `callssh update`
+refuses to run until the journal is finished; `sudo callssh update
+--recover` does the same as the boot service, by hand. `callssh doctor`
+shows an unfinished update (`update`).
+
+The journal lives in `@`, so `/etc/snapper/filters/callssh.txt` keeps
+snapper from comparing or undoing it, and `callssh rollback` removes the
+copy a snapshot carried: a restored system never inherits someone else's
+half-finished update. Design: [ADR 0009](adr/0009-update-journal.md).
+
+### Kernel files in `/boot`
+
+`/boot` is FAT, outside every snapshot, so callssh keeps a copy of the
+kernel files in `/var/lib/callssh/boot`. A new copy is built and checked
+beside the old one and swapped in; the old one goes only once the new one
+is in place, and a crash between the two renames is healed on the next run
+(and a snapshot taken at that moment still restores from the old copy).
+Putting kernel files back stages every file first, so a failure leaves
+`/boot` untouched; then it renames them in and removes kernel files the
+restored system never had (unless a boot loader entry names them).
+Running it again after an interruption finishes the job.
 
 ## `sudo callssh rollback N`
 

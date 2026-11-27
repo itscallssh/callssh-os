@@ -8,7 +8,8 @@
 //! 2. rename `@` to `@.broken-<UTC time>`, so nothing is lost and the
 //!    rollback itself can be undone;
 //! 3. `btrfs subvolume snapshot @snapshots/N/snapshot @` (a writable copy);
-//! 4. drop any `subvolid=` from the new root's fstab;
+//! 4. drop any `subvolid=` from the new root's fstab, and the update
+//!    journal the snapshot carried (that update is not the new root's);
 //! 5. put the kernel files of snapshot N into `/boot`.
 //!
 //! The running system keeps using the old root (now named `@.broken-…`)
@@ -57,7 +58,7 @@ pub fn run<E: Exec>(m: &Machine<E>, number: u32, unix_now: u64) -> Result<Done, 
             "there is no snapshot {number} (see `callssh rollback --list`)"
         )));
     }
-    if !boot::has_kernel(&boot::backup_dir_in(&snap)) {
+    if !boot::has_kernel(&boot::source_in(&snap)) {
         return Err(Error::Invalid(format!(
             "snapshot {number} has no copy of its kernel ({}); it was taken before callssh kept one, so booting it could fail. Pick a newer snapshot",
             boot::BACKUP_DIR
@@ -122,13 +123,17 @@ fn swap_root<E: Exec>(m: &Machine<E>, number: u32, unix_now: u64) -> Result<Done
                 crate::write_atomic(&fstab, clean.as_bytes())?;
             }
         }
-        boot::restore_from(m, &boot::backup_dir_in(&root))
+        let journal = root.join(crate::journal::PATH.trim_start_matches('/'));
+        if journal.exists() {
+            std::fs::remove_file(&journal).map_err(crate::io_err(&journal))?;
+        }
+        boot::restore_from(m, &boot::source_in(&root))
     })();
     if let Err(e) = finish {
         // Back to the root we started from, with its own kernel files.
         let _ = m.exec.output("btrfs", &["subvolume", "delete", &dst]);
         put_back();
-        let _ = boot::restore_from(m, &m.path(boot::BACKUP_DIR));
+        let _ = boot::restore_from(m, &boot::source_in(&m.root));
         return Err(e);
     }
     Ok(Done { number, kept_as })
@@ -164,6 +169,9 @@ mod tests {
             std::fs::write(b.join("vmlinuz-linux"), "k6.17").ok()?;
             std::fs::write(b.join("initramfs-linux.img"), "k6.17").ok()?;
             std::fs::create_dir_all(base.join("etc")).ok()?;
+            let j = base.join("var/lib/callssh/update");
+            std::fs::create_dir_all(&j).ok()?;
+            std::fs::write(j.join("journal"), "version=1\nphase=pacman\npre=6\n").ok()?;
             std::fs::write(
                 base.join("etc/fstab"),
                 FSTAB.replace("subvol=/@\t", "subvolid=256,subvol=/@\t"),
@@ -225,6 +233,10 @@ mod tests {
         assert!(top.join(KEPT).join("etc").is_dir(), "old root kept");
         let fstab = std::fs::read_to_string(top.join("@/etc/fstab")).unwrap_or_default();
         assert!(layout::fstab_subvolid_lines(&fstab).is_empty(), "{fstab}");
+        assert!(
+            !top.join("@/var/lib/callssh/update/journal").exists(),
+            "the restored root must not inherit the snapshot's unfinished update"
+        );
         assert_eq!(
             std::fs::read_to_string(r.join("boot/vmlinuz-linux"))
                 .ok()

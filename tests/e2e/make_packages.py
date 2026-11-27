@@ -10,6 +10,10 @@ e2e-canary owns /usr/bin/qs (the health check runs `qs --version`) and
   3  a bad upgrade: qs no longer starts (health check must undo it)
   4  a bad upgrade: its install script deletes /boot/initramfs-linux.img
      (health check must undo it and put the kernel files back)
+  5  an upgrade cut off by a power cut: its install script deletes the
+     initramfs, says so in /run/e2e-in-scriptlet and hangs, so the test can
+     cut the power while pacman is half done (recovery at the next boot
+     must undo it)
 
 Usage: make_packages.py OUT_DIR
 """
@@ -26,6 +30,7 @@ QS_BROKEN = "#!/bin/sh\necho 'qs: error while loading shared libraries: libQt6Co
 INSTALL = {
     2: "post_upgrade() {\n  printf '\\n# e2e v2 initramfs\\n' >> /boot/initramfs-linux.img\n}\n",
     4: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n}\n",
+    5: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n  touch /run/e2e-in-scriptlet\n  sleep 3600\n}\n",
 }
 
 
@@ -84,7 +89,7 @@ def main() -> int:
         return 2
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for v in (1, 2, 3, 4):
+    for v in (1, 2, 3, 4, 5):
         print(build(out, v))
     return 0
 

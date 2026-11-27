@@ -94,6 +94,15 @@ enum Command {
         /// Read update settings from this system.toml.
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Finish an update that was cut off (power loss, crash): undo it
+        /// back to its pre snapshot. Run at boot by
+        /// callssh-update-recover.service; harmless when there is none.
+        #[arg(long, conflicts_with_all = ["dry_run", "yes", "file"])]
+        recover: bool,
+        /// With --recover: reboot when the undo left the running kernel
+        /// without its modules (used by the boot service).
+        #[arg(long, requires = "recover")]
+        reboot_if_needed: bool,
     },
     /// Make an earlier snapshot the whole system again, from the next boot.
     /// The current system is kept and can be restored. Needs root.
@@ -201,7 +210,14 @@ fn main() -> ExitCode {
         Command::Dnd { state } => shell_cmds::dnd(state),
         Command::NightLight { state } => shell_cmds::night_light(state),
         Command::Project(ProjectCmd::List { file }) => shell_cmds::project_list(file),
-        Command::Update { dry_run, yes, file } => sys_cmds::update(dry_run, yes, file),
+        Command::Update {
+            recover: true,
+            reboot_if_needed,
+            ..
+        } => sys_cmds::recover(reboot_if_needed),
+        Command::Update {
+            dry_run, yes, file, ..
+        } => sys_cmds::update(dry_run, yes, file),
         Command::Rollback { number, list } => sys_cmds::rollback(number, list),
         Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
     }

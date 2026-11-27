@@ -117,13 +117,21 @@ append_fstab() {
 }
 
 # Every snapshot must carry the kernel that matches its modules: install the
-# pacman hook that copies /boot into @, and take the first copy.
+# pacman hook that copies /boot into @, and take the first copy. Then the
+# update journal's two companions: the snapper filter that keeps undochange
+# away from the journal (callssh update refuses to run without it), and the
+# boot service that finishes an update cut off by a crash.
 step_boot_copy() {
+    local files="$INSTALLER_DIR/../iso/rootfs/etc"
+    run sudo install -Dm644 "$files/snapper/filters/callssh.txt" /etc/snapper/filters/callssh.txt
+    run sudo install -Dm644 "$files/systemd/system/callssh-update-recover.service" \
+        /etc/systemd/system/callssh-update-recover.service
+    run sudo systemctl enable callssh-update-recover.service
     if ! command -v callssh >/dev/null 2>&1; then
         log_warn "callssh is not installed yet; the /boot copy starts once it is"
         return 0
     fi
-    run sudo install -Dm644 "$INSTALLER_DIR/../iso/rootfs/etc/pacman.d/hooks/95-callssh-boot-backup.hook" \
+    run sudo install -Dm644 "$files/pacman.d/hooks/95-callssh-boot-backup.hook" \
         /etc/pacman.d/hooks/95-callssh-boot-backup.hook
     run sudo callssh boot backup
 }

@@ -201,14 +201,10 @@ pub fn backup<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-/// Whether `copy` holds exactly `names`, each byte for byte the same as in
-/// `boot`.
-fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
+/// Whether two files have the same bytes.
+fn same_file(a: &Path, b: &Path) -> bool {
     use std::io::Read;
-    if kernel_files(copy).ok().as_deref() != Some(names) {
-        return false;
-    }
-    let same = |a: &Path, b: &Path| -> std::io::Result<bool> {
+    let same = || -> std::io::Result<bool> {
         if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
             return Ok(false);
         }
@@ -225,9 +221,32 @@ fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
             }
         }
     };
-    names
-        .iter()
-        .all(|n| same(&boot.join(n), &copy.join(n)).unwrap_or(false))
+    same().unwrap_or(false)
+}
+
+/// Whether `copy` holds exactly `names`, each byte for byte the same as in
+/// `boot`.
+fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
+    kernel_files(copy).ok().as_deref() == Some(names)
+        && names
+            .iter()
+            .all(|n| same_file(&boot.join(n), &copy.join(n)))
+}
+
+/// Copy `from` to `to` durably ([`copy_durable`]) unless `to` already has
+/// the same bytes.
+///
+/// # Errors
+///
+/// Fails when `from` cannot be read or the copy fails.
+pub fn copy_if_changed(from: &Path, to: &Path) -> Result<(), Error> {
+    if !from.is_file() {
+        return Err(Error::Invalid(format!("{} is missing", from.display())));
+    }
+    if same_file(from, to) {
+        return Ok(());
+    }
+    copy_durable(from, to)
 }
 
 /// The kernel copy to restore from under `root` (a mounted snapshot, a

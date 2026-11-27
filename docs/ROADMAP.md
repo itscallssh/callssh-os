@@ -24,7 +24,9 @@ for one part-time developer.
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman
 - [x] `/boot` copy and restore crash-safe and idempotent; restore removes kernels the snapshot never had
 - [x] Strict health check: missing programs fail, modules index, boot entries, fstab/passwd, judged against the state before
-- [ ] VM test of a power cut mid-update (tests/e2e stage 3) passing in CI
+- [x] VM test of a power cut mid-update (tests/e2e stage 3) passing in CI
+- [x] Fallback boot entry while an update runs: a half-written `/boot` still boots (ADR 0010)
+- [x] Unattended install (`callssh-install --answers`)
 - [ ] Same test in CI on x86_64 from the ISO
 - [ ] 30 days of daily use with zero breakage (exit criterion)
 

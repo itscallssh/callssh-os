@@ -1,0 +1,16 @@
+[Unit]
+Description=callssh end-to-end test on a real install
+After=network-online.target local-fs.target callssh-update-recover.service callssh-firstboot.service
+Wants=network-online.target
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+ExecStart=/root/e2e/iso-guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

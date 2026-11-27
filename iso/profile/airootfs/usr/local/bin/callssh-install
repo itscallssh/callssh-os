@@ -4,6 +4,11 @@
 #   callssh-install            guided install; erases the disk you choose
 #   callssh-install --dry-run  ask everything, write the archinstall config,
 #                              change nothing
+#   callssh-install --answers FILE
+#                              unattended install from a file of KEY=VALUE
+#                              lines: DISK, USERNAME, PASSWORD, HOSTNAME,
+#                              TIMEZONE, and ERASE, which must repeat DISK
+#                              (the typed confirmation of the guided install)
 #
 # Safety:
 #   * Refuses to run outside the live ISO, without UEFI, or without network.
@@ -20,6 +25,7 @@ readonly SHARE=${CALLSSH_SHARE:-/usr/local/share/callssh}
 readonly WORK=${CALLSSH_WORK:-/tmp/callssh-install}
 readonly MNT=/mnt
 DRY_RUN=0
+ANSWERS=''
 
 c_info=$'\e[38;2;29;68;194m' c_ok=$'\e[38;2;35;119;74m' c_err=$'\e[38;2;179;38;30m' c_off=$'\e[0m'
 [[ -t 1 ]] || c_info='' c_ok='' c_err='' c_off=''
@@ -31,12 +37,18 @@ trap 'die "unexpected failure on line $LINENO; nothing after this point ran"' ER
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
-for arg in "$@"; do
-    case $arg in
+while (($#)); do
+    case $1 in
         --dry-run) DRY_RUN=1 ;;
+        --answers)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            ANSWERS=$2
+            shift
+            ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
+    shift
 done
 
 # ---------------------------------------------------------------- checks ---
@@ -62,17 +74,26 @@ boot_disk() {
 # ------------------------------------------------------------- questions ---
 DISK='' USERNAME='' PASSWORD_HASH='' HOSTNAME_='callssh' TIMEZONE='Asia/Tehran'
 
-choose_disk() {
-    local skip name size model i=0 choice
-    local -a disks=()
+# Disks that may be installed to, as "NAME SIZE MODEL" lines: every whole
+# disk except the one the ISO booted from.
+candidate_disks() {
+    local skip name size model
     skip=$(boot_disk)
-    say "Disks:"
     while read -r name size model; do
         [[ $(basename "$name") == "$skip" ]] && continue
+        printf '%s %s %s\n' "$name" "$size" "${model:-}"
+    done < <(lsblk -dpno NAME,SIZE,MODEL -I 8,259,254,253,202 2>/dev/null)
+}
+
+choose_disk() {
+    local name size model i=0 choice
+    local -a disks=()
+    say "Disks:"
+    while read -r name size model; do
         disks+=("$name")
         i=$((i + 1))
         printf '   %d) %s  %s  %s\n' "$i" "$name" "$size" "${model:-}"
-    done < <(lsblk -dpno NAME,SIZE,MODEL -I 8,259,254,253,202 2>/dev/null)
+    done < <(candidate_disks)
     ((${#disks[@]})) || die "no installable disk found (the VM needs a virtual disk of 20 GiB or more)"
     while :; do
         read -r -p "Install to which disk? [1-${#disks[@]}] " choice
@@ -111,6 +132,39 @@ ask_host() {
     v=${v:-$TIMEZONE}
     [[ -f /usr/share/zoneinfo/$v ]] || die "unknown timezone: $v"
     TIMEZONE=$v
+}
+
+# The unattended install: the same answers and checks as the questions,
+# from a file. Values are read literally, never evaluated.
+load_answers() {
+    [[ -f $ANSWERS && -r $ANSWERS ]] || die "cannot read the answers file $ANSWERS"
+    local k v disk='' user='' pw='' host=$HOSTNAME_ tz=$TIMEZONE erase=''
+    while IFS='=' read -r k v || [[ -n $k ]]; do
+        [[ -z $k || $k == \#* ]] && continue
+        case $k in
+            DISK) disk=$v ;;
+            USERNAME) user=$v ;;
+            PASSWORD) pw=$v ;;
+            HOSTNAME) host=$v ;;
+            TIMEZONE) tz=$v ;;
+            ERASE) erase=$v ;;
+            *) die "unknown key in $ANSWERS: $k" ;;
+        esac
+    done <"$ANSWERS"
+    [[ -n $disk ]] || die "$ANSWERS: DISK is missing"
+    candidate_disks | awk '{ print $1 }' | grep -qxF -- "$disk" ||
+        die "$ANSWERS: $disk is not an installable disk (or it is the disk the ISO booted from)"
+    [[ $erase == "$disk" ]] || die "$ANSWERS: ERASE must repeat DISK ($disk) to allow erasing it; nothing was changed"
+    [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root ]] || die "$ANSWERS: invalid USERNAME"
+    [[ -n $pw ]] || die "$ANSWERS: PASSWORD is empty"
+    [[ $host =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "$ANSWERS: invalid HOSTNAME: $host"
+    [[ -f /usr/share/zoneinfo/$tz ]] || die "$ANSWERS: unknown TIMEZONE: $tz"
+    DISK=$disk USERNAME=$user HOSTNAME_=$host TIMEZONE=$tz
+    PASSWORD_HASH=$(printf '%s' "$pw" | openssl passwd -6 -stdin)
+    unset pw
+    say "Unattended install from $ANSWERS"
+    printf '   disk      %s  (ALL DATA WILL BE ERASED)\n   user      %s (sudo)\n   hostname  %s\n   timezone  %s\n' \
+        "$DISK" "$USERNAME" "$HOSTNAME_" "$TIMEZONE"
 }
 
 confirm() {
@@ -248,10 +302,14 @@ finish() {
 main() {
     say "callssh OS installer (alpha)$( ((DRY_RUN)) && printf ' - dry run, nothing will change')"
     preflight
-    choose_disk
-    ask_user
-    ask_host
-    confirm
+    if [[ -n $ANSWERS ]]; then
+        load_answers
+    else
+        choose_disk
+        ask_user
+        ask_host
+        confirm
+    fi
     write_config
     if ((DRY_RUN)); then
         ok "dry run finished; review $WORK/config.json"

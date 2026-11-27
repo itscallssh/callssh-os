@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
+# End-to-end test on a real callssh install (x86_64, UEFI, systemd-boot),
+# started at every boot by iso-e2e.service until it finishes. State lives
+# in /var/log/e2e (the @log subvolume, untouched by rollback). Prints
+# "E2E: PASS|FAIL <name>" lines to the serial console, then
+# "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
+#
+#   boot 1  the fresh install: layout, boot, doctor, services, desktop
+#           programs; a real update from the Arch mirrors; then canary
+#           updates: a good one, one that deletes the initramfs (undone);
+#           rollback to before the good one
+#   boot 2  the rolled-back system; a power cut (sysrq b) while pacman is
+#           half way through an update that deleted the initramfs
+#   boot 3  must have started from the fallback boot entry (the normal one
+#           has no initramfs); the recovery service undid the update and
+#           made the normal entry the default again
+#   boot 4  the normal entry boots again, with the restored initramfs
+#
+# Never run this on a real machine.
+
+set -uo pipefail
+
+STATE=/var/log/e2e
+POOL=/root/e2e/pool
+REPO=/srv/e2e
+mkdir -p "$STATE"
+FAILS=0
+EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+
+say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; }
+pass() { say "PASS $1"; }
+fail() { say "FAIL $1: ${2:-}"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
+out_of() { "$@" 2>&1; echo "exit=$?"; }
+sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
+# A systemd-boot EFI variable as text (4 attribute bytes, then UTF-16LE).
+efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/firmware/efi/efivars/$1-$EFI_GUID" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
+
+publish() { # the [e2e] repository offers exactly this canary version
+    rm -f "$REPO"/*
+    cp "$POOL/e2e-canary-$1-1-any.pkg.tar.gz" "$REPO/"
+    repo-add -q "$REPO/e2e.db.tar.gz" "$REPO"/e2e-canary-*.pkg.tar.gz
+}
+e2e_repo_only() { # pacman sees only the test repository
+    [[ -f /etc/pacman.conf.real ]] || cp /etc/pacman.conf /etc/pacman.conf.real
+    cat >/etc/pacman.conf <<'CONF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[e2e]
+SigLevel = Optional TrustAll
+Server = file:///srv/e2e
+CONF
+    mkdir -p "$REPO"
+}
+real_repos() { [[ -f /etc/pacman.conf.real ]] && cp /etc/pacman.conf.real /etc/pacman.conf; }
+
+finish() {
+    real_repos
+    if ((FAILS == 0)) && [[ ! -s $STATE/failed ]]; then
+        say "E2E-RESULT PASS"
+    else
+        say "E2E-RESULT FAIL ($(sort -u "$STATE/failed" | tr '\n' ' '))"
+    fi
+    echo finished >"$STATE/finished"
+    sync
+    systemctl poweroff
+}
+next_boot() { # end this boot's stage; the runner boots the next one
+    echo "$1" >"$STATE/stage"
+    sync
+    say "E2E-STAGE-DONE $(($1 - 1))"
+    systemctl poweroff
+    exit 0
+}
+
+stage1() {
+    say "boot 1: the fresh install"
+    local secs o doc
+    secs=$(cat "$STATE/install-seconds" 2>/dev/null || echo 99999)
+    ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"
+    [[ $(findmnt -no FSROOT /) == /@ ]] && pass "root is the subvolume @" || fail "root subvolume" "$(findmnt -no FSROOT /)"
+    [[ $(findmnt -no FSROOT /.snapshots) == /@snapshots ]] && pass "/.snapshots is @snapshots" || fail "@snapshots"
+    [[ -d /sys/firmware/efi ]] && bootctl is-installed >/dev/null 2>&1 &&
+        pass "booted by UEFI with systemd-boot installed" || fail "systemd-boot" "$(bootctl status 2>&1 | head -n5)"
+    efivar LoaderEntrySelected >"$STATE/normal-entry"
+    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != callssh-fallback.conf ]] &&
+        pass "booted the normal entry $(cat "$STATE/normal-entry")" || fail "normal entry" "$(cat "$STATE/normal-entry")"
+    doc=$(callssh doctor 2>&1)
+    printf '%s\n' "$doc" >>"$STATE/log"
+    grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
+        ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc")"
+    systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
+        pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
+    id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"
+    Hyprland --version >/dev/null 2>&1 && qs --version >/dev/null 2>&1 &&
+        pass "Hyprland and qs start" || fail "desktop programs" "$(Hyprland --version 2>&1 | head -n1); $(qs --version 2>&1 | head -n1)"
+    cmp -s /boot/vmlinuz-linux /var/lib/callssh/boot/vmlinuz-linux &&
+        cmp -s /boot/initramfs-linux.img /var/lib/callssh/boot/initramfs-linux.img &&
+        pass "the root holds a copy of the kernel files" || fail "kernel copy"
+
+    # A real update from the Arch mirrors.
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
+    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
+        pass "after the update the normal entry is the default again" || fail "fallback disarmed" "$(efivar LoaderEntryDefault)"
+
+    # Canary updates against a local repository.
+    e2e_repo_only
+    publish 1
+    pacman -Sy --noconfirm e2e-canary >>"$STATE/log" 2>&1 && callssh boot backup >>"$STATE/log" 2>&1 &&
+        pass "canary 1 installed" || fail "canary 1"
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.orig"
+
+    publish 2
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    local pre
+    pre=$(sed -nE 's/^Updated\. Snapshots ([0-9]+) \(before\).*/\1/p' <<<"$o")
+    if grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 && -n $pre ]] &&
+        [[ $(sha /boot/initramfs-linux.img) != $(cat "$STATE/initramfs.orig") ]]; then
+        pass "B good update kept (snapshot $pre)"
+        echo "$pre" >"$STATE/pre_b"
+    else
+        fail "B good update" "$o"
+    fi
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.v2"
+
+    publish 4
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 2-1 ]] &&
+        [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.v2") ]] &&
+        pass "D deleted initramfs detected and undone, /boot restored" || fail "D undo" "$o"
+
+    o=$(out_of callssh rollback "$(cat "$STATE/pre_b" 2>/dev/null || echo 0)")
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]] &&
+        pass "H rollback to before B prepared" || fail "H rollback" "$o"
+    next_boot 2
+}
+
+stage2() {
+    say "boot 2: after the rollback"
+    [[ $(findmnt -no FSROOT /) == /@ ]] && pass "root is the subvolume @" || fail "root subvolume"
+    [[ $(canary) == 1-1 ]] && pass "packages as before B (canary 1-1)" || fail "rolled back packages" "$(canary)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]] && pass "the snapshot's initramfs booted" || fail "rolled back /boot"
+    [[ $(efivar LoaderEntrySelected) == "$(cat "$STATE/normal-entry")" ]] && pass "booted the normal entry" || fail "entry after rollback" "$(efivar LoaderEntrySelected)"
+
+    publish 2
+    local o
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update" "$o"
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
+
+    # J. power cut half way through pacman, after the initramfs is gone.
+    publish 5
+    echo 3 >"$STATE/stage"
+    sync
+    rm -f /run/e2e-in-scriptlet
+    callssh update -y >>"$STATE/log" 2>&1 &
+    local waited=0
+    while [[ ! -e /run/e2e-in-scriptlet ]] && ((waited < 600)); do sleep 1; waited=$((waited + 1)); done
+    [[ -e /run/e2e-in-scriptlet ]] || { fail "J reach the middle of pacman"; finish; }
+    grep -q '^phase=pacman$' /var/lib/callssh/update/journal && pass "J the journal says pacman" || fail "J journal"
+    [[ ! -e /boot/initramfs-linux.img ]] && pass "J the normal entry cannot boot now (no initramfs)" || fail "J canary 5"
+    [[ -e /boot/callssh-fallback/armed && $(efivar LoaderEntryDefault) == callssh-fallback.conf ]] &&
+        pass "J the fallback entry is the default while pacman runs" || fail "J fallback armed" "$(efivar LoaderEntryDefault)"
+    sync "$STATE/log"
+    say "E2E-STAGE-DONE 2"
+    echo 1 >/proc/sys/kernel/sysrq
+    echo b >/proc/sysrq-trigger
+    sleep 60
+}
+
+stage3() {
+    say "boot 3: after the power cut"
+    [[ $(efivar LoaderEntrySelected) == callssh-fallback.conf ]] &&
+        pass "K the machine booted the fallback entry" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
+    local j
+    j=$(cat /var/lib/callssh/update/journal 2>/dev/null)
+    printf '%s\n' "$j" >>"$STATE/log"
+    journalctl -b -u callssh-update-recover.service --no-pager >>"$STATE/log" 2>&1
+    grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" && pass "K the boot service undid the update" || fail "K recovery" "$j"
+    [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"
+    [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck"
+    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
+        pass "K the normal entry is the default again" || fail "K disarm" "$(efivar LoaderEntryDefault)"
+    grep -q '^\[ ok \] update' <<<"$(callssh doctor 2>&1)" && pass "K doctor: no unfinished update" || fail "K doctor"
+    next_boot 4
+}
+
+stage4() {
+    say "boot 4: a normal boot after the recovery"
+    [[ $(efivar LoaderEntrySelected) == "$(cat "$STATE/normal-entry")" ]] && pass "L the normal entry boots" || fail "L entry" "$(efivar LoaderEntrySelected)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "L with the restored initramfs" || fail "L initramfs"
+    local o
+    o=$(out_of callssh update --recover)
+    grep -q 'exit=0' <<<"$o" && grep -q 'No unfinished update' <<<"$o" && pass "L nothing left to recover" || fail "L recover" "$o"
+    finish
+}
+
+case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
+    1) stage1 ;;
+    2) stage2 ;;
+    3) stage3 ;;
+    4) stage4 ;;
+    *) say "nothing to do" ;;
+esac

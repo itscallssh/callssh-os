@@ -25,6 +25,7 @@
 
 pub mod boot;
 pub mod exec;
+pub mod fallback;
 pub mod journal;
 pub mod layout;
 pub mod pkgfiles;

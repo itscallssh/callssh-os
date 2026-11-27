@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
-      - run: shellcheck -x -P tests tests/*.sh
+      - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh
       - run: shellcheck iso/build.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/callssh-install iso/rootfs/usr/local/lib/callssh/*
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh

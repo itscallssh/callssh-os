@@ -1,0 +1,74 @@
+name: ISO E2E
+
+# Build the ISO, install it unattended into a UEFI VM, boot the installed
+# system from its disk and prove update, undo, rollback and a power cut on
+# it (tests/e2e/iso-x86_64.sh). Slow, so on demand and on pull requests
+# that touch what it proves.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/callssh-system/**
+      - crates/callssh-cli/**
+      - iso/**
+      - installer/**
+      - tests/e2e/**
+      - .github/workflows/iso-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iso-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - run: pacman -Syu --noconfirm --needed archiso base-devel rust git file libarchive
+      - uses: actions/checkout@v4
+      - run: bash iso/build.sh --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iso-under-test
+          path: out/callssh-*.iso
+          retention-days: 3
+          compression-level: 0
+
+  install:
+    name: Install from the ISO and test the installed system (x86_64 UEFI VM)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf libarchive-tools python3
+      - name: Let QEMU use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "no KVM on this runner"
+      - uses: actions/download-artifact@v4
+        with:
+          name: iso-under-test
+          path: iso-out
+      - run: python3 tests/e2e/make_packages.py --no-qs /tmp/pool
+      - name: Run the test
+        run: tests/e2e/iso-x86_64.sh iso-out/callssh-*.iso /tmp/pool /tmp/iso-e2e
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iso-e2e-logs
+          path: /tmp/iso-e2e/*.log
+          if-no-files-found: ignore

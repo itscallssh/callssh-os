@@ -65,19 +65,26 @@ cp -- "$vars" "$WORK/vars.fd"
 accel=(-accel tcg -cpu max)
 if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
 
-vm() { # vm <log> <extra qemu args...>
-    local log=$1
+mkdir -p -- "$WORK/shots"
+vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in $WORK/shots
+    local name=$1 shooter
+    local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift
+    rm -f -- "$sock"
+    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" &
+    shooter=$!
     timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 4 -m 4096 \
+        -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
         -drive "file=$WORK/disk.qcow2,if=virtio,format=qcow2" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$log" -no-reboot "$@" || true
+    wait "$shooter" 2>/dev/null || true
 }
 
 say "installing from the ISO (serial log: $WORK/install.log)"
-vm "$WORK/install.log" -cdrom "$ISO" \
+vm install -cdrom "$ISO" \
     -kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux" \
     -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
     -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
@@ -86,7 +93,7 @@ grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not
 
 for n in 1 2 3 4; do
     say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"
-    vm "$WORK/boot$n.log"
+    vm "boot$n"
     grep -aq 'E2E-RESULT' "$WORK/boot$n.log" && break
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
 done

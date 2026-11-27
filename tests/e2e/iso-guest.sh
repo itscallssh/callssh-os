@@ -28,7 +28,8 @@ mkdir -p "$STATE"
 FAILS=0
 EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 
-say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; }
+# Also on the VM's screen (tty1), where the runner takes screenshots.
+say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
 pass() { say "PASS $1"; }
 fail() { say "FAIL $1: ${2:-}"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 out_of() { "$@" 2>&1; echo "exit=$?"; }

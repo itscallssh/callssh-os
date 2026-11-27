@@ -3,7 +3,7 @@
 # install unattended to /dev/vda, then leave the test for the installed
 # system to run at its first boot. See iso-x86_64.sh.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
+exec > >(tee -a /dev/ttyS0) 2>&1  # and tty1, where this runs
 
 say() { printf 'ISO-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000

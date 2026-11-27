@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
+# End-to-end test of `callssh update` and `callssh rollback`, run inside a
+# disposable Arch Linux VM on real btrfs, snapper and pacman. Started at boot
+# by e2e.service; state lives in /var/log/e2e (the @log subvolume), which a
+# rollback of @ does not touch. Prints "E2E: PASS|FAIL <name>" lines to the
+# console and ends with "E2E-RESULT PASS|FAIL" or "E2E-STAGE-DONE <n>".
+#
+# Never run this on a real machine: it removes the kernel package and
+# rewrites pacman.conf.
+
+set -uo pipefail
+
+STATE=/var/log/e2e
+POOL=/root/e2e/pool          # all canary package versions
+REPO=/srv/e2e                # the [e2e] repository pacman sees
+BOOTSTASH=/root/e2e/boot     # kernel files to place in /boot
+mkdir -p "$STATE"
+FAILS=0
+
+say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; }
+pass() { say "PASS $1"; }
+fail() { say "FAIL $1: ${2:-}"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
+check() { # check <name> <cmd...>
+    local name=$1; shift
+    if "$@" >>"$STATE/log" 2>&1; then pass "$name"; else fail "$name" "command failed: $*"; fi
+}
+out_of() { "$@" 2>&1; echo "exit=$?"; }
+
+publish() { # publish <version>: the repo offers exactly this canary version
+    rm -f "$REPO"/*
+    cp "$POOL/e2e-canary-$1-1-any.pkg.tar.gz" "$REPO/"
+    repo-add -q "$REPO/e2e.db.tar.gz" "$REPO"/e2e-canary-*.pkg.tar.gz
+}
+
+# After a failed undo: what snapper saw and what is on disk.
+diagnose() {
+    local pre post
+    pre=$(grep -oE 'snapshot [0-9]+' <<<"$1" | head -n1 | grep -oE '[0-9]+')
+    [[ -n $pre ]] || return 0
+    post=$((pre + 1))
+    {
+        echo "--- diagnose $pre..$post"
+        snapper --no-dbus -c root list
+        snapper --no-dbus -c root status "$pre..$post"
+        ls -li /usr/bin/qs "/.snapshots/$pre/snapshot/usr/bin/qs" "/.snapshots/$post/snapshot/usr/bin/qs"
+        head -n3 /usr/bin/qs "/.snapshots/$pre/snapshot/usr/bin/qs"
+        cat /usr/share/e2e/version "/.snapshots/$pre/snapshot/usr/share/e2e/version"
+        echo "--- undochange again, verbose"
+        snapper -v --no-dbus -c root undochange "$pre..$post"
+        head -n3 /usr/bin/qs
+        echo "--- end diagnose"
+    } 2>&1 | tee -a "$STATE/log"
+}
+
+canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
+sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+finish() {
+    if ((FAILS == 0)) && [[ ! -s $STATE/failed ]]; then
+        say "E2E-RESULT PASS"; echo "E2E-RESULT PASS"
+    else
+        say "E2E-RESULT FAIL ($(sort -u "$STATE/failed" | tr '\n' ' '))"; echo "E2E-RESULT FAIL"
+    fi
+    echo finished >"$STATE/finished"
+    sync; systemctl poweroff
+}
+
+stage1() {
+    say "stage 1: set up the machine as the callssh installer would"
+    pacman-key --init >/dev/null 2>&1
+    pacman-key --populate archlinuxarm >/dev/null 2>&1
+    local kpkgs
+    mapfile -t kpkgs < <(pacman -Qq | grep -E '^linux-(aarch64|firmware)')
+    ((${#kpkgs[@]})) && pacman -Rdd --noconfirm "${kpkgs[@]}" >>"$STATE/log" 2>&1
+    cp "$BOOTSTASH"/* /boot/
+    local ok=0
+    for _ in 1 2 3; do
+        if pacman -Sy --noconfirm --needed snapper btrfs-progs pacman-contrib fakeroot >>"$STATE/log" 2>&1; then ok=1; break; fi
+        sleep 10
+    done
+    ((ok)) && pass "install snapper, btrfs-progs, pacman-contrib, fakeroot from Arch Linux ARM" || { fail "install tools" "pacman -S failed"; finish; }
+
+    # The installer's setup_snapper_root (Arch wiki: Configuration of snapper
+    # and mount point), on the live system.
+    umount /.snapshots && rmdir /.snapshots &&
+        snapper --no-dbus -c root create-config / &&
+        btrfs subvolume delete /.snapshots >/dev/null &&
+        mkdir -m 750 /.snapshots && mount /.snapshots &&
+        pass "snapper config with @snapshots" || fail "snapper config with @snapshots"
+    install -Dm644 /root/e2e/95-callssh-boot-backup.hook /etc/pacman.d/hooks/95-callssh-boot-backup.hook
+
+    # From here on pacman only sees the test repository.
+    cp /etc/pacman.conf /etc/pacman.conf.alarm
+    cat >/etc/pacman.conf <<'CONF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[e2e]
+SigLevel = Optional TrustAll
+Server = file:///srv/e2e
+CONF
+    mkdir -p "$REPO"
+    publish 1
+    check "install canary 1" pacman -Sy --noconfirm e2e-canary
+    check "first copy of /boot" callssh boot backup
+
+    local doc
+    doc=$(callssh doctor 2>&1)
+    printf '%s\n' "$doc" >>"$STATE/log"
+    grep -q '^\[ ok \] rollback' <<<"$doc" && pass "doctor: rollback layout ok" || fail "doctor: rollback layout" "$(grep rollback <<<"$doc")"
+
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.orig"
+    echo "before-update" >/etc/e2e-marker
+
+    # A. dry run, as an ordinary user, changes nothing.
+    publish 2
+    local o
+    o=$(out_of runuser -u nobody -- callssh update --dry-run)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'e2e-canary 1-1 -> 2-1' <<<"$o" && grep -q 'exit=0' <<<"$o" && [[ $(canary) == 1-1 ]] &&
+        pass "A dry run lists the upgrade and changes nothing" || fail "A dry run" "$o"
+
+    # B. a good upgrade (it also changes the initramfs, like a kernel update).
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    local pre
+    pre=$(sed -nE 's/^Updated\. Snapshots ([0-9]+) \(before\).*/\1/p' <<<"$o")
+    if grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 && -n $pre ]] &&
+        [[ $(sha /boot/initramfs-linux.img) != $(cat "$STATE/initramfs.orig") ]] &&
+        [[ $(sha /var/lib/callssh/boot/initramfs-linux.img) == $(sha /boot/initramfs-linux.img) ]]; then
+        pass "B good update applied, /boot copy follows the new initramfs (snapshot $pre)"
+        echo "$pre" >"$STATE/pre_b"
+    else
+        fail "B good update" "$o"
+    fi
+    echo "after-update" >/etc/e2e-marker
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.v2"
+
+    # C. an upgrade that breaks a program the desktop needs is undone.
+    publish 3
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    if grep -q 'exit=1' <<<"$o" && grep -q 'qs does not start' <<<"$o" && [[ $(canary) == 2-1 ]] && qs --version >/dev/null 2>&1 &&
+        [[ $(cat /usr/share/e2e/version) == 2 ]]; then
+        pass "C broken program detected and undone in place"
+    else
+        fail "C broken program undo" "$o"
+        diagnose "$o"
+    fi
+
+    # D. an upgrade that deletes the initramfs is undone, /boot included.
+    publish 4
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 2-1 ]] &&
+        [[ $(cat /usr/share/e2e/version) == 2 ]] &&
+        [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.v2") ]] &&
+        pass "D deleted initramfs detected, undone, kernel files back in /boot" || fail "D boot undo" "$o"
+
+    # E-G. refusals change nothing.
+    exec 9>/run/lock/callssh-update.lock
+    flock 9
+    o=$(out_of callssh update -y 9>&-)
+    exec 9>&-
+    # shellcheck disable=SC2016  # literal backticks in callssh's message
+    grep -q 'exit=2' <<<"$o" && grep -q 'another `callssh update` is running' <<<"$o" &&
+        pass "E a second update is refused while one runs" || fail "E update lock" "$o"
+    touch /var/lib/pacman/db.lck
+    o=$(out_of callssh update -y)
+    rm -f /var/lib/pacman/db.lck
+    grep -q 'exit=2' <<<"$o" && grep -q 'pacman is running' <<<"$o" &&
+        pass "F update refused while pacman holds its lock" || fail "F pacman lock" "$o"
+    o=$(out_of runuser -u nobody -- callssh update -y)
+    grep -q 'exit=2' <<<"$o" && grep -q 'needs root' <<<"$o" &&
+        pass "G update refused without root" || fail "G root" "$o"
+
+    o=$(out_of callssh rollback --list)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -qE "^ +$(cat "$STATE/pre_b" 2>/dev/null || echo X) " <<<"$o" &&
+        pass "rollback --list shows the pre-update snapshot" || fail "rollback --list" "$o"
+
+    # H. roll back to before update B; takes effect at the next boot.
+    pre=$(cat "$STATE/pre_b" 2>/dev/null || echo 0)
+    o=$(out_of callssh rollback "$pre")
+    printf '%s\n' "$o" >>"$STATE/log"
+    if grep -q 'exit=0' <<<"$o" && [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]]; then
+        pass "H rollback to $pre prepared, its initramfs is back in /boot"
+    else
+        fail "H rollback" "$o"
+    fi
+    echo 2 >"$STATE/stage"
+    echo "E2E-STAGE-DONE 1"
+    sync; systemctl poweroff
+}
+
+stage2() {
+    say "stage 2: booted after the rollback"
+    [[ $(findmnt -no FSROOT /) == /@ ]] && pass "root is the subvolume @" || fail "root subvolume" "$(findmnt -no FSROOT /)"
+    [[ $(canary) == 1-1 ]] && pass "packages are as before update B (canary 1-1)" || fail "rolled back packages" "$(canary)"
+    [[ $(cat /etc/e2e-marker 2>/dev/null) == before-update ]] && pass "files in / are as before update B" || fail "rolled back files" "$(cat /etc/e2e-marker 2>/dev/null)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]] && pass "/boot holds that snapshot's initramfs" || fail "rolled back /boot"
+    local top=/run/e2e-top kept
+    mkdir -p "$top" && mount -o subvolid=5 /dev/vda "$top"
+    kept=$(find "$top" -maxdepth 1 -name '@.broken-*' -printf '%f\n' | head -n1)
+    [[ -n $kept && -f $top/$kept/etc/e2e-marker && $(cat "$top/$kept/etc/e2e-marker") == after-update ]] &&
+        pass "the previous root is kept as $kept" || fail "kept root" "$(ls "$top")"
+    umount "$top"
+    ! grep -E '[[:space:]]btrfs[[:space:]]' /etc/fstab | grep -q subvolid= && pass "fstab mounts by name" || fail "fstab"
+    local pre
+    pre=$(cat "$STATE/pre_b")
+    snapper --no-dbus -c root list | grep -qE "^ *$pre " && pass "snapshots survived the rollback" || fail "snapshots kept"
+    local doc
+    doc=$(callssh doctor 2>&1)
+    grep -q '^\[ ok \] rollback' <<<"$doc" && pass "doctor: rollback layout still ok" || fail "doctor after rollback" "$(grep rollback <<<"$doc")"
+
+    # The rolled-back system updates normally again.
+    publish 2
+    local o
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update after rollback" "$o"
+    finish
+}
+
+case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
+    1) stage1 ;;
+    2) stage2 ;;
+    *) say "nothing to do" ;;
+esac

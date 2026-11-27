@@ -1,0 +1,16 @@
+[Unit]
+Description=callssh end-to-end test
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+ExecStart=/root/e2e/guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyAMA0
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

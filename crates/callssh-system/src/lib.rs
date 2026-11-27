@@ -26,6 +26,7 @@
 pub mod boot;
 pub mod exec;
 pub mod layout;
+pub mod pkgfiles;
 pub mod rollback;
 pub mod snapper;
 pub mod update;

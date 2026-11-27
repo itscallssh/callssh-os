@@ -16,7 +16,8 @@ your mind. Design: [ADR 0008](adr/0008-rollback-by-subvolume-swap.md).
    start.
 7. Healthy: old snapshots are pruned to `update.keep_snapshots`.
    Not healthy, or pacman failed: everything is undone in place
-   (`snapper undochange`) and the old kernel goes back into `/boot`.
+   (`snapper undochange`, then every file of the changed packages copied
+   back from the before snapshot) and the old kernel goes back into `/boot`.
 
 `callssh update --dry-run` lists what would be upgraded and changes nothing.
 

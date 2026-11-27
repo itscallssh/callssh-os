@@ -8,7 +8,7 @@
 //!                       pacman failed or health check failed?  ── no ──► prune old snapshots, done
 //!                                     │ yes
 //!                                     ▼
-//!              snapper undochange pre..post, kernel files back into /boot
+//!   snapper undochange pre..post, changed packages' files from pre, kernel files back into /boot
 //! ```
 
 use crate::{Error, Exec, Machine, boot, layout, snapper};
@@ -170,6 +170,9 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
 /// Put the root back as it was at `pre`, then the kernel files of that time.
 fn undo<E: Exec>(m: &Machine<E>, pre: u32, post: u32) -> Result<(), Error> {
     snapper::undochange(&m.exec, pre, post)?;
+    // snapper misses content changes that kept their mtime; package files
+    // are put back from the pre snapshot as a whole (see pkgfiles).
+    crate::pkgfiles::restore(m, pre, post)?;
     // undochange restored the copy in /var/lib/callssh/boot to its pre state.
     boot::restore_from(m, &m.path(boot::BACKUP_DIR))?;
     let left = health(m);
@@ -334,6 +337,32 @@ mod tests {
         }
     }
 
+    /// pacman databases in snapshots `pre` and `post`: the update took the
+    /// canary from 2-1 to 3-1. Returns the `cp` call undo makes.
+    fn snap_dbs(r: &Path, pre: u32, post: u32) -> String {
+        let pre_root = r.join(format!(".snapshots/{pre}/snapshot"));
+        let post_root = r.join(format!(".snapshots/{post}/snapshot"));
+        crate::pkgfiles::tests::add_pkg(
+            &pre_root,
+            "canary",
+            "2-1",
+            &["usr/", "usr/bin/", "usr/bin/qs"],
+        );
+        crate::pkgfiles::tests::add_pkg(
+            &post_root,
+            "canary",
+            "3-1",
+            &["usr/", "usr/bin/", "usr/bin/qs"],
+        );
+        let _ = std::fs::create_dir_all(pre_root.join("usr/bin"));
+        let _ = std::fs::write(pre_root.join("usr/bin/qs"), "good");
+        format!(
+            "env -C {} cp -a --reflink=auto --remove-destination --parents -t {} -- usr/bin/qs",
+            pre_root.display(),
+            r.display()
+        )
+    }
+
     fn opts() -> Options {
         Options {
             dry_run: false,
@@ -404,6 +433,7 @@ mod tests {
         let Some(t) = setup() else { return };
         let r = t.path().to_owned();
         let r2 = r.clone();
+        let cp = snap_dbs(&r, 20, 21);
         let s = Script::default()
             .out(PRE, "20\n")
             .effect(
@@ -425,6 +455,7 @@ mod tests {
                 },
                 Reply::Out(String::new()),
             )
+            .out(&cp, "")
             .out("pacman -Dk", "");
         let m = machine(&r, s);
         let got = run(&m, opts());
@@ -452,6 +483,7 @@ mod tests {
         let bin = r.join("usr/bin");
         assert!(std::fs::create_dir_all(&bin).is_ok());
         assert!(std::fs::write(bin.join("Hyprland"), "").is_ok());
+        let cp = snap_dbs(r, 30, 31);
         let s = Script::default()
             .out(PRE, "30\n")
             .code("env SNAP_PAC_SKIP=y pacman -Syu --noconfirm", 0)
@@ -466,6 +498,7 @@ mod tests {
                 "libfoo.so.3: cannot open shared object file",
             )
             .out("snapper --no-dbus -c root undochange 30..31", "")
+            .out(&cp, "")
             .out("pacman -Dk", "")
             .out("/usr/bin/Hyprland --version", "Hyprland 0.57.2");
         let m = machine(r, s);

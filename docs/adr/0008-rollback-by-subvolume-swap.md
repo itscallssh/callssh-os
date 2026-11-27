@@ -48,3 +48,12 @@ root that boots.
   upgraded and restarted during a failed update keeps running its new code
   until it restarts. The health check runs before that matters in practice;
   a reboot settles it.
+
+## Amendment (2026-11-27, found by tests/e2e)
+`snapper undochange` alone did not undo an upgrade: snapper 0.13.2 did not
+list a file whose content changed while its mtime stayed the same, and
+pacman sets mtimes from the package. After `undochange`, `callssh update`
+now copies every file of every package that changed back from the pre
+snapshot (`cp -a --reflink`, replacing rather than writing into files in
+use) and removes files only the new versions had (crate callssh-system,
+`pkgfiles`). The end-to-end test covers it.

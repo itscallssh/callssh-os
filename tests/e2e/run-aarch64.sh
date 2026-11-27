@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Run the callssh end-to-end test in a disposable aarch64 VM (QEMU, no KVM
+# needed): Arch Linux ARM on a real btrfs disk with the callssh layout, a
+# separate FAT /boot, real pacman, snapper and btrfs. Two boots: stage 1
+# sets up and runs the update tests and a rollback; stage 2 checks the
+# rolled-back system. See tests/e2e/guest.sh for what is tested.
+#
+# Needs root (to build the disk images), and on a Debian host:
+#   qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
+#
+#   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR CALLSSH_BIN WORK_DIR
+#
+# ROOTFS_DIR is an extracted ArchLinuxARM-aarch64-latest.tar.gz; it is
+# modified in place. The VM boots the host's Debian arm64 kernel, whose
+# modules are copied into the guest and registered as the kernel "linux".
+
+set -Eeuo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd -- "$HERE/../.." && pwd)
+ROOTFS=${1:?rootfs dir}
+BIN=${2:?callssh binary}
+WORK=${3:?work dir}
+KVER=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -name '*arm64' -printf '%f\n' | sort | tail -n1)
+[[ -n $KVER ]] || { echo "no arm64 kernel in /usr/lib/modules" >&2; exit 2; }
+VMLINUZ=/boot/vmlinuz-$KVER
+INITRD=/boot/initrd.img-$KVER
+TIMEOUT=${E2E_TIMEOUT:-5400}
+mkdir -p -- "$WORK"
+
+say() { printf '==> %s\n' "$*"; }
+
+prepare() {
+    local s=${ROOTFS:?}
+    say "slimming the rootfs and adding the kernel modules ($KVER)"
+    rm -rf -- "${s:?}/usr/lib/firmware/"* "${s:?}/usr/lib/modules/"* "${s:?}/boot/"*
+    cp -a "/usr/lib/modules/$KVER" "$s/usr/lib/modules/"
+    echo linux >"$s/usr/lib/modules/$KVER/pkgbase"
+    install -d "$s/root/e2e/boot" "$s/root/e2e/pool"
+    install -m644 "$VMLINUZ" "$s/root/e2e/boot/vmlinuz-linux"
+    install -m644 "$INITRD" "$s/root/e2e/boot/initramfs-linux.img"
+    python3 "$HERE/make_packages.py" "$s/root/e2e/pool" >/dev/null
+    install -m755 "${E2E_GUEST:-$HERE/guest.sh}" "$s/root/e2e/guest.sh"
+    install -m644 "$ROOT/iso/rootfs/etc/pacman.d/hooks/95-callssh-boot-backup.hook" "$s/root/e2e/"
+    install -Dm755 "$BIN" "$s/usr/local/bin/callssh"
+    install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"
+    ln -sf ../e2e.service "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
+    # The test writes to the serial console; a login prompt there would hang
+    # up the tty under it (agetty calls vhangup), so there is none.
+    ln -sf /dev/null "$s/etc/systemd/system/serial-getty@ttyAMA0.service"
+    rm -rf -- "$s/var/log/e2e"
+    cat >"$s/etc/fstab" <<'FSTAB'
+# callssh layout, mounted by name (never subvolid=)
+/dev/vda  /                      btrfs  rw,noatime,compress=zstd,subvol=/@           0 0
+/dev/vda  /.snapshots            btrfs  rw,noatime,compress=zstd,subvol=/@snapshots  0 0
+/dev/vda  /home                  btrfs  rw,noatime,compress=zstd,subvol=/@home       0 0
+/dev/vda  /var/log               btrfs  rw,noatime,compress=zstd,subvol=/@log        0 0
+/dev/vda  /var/cache/pacman/pkg  btrfs  rw,noatime,compress=zstd,subvol=/@pkg        0 0
+/dev/vdb  /boot                  vfat   rw,relatime                                  0 0
+FSTAB
+    echo callssh-e2e >"$s/etc/hostname"
+}
+
+images() {
+    # Next to the rootfs, so moving it in and out is a rename.
+    local top
+    top="$(dirname -- "$ROOTFS")/.e2e-top"
+    say "building the btrfs disk (@, @snapshots, @home, @log, @pkg)"
+    rm -rf -- "$top"
+    mkdir -p -- "$top"
+    mv -- "$ROOTFS" "$top/@"
+    mkdir -p -- "$top/@snapshots" "$top/@home" "$top/@log" "$top/@pkg" "$top/@/.snapshots"
+    # The subvolumes take over what the root had at their mount points.
+    mv -- "$top/@/home/"* "$top/@home/" 2>/dev/null || true
+    mv -- "$top/@/var/log/"* "$top/@log/" 2>/dev/null || true
+    mv -- "$top/@/var/cache/pacman/pkg/"* "$top/@pkg/" 2>/dev/null || true
+    rm -f -- "$WORK/root.img"
+    truncate -s 8G "$WORK/root.img"
+    mkfs.btrfs -q -f --compress zstd:3 --rootdir "$top" \
+        -u rw:@ -u rw:@snapshots -u rw:@home -u rw:@log -u rw:@pkg "$WORK/root.img"
+    mv -- "$top/@" "$ROOTFS"
+    rm -rf -- "$top"
+    say "building the FAT /boot disk"
+    rm -f -- "$WORK/boot.img"
+    truncate -s 256M "$WORK/boot.img"
+    mkfs.vfat -n BOOT "$WORK/boot.img" >/dev/null
+}
+
+boot() { # boot <stage>
+    say "booting the VM, stage $1 (serial log: $WORK/stage$1.log)"
+    timeout "$TIMEOUT" qemu-system-aarch64 -machine virt -cpu max -smp 2 -m "${E2E_MEM:-1536}" \
+        -kernel "$VMLINUZ" -initrd "$INITRD" \
+        -append "root=/dev/vda rootfstype=btrfs rootflags=subvol=@ rw console=ttyAMA0 loglevel=4" \
+        -drive "file=$WORK/root.img,if=virtio,format=raw" \
+        -drive "file=$WORK/boot.img,if=virtio,format=raw" \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+        -display none -serial "file:$WORK/stage$1.log" -no-reboot || true
+}
+
+prepare
+images
+boot 1
+if [[ -n ${E2E_GUEST:-} ]]; then exit 0; fi
+grep -q 'E2E-STAGE-DONE 1' "$WORK/stage1.log" || { grep 'E2E' "$WORK/stage1.log" || true; echo "stage 1 did not finish" >&2; exit 1; }
+boot 2
+grep 'E2E: ' "$WORK/stage1.log" "$WORK/stage2.log" | sed 's/^[^:]*log://' || true
+grep -q 'E2E-RESULT PASS' "$WORK/stage2.log"

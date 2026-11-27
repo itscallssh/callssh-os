@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
       - run: shellcheck -x -P tests tests/*.sh
-      - run: shellcheck iso/build.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/callssh-install iso/target/usr/local/lib/callssh/*
+      - run: shellcheck iso/build.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/callssh-install iso/rootfs/usr/local/lib/callssh/*
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
 
@@ -54,9 +54,40 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git
+      - run: pacman -Syu --noconfirm --needed base-devel rust git lua python
       - uses: actions/checkout@v4
       - run: cargo test --all --locked
+      - run: cargo build --locked -p callssh-cli
+      # The Hyprland config against the 0.57.2 Lua API stubs, with every
+      # theme rendered by the binary just built.
+      - run: python3 tests/hypr_lua_check.py target/debug/callssh
+      # setup-user (theme files, includes, migration) needs the binary too.
+      - run: CALLSSH_BIN=$PWD/target/debug/callssh bash tests/iso_test.sh
+
+  shell-qml:
+    name: Quickshell shell (QML parse, offscreen start)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed qt6-declarative quickshell git
+      - uses: actions/checkout@v4
+      # Every file must parse. qmllint alone is not enough: it cannot resolve
+      # the qs.* imports, and still exits 0 when they fail.
+      - name: Parse every QML file
+        run: |
+          fail=0
+          while IFS= read -r -d '' f; do
+            /usr/lib/qt6/bin/qmlformat "$f" >/dev/null || { echo "parse error: $f"; fail=1; }
+          done < <(find shell -name '*.qml' -print0)
+          exit $fail
+      # Start the shell with no display and keep its log. Not gating yet:
+      # promote it once the expected offscreen messages are known.
+      - name: Offscreen start (informational)
+        continue-on-error: true
+        run: |
+          QT_QPA_PLATFORM=offscreen timeout 10 qs -p shell --no-duplicate >qs.log 2>&1 || true
+          cat qs.log
+          ! grep -Ei 'failed to load|is not a type|not installed|ReferenceError|TypeError' qs.log
 
   iso-config:
     name: archinstall accepts the ISO config

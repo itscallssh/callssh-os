@@ -18,7 +18,8 @@ pub enum Target {
     /// JSON read by the callssh shell (Quickshell): every token plus a few
     /// derived ones, so QML never holds a color of its own.
     Quickshell,
-    /// `~/.config/mako/config`: notifications, with the do-not-disturb mode.
+    /// `~/.config/mako/callssh-theme`: notifications, with the do-not-disturb
+    /// mode. The user's `~/.config/mako/config` includes it first.
     Mako,
     /// `~/.config/hypr/hyprlock.conf`: the lock screen (hyprlang, not Lua).
     Hyprlock,

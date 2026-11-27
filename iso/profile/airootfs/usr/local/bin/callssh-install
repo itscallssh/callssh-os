@@ -151,8 +151,8 @@ post_install() {
     install -Dm755 /usr/local/bin/callssh "$MNT/usr/local/bin/callssh"
     install -d -- "$MNT/usr/local/share/callssh"
     cp -rT -- "$SHARE" "$MNT/usr/local/share/callssh"
-    rm -rf -- "$MNT/usr/local/share/callssh/target"
-    cp -rT -- "$SHARE/target" "$MNT"
+    rm -rf -- "$MNT/usr/local/share/callssh/rootfs"
+    cp -rT -- "$SHARE/rootfs" "$MNT"
     chmod 755 "$MNT/usr/local/lib/callssh/setup-user" "$MNT/usr/local/lib/callssh/firstboot"
     seal_system_files
     # Snapper for / and /home. archinstall skips this when it reads the layout

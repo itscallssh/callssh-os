@@ -13,7 +13,7 @@ ls out/                      # callssh-YYYY.MM.DD-x86_64.iso and .sha256
 ```
 
 `build.sh` copies archiso's `releng` profile, adds the overlay in
-`iso/profile`, the callssh binary, `iso/target` (files for the installed
+`iso/profile`, the callssh binary, `iso/rootfs` (files for the installed
 system) and Vazirmatn (checksum-pinned), then runs `mkarchiso`.
 
 ## Test in a VM (QEMU / virt-manager)

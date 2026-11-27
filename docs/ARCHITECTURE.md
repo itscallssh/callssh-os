@@ -21,6 +21,7 @@ rolls back; if the daemon is down, the compositor still runs.
 crates/
   callssh-config   system.toml model, parser, validator (no I/O beyond reading)
   callssh-doctor   read-only health checks against an injectable Host
+  callssh-theme    theme tokens + WCAG contrast checks for shipped themes
   callssh-cli      the `callssh` binary; thin glue over the libraries
 installer/         bash installer: preflight, resumable steps, package lists
 config/            shipped example config (tested to be valid)
@@ -38,6 +39,8 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0004](adr/0004-own-package-repo.md) Our own pacman repo with release channels
 - [0005](adr/0005-hardware-scope.md) Intel/AMD only until 1.0-beta
 - [0006](adr/0006-snapshot-before-change.md) Snapshot before every system change
+
+Visual language: [DESIGN.md](DESIGN.md).
 
 ## Safe update flow (phase 1)
 

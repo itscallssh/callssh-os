@@ -13,7 +13,7 @@ Unknown keys are **errors**. Every section is optional except `schema_version`.
 | `system.timezone` | string | unset | IANA zone (`Asia/Tehran`, `UTC`) |
 | `system.locale` | string | `en_US.UTF-8` | non-empty |
 | `system.keyboard_layouts` | [string] | `["us"]` | ≥1, XKB names; duplicates warn |
-| `appearance.theme` | string | `callssh-dark` | non-empty |
+| `appearance.theme` | string | `chini` | non-empty |
 | `appearance.font` | string | `JetBrainsMono Nerd Font` | non-empty |
 | `appearance.font_size` | int | `11` | 6–32 |
 | `appearance.gaps` | int | `6` | 0–64 |

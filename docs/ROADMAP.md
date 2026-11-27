@@ -24,4 +24,4 @@ for one part-time developer.
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
 - [ ] Create the `callssh` GitHub org and push
 - [ ] First real run of `install.sh --dry-run` on an Arch VM
-- [ ] Color palette and visual language
+- [x] Visual language (Chini) and two themes with contrast tests

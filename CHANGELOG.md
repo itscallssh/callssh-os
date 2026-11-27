@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
+### Added
+- Visual language "Chini" (docs/DESIGN.md) and themes chini (light) and lajvard (dark).
+- callssh-theme crate: theme model and WCAG AA contrast checks enforced by tests.
+### Changed
+- Default theme is now chini.
 
 ## [0.0.1] - 2026-11-27
 ### Added

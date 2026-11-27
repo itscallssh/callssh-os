@@ -1,0 +1,80 @@
+# Visual language: Chini
+
+![Chini concept (AI-generated mood image, not a screenshot)](assets/chini-concept.png)
+
+callssh OS does not look like a tiling setup with a status bar, and it does
+not imitate macOS or Windows. Its language comes from Persian blue-and-white
+porcelain (*chini*) and cobalt tilework (*kashi*): milky glaze, cobalt ink,
+a thread of turquoise, and geometric patterns.
+
+## Five signature elements
+
+1. **No bar, no dock.** The screen belongs to your work.
+2. **Project Rail** (left edge). A slim porcelain strip of project emblems.
+   It is 6 px wide at rest and opens to 64 px while `MOD` is held or on hover.
+   The active project glows cobalt. `MOD+P` opens the full switcher.
+3. **Context Island** (bottom center). One floating pill holds everything a
+   bar would: project name, git branch, focus mode, network, battery, clock.
+   It shrinks to a dot in focus mode.
+4. **Every project has its own tile.** Each project gets a generated girih
+   pattern (seeded from its name) used as its emblem and, at 4% opacity, as
+   the wallpaper. You know which project you are in before you read anything.
+5. **Hold `MOD` to see the keys.** After 400 ms, every visible element shows
+   its shortcut as a small porcelain chip. This is how the system teaches.
+
+## Windows
+
+- Tiled by default, drawn as cards: `radius_window` 14 px, soft shadow,
+  no border.
+- Focused window: 2 px cobalt "glaze" ring and a slightly deeper shadow.
+- Unfocused windows: surfaces dim 4%; never blurred (blur costs GPU and
+  readability).
+- Gaps: 6 px (configurable 0–64).
+
+## Command palette
+
+A centered porcelain sheet, 640 px wide. Results are grouped (Apps, Projects,
+Files, Actions, Settings), every row shows its shortcut on the right, and the
+selected row uses `accent_soft`. A preview pane opens on the right for files
+and windows.
+
+## Themes
+
+| Token | Chini (light) | Lajvard (dark) | Use |
+|---|---|---|---|
+| base | `#F6F3EC` | `#0C1430` | desktop |
+| surface | `#FFFDF8` | `#131D3F` | windows, palette |
+| raised | `#ECEFF5` | `#1B2752` | inputs, hover |
+| border | `#D6DCE8` | `#2B3B6E` | hairlines |
+| text | `#13203F` | `#EEF1F8` | primary text |
+| subtext | `#46536E` | `#B6C0DC` | secondary text |
+| muted | `#5D6785` | `#8E9AC0` | hints |
+| accent | `#1D44C2` | `#86A8FF` | cobalt: focus, links, primary |
+| accent_soft | `#DCE6FB` | `#22346E` | selection |
+| turquoise | `#0A6E6D` | `#4FD1C5` | firuze: projects, secondary |
+| success | `#23774A` | `#62D394` | |
+| warning | `#9A5B00` | `#F2B54A` | |
+| danger | `#B3261E` | `#FF8577` | |
+
+Every text token reaches **WCAG AA 4.5:1** on base, surface and raised. This
+is enforced by tests in `crates/callssh-theme`; a theme that fails does not
+build.
+
+## Type
+
+- UI: Inter for Latin, Vazirmatn for Persian/Arabic script. RTL is a
+  first-class layout direction, not an afterthought.
+- Mono: JetBrains Mono.
+- Scale: 11 / 13 / 15 / 20 / 28.
+
+## Motion
+
+160 ms, ease-out, opacity and a 4 px rise ("glaze"). No bounce, no zoom.
+Everything respects reduced-motion.
+
+## Rules for components
+
+- Use tokens only; no raw colors in QML.
+- Every interactive element has a visible keyboard focus state.
+- Opaque pixels only in overlays (lesson learned on Hyprland: straight-alpha
+  white can render black).

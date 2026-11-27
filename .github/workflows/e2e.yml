@@ -1,0 +1,53 @@
+name: E2E
+
+# The real-VM test of update, undo, rollback and a power cut mid-update
+# (tests/e2e). Slow (QEMU without KVM), so it runs on demand and on pull
+# requests that touch the code it proves.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/callssh-system/**
+      - crates/callssh-cli/**
+      - tests/e2e/**
+      - iso/rootfs/etc/**
+      - .github/workflows/e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-rollback:
+    name: Update, undo, rollback, power cut (aarch64 VM)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - name: Host tools and a Debian arm64 kernel for the VM
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64 initramfs-tools \
+            libarchive-tools curl ca-certificates python3 git build-essential
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p callssh-cli
+      - name: Arch Linux ARM root filesystem
+        run: |
+          curl -fsSL --retry 3 -o /tmp/alarm.tar.gz http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+          mkdir -p /tmp/rootfs
+          bsdtar -xpf /tmp/alarm.tar.gz -C /tmp/rootfs
+      - name: Run the VM test
+        run: E2E_TIMEOUT=5400 tests/e2e/run-aarch64.sh /tmp/rootfs target/release/callssh /tmp/e2e
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: /tmp/e2e/*.log
+          if-no-files-found: ignore

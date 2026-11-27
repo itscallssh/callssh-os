@@ -43,6 +43,7 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0006](adr/0006-snapshot-before-change.md) Snapshot before every system change
 - [0007](adr/0007-iso-installer-uses-archinstall.md) The ISO installer drives archinstall
 - [0008](adr/0008-rollback-by-subvolume-swap.md) Undo updates in place; roll back by swapping the root subvolume
+- [0009](adr/0009-update-journal.md) An update journal, recovered at boot
 
 Visual language: [DESIGN.md](DESIGN.md).
 

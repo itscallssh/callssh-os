@@ -166,7 +166,7 @@ post_install() {
     arch-chroot "$MNT" /usr/local/bin/callssh boot backup >/dev/null
     arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
     arch-chroot "$MNT" fc-cache -f >/dev/null
-    arch-chroot "$MNT" systemctl enable callssh-firstboot.service
+    arch-chroot "$MNT" systemctl enable callssh-firstboot.service callssh-update-recover.service
     arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
     arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/local/lib/callssh/setup-user
     ok "callssh installed for $USERNAME"

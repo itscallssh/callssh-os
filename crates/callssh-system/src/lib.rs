@@ -25,6 +25,7 @@
 
 pub mod boot;
 pub mod exec;
+pub mod journal;
 pub mod layout;
 pub mod pkgfiles;
 pub mod rollback;
@@ -68,6 +69,9 @@ pub enum Error {
     NotRoot,
     #[error("{0}")]
     Invalid(String),
+    /// Not enough free space to change the system safely.
+    #[error("{0}")]
+    NoSpace(String),
 }
 
 pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
@@ -75,6 +79,46 @@ pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
         path: path.to_owned(),
         source,
     }
+}
+
+/// Named points where tests make an operation fail, to prove that every
+/// step's failure is handled. Compiled out of real builds.
+#[cfg(test)]
+pub(crate) mod failpoint {
+    use std::cell::RefCell;
+    thread_local! {
+        static ARMED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Make `name` fail, once.
+    pub fn arm(name: &str) {
+        ARMED.with(|a| a.borrow_mut().push(name.to_owned()));
+    }
+    pub fn disarm_all() {
+        ARMED.with(|a| a.borrow_mut().clear());
+    }
+    pub fn hit(name: &str) -> bool {
+        ARMED.with(|a| {
+            let mut a = a.borrow_mut();
+            a.iter()
+                .position(|n| n == name)
+                .map(|i| a.remove(i))
+                .is_some()
+        })
+    }
+}
+
+/// Fail here when a test armed `name`; nothing in real builds.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn fail_point(name: &str) -> Result<(), Error> {
+    #[cfg(test)]
+    if failpoint::hit(name) {
+        return Err(Error::Io {
+            path: PathBuf::from(name),
+            source: std::io::Error::other("injected failure"),
+        });
+    }
+    let _ = name;
+    Ok(())
 }
 
 /// The machine an operation works on. `root` prefixes every file path, so

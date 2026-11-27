@@ -39,6 +39,11 @@ fn healthy() -> (tempfile::TempDir, Host) {
         "UUID=a / btrfs rw,subvol=/@ 0 0\nUUID=a /.snapshots btrfs rw,subvol=/@snapshots 0 0\n",
     );
     write(r, "etc/snapper/configs/root", "SUBVOLUME=\"/\"\n");
+    write(
+        r,
+        "etc/snapper/filters/callssh.txt",
+        "/var/lib/callssh/update\n",
+    );
     let bin = r.join("usr/bin");
     fs::create_dir_all(&bin).expect("bin");
     for b in ["pacman", "snapper", "Hyprland", "quickshell"] {
@@ -141,4 +146,30 @@ fn snapshots_inside_root_fail_the_rollback_check() {
         "36 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvol=/@\n",
     );
     assert_eq!(status_of(&host, "rollback"), Status::Fail);
+}
+
+#[test]
+fn an_interrupted_update_fails_until_recovered() {
+    let (t, host) = healthy();
+    write(
+        t.path(),
+        "var/lib/callssh/update/journal",
+        "version=1\nphase=pacman\npre=4\n",
+    );
+    assert_eq!(status_of(&host, "update"), Status::Fail);
+    write(
+        t.path(),
+        "var/lib/callssh/update/journal",
+        "version=1\nphase=finished\nresult=updated\n",
+    );
+    assert_eq!(status_of(&host, "update"), Status::Pass);
+    write(t.path(), "var/lib/callssh/update/journal", "junk");
+    assert_eq!(status_of(&host, "update"), Status::Fail);
+}
+
+#[test]
+fn a_missing_snapper_filter_fails_the_update_check() {
+    let (t, host) = healthy();
+    fs::remove_file(t.path().join("etc/snapper/filters/callssh.txt")).expect("rm");
+    assert_eq!(status_of(&host, "update"), Status::Fail);
 }

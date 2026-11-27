@@ -8,9 +8,11 @@ use std::process::ExitCode;
 fn fail(e: &Error) -> ExitCode {
     eprintln!("error: {e}");
     match e {
-        Error::Invalid(_) | Error::NotRoot | Error::Busy(_) | Error::Layout(_) => {
-            ExitCode::from(EXIT_USAGE)
-        }
+        Error::Invalid(_)
+        | Error::NotRoot
+        | Error::Busy(_)
+        | Error::Layout(_)
+        | Error::NoSpace(_) => ExitCode::from(EXIT_USAGE),
         Error::Io { .. } | Error::Spawn { .. } => ExitCode::from(EXIT_IO),
         Error::Failed { .. } => ExitCode::from(EXIT_FAILED),
     }
@@ -128,6 +130,51 @@ pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>) -> ExitCode {
                 eprintln!("  because: {r}");
             }
             ExitCode::from(EXIT_FAILED)
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn recover(reboot_if_needed: bool) -> ExitCode {
+    let m = Machine::system();
+    match up::recover(&m) {
+        Ok(up::Recovered::Nothing) => {
+            println!("No unfinished update.");
+            ExitCode::SUCCESS
+        }
+        Ok(up::Recovered::Closed { phase }) => {
+            println!("An update stopped before changing anything ({phase}); closed it.");
+            ExitCode::SUCCESS
+        }
+        Ok(up::Recovered::Kept { pre, post }) => {
+            println!(
+                "The last update had finished and was healthy (snapshots {pre}..{post}); kept it."
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(up::Recovered::Undone { pre, reboot }) => {
+            println!(
+                "An interrupted update was undone; your system is as it was (snapshot {pre})."
+            );
+            if reboot {
+                if reboot_if_needed {
+                    println!(
+                        "The running kernel was the interrupted update's: rebooting into the restored one."
+                    );
+                    return match std::process::Command::new("systemctl")
+                        .arg("reboot")
+                        .status()
+                    {
+                        Ok(s) if s.success() => ExitCode::SUCCESS,
+                        _ => {
+                            eprintln!("error: could not reboot; reboot by hand");
+                            ExitCode::from(EXIT_FAILED)
+                        }
+                    };
+                }
+                println!("Reboot now: the running kernel's modules were undone with the update.");
+            }
+            ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
     }

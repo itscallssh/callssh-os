@@ -88,6 +88,7 @@ stage1() {
         mkdir -m 750 /.snapshots && mount /.snapshots &&
         pass "snapper config with @snapshots" || fail "snapper config with @snapshots"
     install -Dm644 /root/e2e/95-callssh-boot-backup.hook /etc/pacman.d/hooks/95-callssh-boot-backup.hook
+    install -Dm644 /root/e2e/callssh.txt /etc/snapper/filters/callssh.txt
 
     # From here on pacman only sees the test repository.
     cp /etc/pacman.conf /etc/pacman.conf.alarm
@@ -221,11 +222,69 @@ stage2() {
     o=$(out_of callssh update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update after rollback" "$o"
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
+
+    # J. power cut in the middle of pacman. Canary 5's install script
+    # deletes the initramfs and hangs; while it hangs the power goes (sysrq
+    # b: no sync, no unmount). The next boot must undo the half-done update.
+    publish 5
+    echo 3 >"$STATE/stage"
+    sync
+    rm -f /run/e2e-in-scriptlet
+    callssh update -y >>"$STATE/log" 2>&1 &
+    local waited=0
+    while [[ ! -e /run/e2e-in-scriptlet ]] && ((waited < 600)); do sleep 1; waited=$((waited + 1)); done
+    if [[ ! -e /run/e2e-in-scriptlet ]]; then
+        fail "J reach the middle of pacman" "the canary 5 install script never ran"
+        finish
+    fi
+    grep -q '^phase=pacman$' /var/lib/callssh/update/journal &&
+        pass "J the journal says pacman while pacman runs" || fail "J journal phase" "$(cat /var/lib/callssh/update/journal)"
+    [[ ! -e /boot/initramfs-linux.img ]] && pass "J the half-done update broke /boot" || fail "J canary 5 did not run"
+    sync "$STATE/log"
+    echo "E2E-STAGE-DONE 2"
+    echo 1 >/proc/sys/kernel/sysrq
+    echo b >/proc/sysrq-trigger
+    sleep 60
+}
+
+stage3() {
+    say "stage 3: booted after a power cut in the middle of an update"
+    local j
+    j=$(cat /var/lib/callssh/update/journal 2>/dev/null)
+    printf '%s\n' "$j" >>"$STATE/log"
+    journalctl -b -u callssh-update-recover.service --no-pager >>"$STATE/log" 2>&1
+    grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" &&
+        pass "K the boot service undid the interrupted update" || fail "K recovery at boot" "$j"
+    [[ $(canary) == 2-1 && $(cat /usr/share/e2e/version) == 2 ]] &&
+        pass "K packages and files are as before the cut (canary 2-1)" || fail "K packages after recovery" "$(canary)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] &&
+        pass "K /boot has the initramfs from before the cut" || fail "K /boot after recovery"
+    [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck left behind"
+    local doc o
+    doc=$(callssh doctor 2>&1)
+    grep -q '^\[ ok \] update' <<<"$doc" && pass "K doctor: no unfinished update" || fail "K doctor update" "$(grep update <<<"$doc")"
+    o=$(out_of callssh update --recover)
+    grep -q 'exit=0' <<<"$o" && grep -q 'No unfinished update' <<<"$o" &&
+        pass "K recovering again is a no-op" || fail "K recover twice" "$o"
+    publish 2
+    o=$(out_of callssh update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && pass "K updates work again after recovery" || fail "K update after recovery" "$o"
+    # The journal changed between that update's pre and post snapshots; the
+    # snapper filter must hide it, or undochange would rewind it mid-undo.
+    local n st
+    n=$(snapper --no-dbus --csvout -c root list --columns number | tail -n1)
+    st=$(snapper --no-dbus -c root status "$((n - 1))..$n" 2>&1)
+    printf '%s\n' "$st" >>"$STATE/log"
+    ! grep -q '/var/lib/callssh/update' <<<"$st" && grep -q '/var/lib/callssh/update' /etc/snapper/filters/callssh.txt &&
+        pass "K snapper does not see the update journal" || fail "K snapper filter" "$st"
     finish
 }
 
 case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     1) stage1 ;;
     2) stage2 ;;
+    3) stage3 ;;
     *) say "nothing to do" ;;
 esac

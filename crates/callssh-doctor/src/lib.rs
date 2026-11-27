@@ -123,6 +123,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         check_uefi(host),
         check_root_fs(host),
         check_rollback_layout(host),
+        check_update(host),
         check_binary(
             host,
             "pacman",
@@ -285,6 +286,45 @@ fn check_rollback_layout(host: &Host) -> CheckResult {
             "callssh update and rollback refuse to run until this is fixed (the ISO installer sets it up)",
         ),
     }
+}
+
+/// The update journal: an update cut off by a crash must be finished
+/// before anything else changes the system; the snapper filter must exist
+/// or updates refuse to run.
+fn check_update(host: &Host) -> CheckResult {
+    use callssh_system::journal;
+    let m = callssh_system::Machine {
+        root: host.root.clone(),
+        exec: callssh_system::System,
+    };
+    match journal::read(&m) {
+        Err(e) => {
+            return fail(
+                "update",
+                format!("the update journal is unreadable: {e}"),
+                format!(
+                    "check `callssh rollback --list`, then remove {}",
+                    journal::PATH
+                ),
+            );
+        }
+        Ok(Some(j)) if !j.phase.is_finished() => {
+            return fail(
+                "update",
+                format!("an update was cut off ({})", j.phase),
+                "sudo callssh update --recover",
+            );
+        }
+        Ok(_) => {}
+    }
+    if !journal::filter_installed(&m) {
+        return fail(
+            "update",
+            format!("{} is missing", journal::FILTER),
+            "callssh update refuses to run without it: reinstall the callssh system files (installer/install.sh)",
+        );
+    }
+    pass("update", "no unfinished update; snapper filter in place")
 }
 
 fn check_binary(

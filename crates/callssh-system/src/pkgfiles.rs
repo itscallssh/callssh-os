@@ -109,19 +109,20 @@ pub fn plan(pre_root: &Path, pre: &Db, post: &Db, names: &[String]) -> (Vec<Stri
 /// Files per `cp` call, well under the kernel's argument limit.
 const CHUNK: usize = 400;
 
-/// Restore the files of every package that changed between snapshots `pre`
-/// and `post`. Returns how many paths were copied back and removed.
+/// Restore the files of every package that changed between snapshot `pre`
+/// and `post_db`, the database after the update (from the post snapshot,
+/// or read from the live system before undoing when no post snapshot could
+/// be taken). Returns how many paths were copied back and removed. Running
+/// it again gives the same result.
 ///
 /// # Errors
 ///
 /// Fails when a database cannot be read, `cp` fails, or a file cannot be removed.
-pub fn restore<E: Exec>(m: &Machine<E>, pre: u32, post: u32) -> Result<(usize, usize), Error> {
+pub fn restore<E: Exec>(m: &Machine<E>, pre: u32, post_db: &Db) -> Result<(usize, usize), Error> {
     let pre_root = m.path(&format!("/.snapshots/{pre}/snapshot"));
-    let post_root = m.path(&format!("/.snapshots/{post}/snapshot"));
     let pre_db = read_db(&pre_root)?;
-    let post_db = read_db(&post_root)?;
-    let names = changed(&pre_db, &post_db);
-    let (copy, delete) = plan(&pre_root, &pre_db, &post_db, &names);
+    let names = changed(&pre_db, post_db);
+    let (copy, delete) = plan(&pre_root, &pre_db, post_db, &names);
 
     let src = pre_root.to_string_lossy().into_owned();
     let dest = m.root.to_string_lossy().into_owned();

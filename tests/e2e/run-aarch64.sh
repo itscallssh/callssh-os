@@ -3,7 +3,8 @@
 # needed): Arch Linux ARM on a real btrfs disk with the callssh layout, a
 # separate FAT /boot, real pacman, snapper and btrfs. Two boots: stage 1
 # sets up and runs the update tests and a rollback; stage 2 checks the
-# rolled-back system. See tests/e2e/guest.sh for what is tested.
+# rolled-back system and cuts the power mid-update; stage 3 checks that
+# the boot recovered it. See tests/e2e/guest.sh for what is tested.
 #
 # Needs root (to build the disk images), and on a Debian host:
 #   qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
@@ -42,6 +43,9 @@ prepare() {
     python3 "$HERE/make_packages.py" "$s/root/e2e/pool" >/dev/null
     install -m755 "${E2E_GUEST:-$HERE/guest.sh}" "$s/root/e2e/guest.sh"
     install -m644 "$ROOT/iso/rootfs/etc/pacman.d/hooks/95-callssh-boot-backup.hook" "$s/root/e2e/"
+    install -m644 "$ROOT/iso/rootfs/etc/snapper/filters/callssh.txt" "$s/root/e2e/"
+    install -m644 "$ROOT/iso/rootfs/etc/systemd/system/callssh-update-recover.service" "$s/etc/systemd/system/"
+    ln -sf ../callssh-update-recover.service "$s/etc/systemd/system/multi-user.target.wants/callssh-update-recover.service"
     install -Dm755 "$BIN" "$s/usr/local/bin/callssh"
     install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"
     ln -sf ../e2e.service "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
@@ -93,7 +97,7 @@ boot() { # boot <stage>
         -append "root=/dev/vda rootfstype=btrfs rootflags=subvol=@ rw console=ttyAMA0 loglevel=4" \
         -drive "file=$WORK/root.img,if=virtio,format=raw" \
         -drive "file=$WORK/boot.img,if=virtio,format=raw" \
-        -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$WORK/stage$1.log" -no-reboot || true
 }
 
@@ -103,5 +107,10 @@ boot 1
 if [[ -n ${E2E_GUEST:-} ]]; then exit 0; fi
 grep -q 'E2E-STAGE-DONE 1' "$WORK/stage1.log" || { grep 'E2E' "$WORK/stage1.log" || true; echo "stage 1 did not finish" >&2; exit 1; }
 boot 2
-grep 'E2E: ' "$WORK/stage1.log" "$WORK/stage2.log" | sed 's/^[^:]*log://' || true
-grep -q 'E2E-RESULT PASS' "$WORK/stage2.log"
+# Stage 2 ends by cutting the power in the middle of an update (sysrq b:
+# no sync, no shutdown); stage 3 checks the boot recovered it.
+if grep -q 'E2E-STAGE-DONE 2' "$WORK/stage2.log"; then
+    boot 3
+fi
+grep 'E2E: ' "$WORK"/stage*.log | sed 's/^[^:]*log://' || true
+grep -q 'E2E-RESULT PASS' "$WORK"/stage*.log

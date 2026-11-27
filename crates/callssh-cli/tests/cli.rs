@@ -80,3 +80,35 @@ fn doctor_runs_and_never_panics() {
     assert!(matches!(code(&o), 0 | 1));
     assert!(String::from_utf8_lossy(&o.stdout).contains("root-fs"));
 }
+
+#[test]
+fn theme_check_passes_for_builtins() {
+    assert_eq!(code(&callssh(&["theme", "check"])), 0);
+}
+
+#[test]
+fn theme_render_writes_atomically_without_backup() {
+    let t = tempfile::tempdir().expect("tmp");
+    let f = t.path().join("hypr/callssh-theme.conf");
+    let fs = f.to_str().expect("utf8");
+    let o = callssh(&[
+        "theme", "render", "hyprland", "--theme", "chini", "--output", fs,
+    ]);
+    assert_eq!(code(&o), 0);
+    let text = std::fs::read_to_string(&f).expect("read");
+    assert!(text.contains("background_color = rgb(F6F3EC)"));
+    assert_eq!(
+        code(&callssh(&["theme", "render", "hyprland", "--output", fs])),
+        0
+    );
+    assert!(!t.path().join("hypr/callssh-theme.conf.bak").exists());
+}
+
+#[test]
+fn theme_render_rejects_unknown_names() {
+    assert_eq!(code(&callssh(&["theme", "render", "nope"])), 2);
+    assert_eq!(
+        code(&callssh(&["theme", "render", "foot", "--theme", "nope"])),
+        2
+    );
+}

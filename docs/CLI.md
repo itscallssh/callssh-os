@@ -17,6 +17,9 @@
 | `callssh config path [--file F]` | 0.0.1 | never |
 | `callssh config check [--file F]` | 0.0.1 | never |
 | `callssh config init [--file F] [--force]` | 0.0.1 | writes the config file only; atomic; `--force` keeps `.bak` |
+| `callssh theme list` | Unreleased | never |
+| `callssh theme check` | Unreleased | never; exit 1 if a built-in theme fails WCAG AA |
+| `callssh theme render <hyprland\|foot\|fuzzel> [--theme T] [--output F]` | Unreleased | writes F only; atomic, no backup (generated file) |
 | `callssh update` | phase 1 | yes, snapshotted |
 | `callssh rollback` | phase 1 | yes |
 | `callssh apply [--dry-run]` | phase 2 | yes, snapshotted |

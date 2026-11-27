@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
+pub mod render;
+
 /// Themes shipped with callssh OS, embedded at build time.
 pub const BUILTIN: [(&str, &str); 2] = [
     ("chini", include_str!("../../../themes/chini.toml")),
@@ -55,6 +57,11 @@ impl Serialize for Rgb {
 }
 
 impl Rgb {
+    /// `RRGGBB` without the leading `#`, as most config formats want.
+    pub fn hex(self) -> String {
+        format!("{:02X}{:02X}{:02X}", self.0, self.1, self.2)
+    }
+
     /// Relative luminance per WCAG 2.x.
     pub fn luminance(self) -> f64 {
         let ch = |v: u8| {
@@ -118,6 +125,16 @@ pub struct Shape {
     pub shadow: Shadow,
 }
 
+/// The 16 ANSI colors terminals use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terminal {
+    pub ansi: [Rgb; 16],
+}
+
+/// ANSI indexes that carry meaning as text and must stay readable.
+pub const ANSI_TEXT_INDEXES: [usize; 13] = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Theme {
@@ -126,6 +143,7 @@ pub struct Theme {
     pub variant: Variant,
     pub colors: Colors,
     pub shape: Shape,
+    pub terminal: Terminal,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +187,22 @@ impl Theme {
             ("warning", c.warning),
             ("danger", c.danger),
         ];
+        let ansi = ANSI_TEXT_INDEXES
+            .iter()
+            .filter_map(|&i| self.terminal.ansi.get(i).map(|c| (i, *c)));
+        for (i, t) in ansi {
+            for (bn, b) in backgrounds {
+                let r = t.contrast(b);
+                if r < MIN_TEXT_CONTRAST {
+                    out.push(Issue {
+                        message: format!(
+                            "{}: ansi {i} {t} on {bn} {b} is {r:.2}:1, needs {MIN_TEXT_CONTRAST}:1",
+                            self.name
+                        ),
+                    });
+                }
+            }
+        }
         for (tn, t) in texts {
             for (bn, b) in backgrounds {
                 let r = t.contrast(b);

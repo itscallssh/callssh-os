@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Set up callssh for the current user: system.toml, theme files and app
+# configs. Never overwrites a file the user already has.
+set -Eeuo pipefail
+
+: "${XDG_CONFIG_HOME:=$HOME/.config}"
+readonly SKEL=/usr/local/share/callssh/skel
+readonly THEME=${CALLSSH_THEME:-chini}
+
+place() { # place <skel file> <dest>: copy unless the user has one
+    [[ -e $2 ]] && return 0
+    install -Dm644 -- "$SKEL/$1" "$2"
+}
+
+callssh config init >/dev/null 2>&1 || true   # exits 1 if one exists; fine
+
+# Generated theme files: always rewritten, they are owned by callssh.
+callssh theme render hyprland --theme "$THEME" --output "$XDG_CONFIG_HOME/hypr/callssh-theme.conf"
+callssh theme render foot --theme "$THEME" --output "$XDG_CONFIG_HOME/foot/callssh-theme.ini"
+callssh theme render fuzzel --theme "$THEME" --output "$XDG_CONFIG_HOME/fuzzel/callssh-theme.ini"
+
+place hypr/hyprland.conf "$XDG_CONFIG_HOME/hypr/hyprland.conf"
+place foot/foot.ini "$XDG_CONFIG_HOME/foot/foot.ini"
+if [[ ! -e $XDG_CONFIG_HOME/fuzzel/fuzzel.ini ]]; then
+    install -d -- "$XDG_CONFIG_HOME/fuzzel"
+    cat "$SKEL/fuzzel/fuzzel.ini" "$XDG_CONFIG_HOME/fuzzel/callssh-theme.ini" \
+        >"$XDG_CONFIG_HOME/fuzzel/fuzzel.ini"
+fi
+
+# Start the desktop on tty1 after login.
+if ! grep -qs 'callssh: start desktop' "$HOME/.bash_profile"; then
+    cat >>"$HOME/.bash_profile" <<'PROFILE'
+
+# callssh: start desktop on tty1
+if [[ -z ${WAYLAND_DISPLAY:-} && ${XDG_VTNR:-0} -eq 1 ]] && command -v start-hyprland >/dev/null; then
+    exec start-hyprland
+fi
+PROFILE
+fi

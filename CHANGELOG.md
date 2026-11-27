@@ -7,6 +7,12 @@ versioning: [SemVer](https://semver.org).
 ### Added
 - Visual language "Chini" (docs/DESIGN.md) and themes chini (light) and lajvard (dark).
 - callssh-theme crate: theme model and WCAG AA contrast checks enforced by tests.
+- 16-color terminal palettes for both themes, contrast-tested.
+- `callssh theme list | check | render <hyprland|foot|fuzzel>`.
+- Installer ISO (alpha): archiso profile, `callssh-install` (guided, whole-disk,
+  btrfs + snapper, systemd-boot) driving archinstall; config checked against
+  archinstall by `tests/iso_config_check.py`. See docs/ISO.md, ADR 0007.
+- Hyprland, foot and fuzzel defaults with the Chini theme; us/ir keyboard.
 ### Changed
 - Default theme is now chini.
 - Icons are real line icons, never tile patterns; projects take an optional `icon`.

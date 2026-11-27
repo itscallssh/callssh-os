@@ -45,6 +45,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
       - run: shellcheck -x -P tests tests/*.sh
+      - run: shellcheck iso/build.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/callssh-install iso/target/usr/local/lib/callssh/*
+      - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
 
   arch:
@@ -55,3 +57,18 @@ jobs:
       - run: pacman -Syu --noconfirm --needed base-devel rust git
       - uses: actions/checkout@v4
       - run: cargo test --all --locked
+
+  iso-config:
+    name: archinstall accepts the ISO config
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - run: pacman -Syu --noconfirm --needed archinstall python util-linux
+      - uses: actions/checkout@v4
+      - run: |
+          truncate -s 40G /tmp/disk.img
+          dev=$(losetup -f --show /tmp/disk.img)
+          python3 tests/iso_config_check.py "$dev"
+          losetup -d "$dev"

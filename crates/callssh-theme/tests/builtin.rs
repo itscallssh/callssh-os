@@ -32,3 +32,18 @@ fn unknown_keys_are_rejected() {
     let src = BUILTIN[0].1.replace("[shape]", "[shape]\nglow = 1");
     assert!(Theme::from_toml_str(&src).is_err());
 }
+
+#[test]
+fn low_contrast_terminal_color_is_caught() {
+    let src = BUILTIN[0].1.replace("\"#7B2E8F\"", "\"#E0C8EA\"");
+    let theme = Theme::from_toml_str(&src).expect("parses");
+    assert!(theme.check().iter().any(|i| i.message.contains("ansi 5")));
+}
+
+#[test]
+fn terminal_needs_sixteen_colors() {
+    let src = BUILTIN[0]
+        .1
+        .replace("\"#08585A\", \"#FFFDF8\"", "\"#08585A\"");
+    assert!(Theme::from_toml_str(&src).is_err());
+}

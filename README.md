@@ -39,7 +39,8 @@ is a system with a core:
 | Installer base steps (packages, snapper) | 🧪 alpha, VM only |
 | `callssh update / rollback / apply` | ⏳ phases 1–2 |
 | Shell, palette, project workspaces | ⏳ phases 3–4 |
-| Chini / Lajvard themes with contrast tests | ✅ tokens ready, see [DESIGN.md](docs/DESIGN.md) |
+| Chini / Lajvard themes with contrast tests, `callssh theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
+| Installer ISO (guided whole-disk install) | 🧪 alpha, VM only, see [ISO.md](docs/ISO.md) |
 
 ## Try it (developers)
 

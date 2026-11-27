@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# callssh-install: install callssh OS from the live ISO (alpha).
+#
+#   callssh-install            guided install; erases the disk you choose
+#   callssh-install --dry-run  ask everything, write the archinstall config,
+#                              change nothing
+#
+# Safety:
+#   * Refuses to run outside the live ISO, without UEFI, or without network.
+#   * Never touches the disk the ISO booted from.
+#   * Nothing is written to any disk until you type the disk path to confirm.
+#   * Partitioning, formatting and the bootloader are done by archinstall
+#     (the official Arch installer) from a config this script writes;
+#     callssh then adds snapper, its files and the user setup.
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+readonly SHARE=${CALLSSH_SHARE:-/usr/local/share/callssh}
+readonly WORK=${CALLSSH_WORK:-/tmp/callssh-install}
+readonly MNT=/mnt
+DRY_RUN=0
+
+c_info=$'\e[38;2;29;68;194m' c_ok=$'\e[38;2;35;119;74m' c_err=$'\e[38;2;179;38;30m' c_off=$'\e[0m'
+[[ -t 1 ]] || c_info='' c_ok='' c_err='' c_off=''
+say() { printf '%s==>%s %s\n' "$c_info" "$c_off" "$*"; }
+ok() { printf '%s ok%s %s\n' "$c_ok" "$c_off" "$*"; }
+die() { printf '%serror:%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
+
+trap 'die "unexpected failure on line $LINENO; nothing after this point ran"' ERR
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+for arg in "$@"; do
+    case $arg in
+        --dry-run) DRY_RUN=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+
+# ---------------------------------------------------------------- checks ---
+preflight() {
+    ((EUID == 0)) || die "run as root (the live ISO logs you in as root)"
+    [[ -d /run/archiso ]] || die "this only runs from the callssh OS live ISO"
+    [[ -d /sys/firmware/efi ]] || die "boot the ISO in UEFI mode (in the VM: enable EFI firmware)"
+    ok "live ISO, UEFI"
+    if ! curl -fsSI --max-time 10 https://geo.mirror.pkgbuild.com >/dev/null; then
+        die "no network: plug in a cable, or run iwctl for Wi-Fi, then try again"
+    fi
+    ok "network"
+    command -v archinstall >/dev/null || die "archinstall is missing from this ISO"
+}
+
+# The disk the ISO itself is on, so it is never offered.
+boot_disk() {
+    local src
+    src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null) || return 0
+    lsblk -no PKNAME "$src" 2>/dev/null | head -n1
+}
+
+# ------------------------------------------------------------- questions ---
+DISK='' USERNAME='' PASSWORD_HASH='' HOSTNAME_='callssh' TIMEZONE='Asia/Tehran'
+
+choose_disk() {
+    local skip name size model i=0 choice
+    local -a disks=()
+    skip=$(boot_disk)
+    say "Disks:"
+    while read -r name size model; do
+        [[ $(basename "$name") == "$skip" ]] && continue
+        disks+=("$name")
+        i=$((i + 1))
+        printf '   %d) %s  %s  %s\n' "$i" "$name" "$size" "${model:-}"
+    done < <(lsblk -dpno NAME,SIZE,MODEL -I 8,259,254,253,202 2>/dev/null)
+    ((${#disks[@]})) || die "no installable disk found (the VM needs a virtual disk of 20 GiB or more)"
+    while :; do
+        read -r -p "Install to which disk? [1-${#disks[@]}] " choice
+        if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#disks[@]})); then
+            DISK=${disks[choice - 1]}
+            break
+        fi
+    done
+}
+
+ask_user() {
+    local pw1 pw2
+    while :; do
+        read -r -p "Username: " USERNAME
+        [[ $USERNAME =~ ^[a-z_][a-z0-9_-]{0,31}$ && $USERNAME != root ]] && break
+        echo "   lowercase letters, digits, - and _; not root"
+    done
+    while :; do
+        read -r -s -p "Password: " pw1; echo
+        read -r -s -p "Password again: " pw2; echo
+        if [[ -z $pw1 ]]; then echo "   empty password is not allowed"; continue; fi
+        [[ $pw1 == "$pw2" ]] && break
+        echo "   passwords differ, try again"
+    done
+    PASSWORD_HASH=$(printf '%s' "$pw1" | openssl passwd -6 -stdin)
+    unset pw1 pw2
+}
+
+ask_host() {
+    local v
+    read -r -p "Hostname [$HOSTNAME_]: " v
+    v=${v:-$HOSTNAME_}
+    [[ $v =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "invalid hostname: $v"
+    HOSTNAME_=$v
+    read -r -p "Timezone [$TIMEZONE]: " v
+    v=${v:-$TIMEZONE}
+    [[ -f /usr/share/zoneinfo/$v ]] || die "unknown timezone: $v"
+    TIMEZONE=$v
+}
+
+confirm() {
+    echo
+    say "Summary"
+    printf '   disk      %s  (ALL DATA WILL BE ERASED)\n   user      %s (sudo)\n   hostname  %s\n   timezone  %s\n' \
+        "$DISK" "$USERNAME" "$HOSTNAME_" "$TIMEZONE"
+    printf '   layout    1 GiB EFI + btrfs (@ @home @log @pkg, zstd), snapper, zram\n\n'
+    ((DRY_RUN)) && return 0
+    local typed
+    read -r -p "Type the disk path ($DISK) to erase it and install: " typed
+    [[ $typed == "$DISK" ]] || die "confirmation did not match; nothing was changed"
+}
+
+# --------------------------------------------------------------- install ---
+write_config() {
+    rm -rf -- "$WORK"
+    install -d -m 700 -- "$WORK"
+    USERNAME=$USERNAME PASSWORD_HASH=$PASSWORD_HASH \
+        /usr/local/lib/callssh/archinstall-config \
+        "$DISK" "$HOSTNAME_" "$TIMEZONE" "$SHARE/packages/base.txt" "$WORK"
+    ok "archinstall config written to $WORK/config.json"
+}
+
+run_archinstall() {
+    say "Installing with archinstall (10-20 minutes, depends on mirrors)..."
+    archinstall --config "$WORK/config.json" --creds "$WORK/creds.json" \
+        --mountpoint "$MNT" --silent
+    shred -u -- "$WORK/creds.json" 2>/dev/null || rm -f -- "$WORK/creds.json"
+    [[ -f $MNT/etc/os-release ]] || die "archinstall did not leave a system at $MNT"
+    ok "base system installed"
+}
+
+# Copy callssh into the new system and set up the user. Every step here is
+# safe to run twice.
+post_install() {
+    say "Adding callssh..."
+    install -Dm755 /usr/local/bin/callssh "$MNT/usr/local/bin/callssh"
+    install -d -- "$MNT/usr/local/share/callssh"
+    cp -rT -- "$SHARE" "$MNT/usr/local/share/callssh"
+    rm -rf -- "$MNT/usr/local/share/callssh/target"
+    cp -rT -- "$SHARE/target" "$MNT"
+    chmod 755 "$MNT/usr/local/lib/callssh/setup-user" "$MNT/usr/local/lib/callssh/firstboot"
+    # Snapper for / and /home. archinstall skips this when it reads the layout
+    # from a config file (4.5), so do it here; skip configs that exist.
+    local cfg mp
+    for cfg in root home; do
+        mp=/; [[ $cfg == home ]] && mp=/home
+        if [[ ! -f $MNT/etc/snapper/configs/$cfg ]]; then
+            arch-chroot "$MNT" snapper --no-dbus -c "$cfg" create-config "$mp"
+        fi
+    done
+    arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
+    arch-chroot "$MNT" fc-cache -f >/dev/null
+    arch-chroot "$MNT" systemctl enable callssh-firstboot.service
+    arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/local/lib/callssh/setup-user
+    ok "callssh installed for $USERNAME"
+}
+
+finish() {
+    sync
+    umount -R "$MNT"
+    echo
+    ok "Done. Remove the ISO (in the VM: eject the CD) and run: reboot"
+    echo "    Log in as $USERNAME on tty1; the desktop starts by itself."
+}
+
+main() {
+    say "callssh OS installer (alpha)$( ((DRY_RUN)) && printf ' - dry run, nothing will change')"
+    preflight
+    choose_disk
+    ask_user
+    ask_host
+    confirm
+    write_config
+    if ((DRY_RUN)); then
+        ok "dry run finished; review $WORK/config.json"
+        rm -f -- "$WORK/creds.json"
+        return 0
+    fi
+    run_archinstall
+    post_install
+    finish
+}
+
+main

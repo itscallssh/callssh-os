@@ -1,0 +1,11 @@
+[Unit]
+Description=callssh OS first boot (snapshot of the fresh install)
+After=local-fs.target
+ConditionPathExists=/usr/local/lib/callssh/firstboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/callssh/firstboot
+
+[Install]
+WantedBy=multi-user.target

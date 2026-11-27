@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const EXIT_FAILED: u8 = 1;
+const EXIT_USAGE: u8 = 2;
 const EXIT_IO: u8 = 3;
 
 #[derive(Debug, Parser)]
@@ -31,6 +32,26 @@ enum Command {
     /// Work with system.toml.
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Built-in themes: list, check, and render app configs.
+    #[command(subcommand)]
+    Theme(ThemeCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum ThemeCmd {
+    /// List built-in themes.
+    List,
+    /// Check every built-in theme for contrast (WCAG AA).
+    Check,
+    /// Render a theme for an app (hyprland, foot, fuzzel) to stdout or --output.
+    Render {
+        target: String,
+        #[arg(long, default_value = "chini")]
+        theme: String,
+        /// Write atomically to this file instead of stdout.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -66,6 +87,96 @@ fn main() -> ExitCode {
             }),
             ConfigCmd::Check { file } => with_path(file, |p| config_check(&p)),
             ConfigCmd::Init { file, force } => with_path(file, |p| config_init(&p, force)),
+        },
+        Command::Theme(t) => match t {
+            ThemeCmd::List => theme_list(),
+            ThemeCmd::Check => theme_check(),
+            ThemeCmd::Render {
+                target,
+                theme,
+                output,
+            } => theme_render(&target, &theme, output.as_deref()),
+        },
+    }
+}
+
+fn load_theme(name: &str) -> Result<callssh_theme::Theme, ExitCode> {
+    match callssh_theme::builtin(name) {
+        Some(Ok(t)) => Ok(t),
+        Some(Err(e)) => {
+            eprintln!("error: built-in theme {name} is broken: {e}");
+            Err(ExitCode::from(EXIT_FAILED))
+        }
+        None => {
+            let names: Vec<&str> = callssh_theme::BUILTIN.iter().map(|(n, _)| *n).collect();
+            eprintln!("error: unknown theme `{name}` (have: {})", names.join(", "));
+            Err(ExitCode::from(EXIT_USAGE))
+        }
+    }
+}
+
+fn theme_list() -> ExitCode {
+    for (name, _) in callssh_theme::BUILTIN {
+        match load_theme(name) {
+            Ok(t) => println!("{name}\t{:?}\t{}", t.variant, t.display_name),
+            Err(code) => return code,
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn theme_check() -> ExitCode {
+    let mut failed = false;
+    for (name, _) in callssh_theme::BUILTIN {
+        let t = match load_theme(name) {
+            Ok(t) => t,
+            Err(code) => return code,
+        };
+        let issues = t.check();
+        if issues.is_empty() {
+            println!("{name}: ok");
+        } else {
+            failed = true;
+            for i in issues {
+                println!("{}", i.message);
+            }
+        }
+    }
+    if failed {
+        ExitCode::from(EXIT_FAILED)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn theme_render(target: &str, theme: &str, output: Option<&Path>) -> ExitCode {
+    let Some(target) = callssh_theme::render::Target::from_name(target) else {
+        let names: Vec<&str> = callssh_theme::render::Target::ALL
+            .iter()
+            .map(|t| t.name())
+            .collect();
+        eprintln!(
+            "error: unknown target `{target}` (have: {})",
+            names.join(", ")
+        );
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let t = match load_theme(theme) {
+        Ok(t) => t,
+        Err(code) => return code,
+    };
+    let text = callssh_theme::render::render(&t, target);
+    match output {
+        None => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Some(path) => match write_atomic(path, text.as_bytes(), false) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: could not write {}: {e}", path.display());
+                ExitCode::from(EXIT_IO)
+            }
         },
     }
 }
@@ -139,7 +250,7 @@ fn config_init(path: &Path, force: bool) -> ExitCode {
         );
         return ExitCode::from(EXIT_FAILED);
     }
-    match write_atomic_with_backup(path, callssh_config::EXAMPLE.as_bytes()) {
+    match write_atomic(path, callssh_config::EXAMPLE.as_bytes(), true) {
         Ok(backup) => {
             if let Some(b) = backup {
                 println!("previous config saved to {}", b.display());
@@ -157,15 +268,15 @@ fn config_init(path: &Path, force: bool) -> ExitCode {
 /// Write `bytes` to `path` so that a crash at any point leaves either the old
 /// file or the new one, never a partial file: write to a temp file in the same
 /// directory, fsync it, then rename over the target. An existing target is
-/// first copied to `<name>.bak`.
-fn write_atomic_with_backup(path: &Path, bytes: &[u8]) -> std::io::Result<Option<PathBuf>> {
+/// first copied to `<name>.bak` when `backup` is set.
+fn write_atomic(path: &Path, bytes: &[u8], backup: bool) -> std::io::Result<Option<PathBuf>> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
 
-    let backup = if path.exists() {
+    let backup = if backup && path.exists() {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(".bak");
         let b = dir.join(name);

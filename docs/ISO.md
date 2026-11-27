@@ -1,0 +1,62 @@
+# Building and testing the ISO
+
+The ISO boots a live system with `callssh-install`, which installs callssh
+OS to a disk you choose. Alpha: use it in a virtual machine.
+
+## Build (on Arch or Omarchy)
+
+```sh
+sudo pacman -S --needed archiso rust
+git clone https://github.com/callssh/os && cd os
+sudo iso/build.sh            # about 15-30 min, needs ~6 GB free in /var/tmp
+ls out/                      # callssh-YYYY.MM.DD-x86_64.iso and .sha256
+```
+
+`build.sh` copies archiso's `releng` profile, adds the overlay in
+`iso/profile`, the callssh binary, `iso/target` (files for the installed
+system) and Vazirmatn (checksum-pinned), then runs `mkarchiso`.
+
+## Test in a VM (QEMU / virt-manager)
+
+Hyprland needs 3D acceleration, so use virtio-gpu with OpenGL.
+
+```sh
+sudo pacman -S --needed qemu-full edk2-ovmf
+qemu-img create -f qcow2 callssh.qcow2 40G
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd callssh-vars.fd
+qemu-system-x86_64 -enable-kvm -m 6G -smp 4 -cpu host \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=callssh-vars.fd \
+  -drive file=callssh.qcow2,if=virtio \
+  -cdrom out/callssh-*.iso -boot d \
+  -device virtio-vga-gl -display gtk,gl=on \
+  -nic user,model=virtio-net-pci
+```
+
+In virt-manager: firmware **UEFI**, video **Virtio** with **3D acceleration**,
+display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
+
+1. Boot the ISO, then run `callssh-install` (try `--dry-run` first).
+2. Pick the virtual disk, set user and password, type the disk path to confirm.
+3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
+   boot again, log in on tty1. Hyprland starts with the Chini theme.
+
+## What to check after install
+
+| Check | Expected |
+|---|---|
+| `callssh doctor` | os, uefi, root-fs, pacman, snapper, hyprland, quickshell: pass |
+| `snapper list` | snapshot "callssh: fresh install" |
+| `MOD+Return` / `MOD+Space` / `MOD+/` | terminal / launcher / key sheet |
+| `Alt+Shift` | switch keyboard us / ir |
+| `callssh theme check` | chini: ok, lajvard: ok |
+
+Report anything else as an issue with `callssh doctor` output and
+`/var/log/archinstall/install.log`.
+
+## Known limits (alpha)
+
+- Whole-disk install only; no dual boot, no disk encryption yet.
+- The desktop is Hyprland with the Chini theme; the Chini shell (rail,
+  island, palette) arrives in phase 3.
+- VirtualBox without 3D acceleration may not start Hyprland.

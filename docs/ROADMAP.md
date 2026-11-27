@@ -25,3 +25,5 @@ for one part-time developer.
 - [ ] Create the `callssh` GitHub org and push
 - [ ] First real run of `install.sh --dry-run` on an Arch VM
 - [x] Visual language (Chini) and two themes with contrast tests
+- [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)
+- [ ] First full install from the ISO in a VM

@@ -40,7 +40,7 @@ for one part-time developer.
 - [x] Installer preflight + resumable step runner + tests
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
 - [ ] Create the `callssh` GitHub org and push
-- [ ] First real run of `install.sh --dry-run` on an Arch VM
+- [x] First real run of `install.sh --dry-run` on an Arch VM (iso-e2e.yml, on the installed x86_64 system)
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)
 - [x] First full install from the ISO in a VM (in CI; a manual install by Saman still to do)

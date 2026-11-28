@@ -15,7 +15,11 @@ e2e-canary owns /usr/bin/qs (the health check runs `qs --version`) and
      cut the power while pacman is half done (recovery at the next boot
      must undo it)
 
-Usage: make_packages.py OUT_DIR
+With --no-qs the packages own only /usr/share/e2e/version (for a real
+callssh install, where quickshell owns /usr/bin/qs) and version 3 is not
+built.
+
+Usage: make_packages.py [--no-qs] OUT_DIR
 """
 
 import io
@@ -28,7 +32,9 @@ QS_OK = "#!/bin/sh\necho \"qs (e2e canary) $(cat /usr/share/e2e/version)\"\n"
 QS_BROKEN = "#!/bin/sh\necho 'qs: error while loading shared libraries: libQt6Core.so.6' >&2\nexit 127\n"
 
 INSTALL = {
-    2: "post_upgrade() {\n  printf '\\n# e2e v2 initramfs\\n' >> /boot/initramfs-linux.img\n}\n",
+    # Zero padding after a cpio archive is allowed, so the initramfs still
+    # boots on a real machine.
+    2: "post_upgrade() {\n  head -c 512 /dev/zero >> /boot/initramfs-linux.img\n}\n",
     4: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n}\n",
     5: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n  touch /run/e2e-in-scriptlet\n  sleep 3600\n}\n",
 }
@@ -52,12 +58,11 @@ def dirent(tar: tarfile.TarFile, name: str) -> None:
     tar.addfile(info)
 
 
-def build(out: Path, ver: int) -> Path:
+def build(out: Path, ver: int, with_qs: bool) -> Path:
     qs = QS_BROKEN if ver == 3 else QS_OK
-    files = {
-        "usr/bin/qs": (qs.encode(), 0o755),
-        "usr/share/e2e/version": (f"{ver}\n".encode(), 0o644),
-    }
+    files = {"usr/share/e2e/version": (f"{ver}\n".encode(), 0o644)}
+    if with_qs:
+        files["usr/bin/qs"] = (qs.encode(), 0o755)
     size = sum(len(d) for d, _ in files.values())
     pkginfo = (
         "pkgname = e2e-canary\n"
@@ -77,20 +82,26 @@ def build(out: Path, ver: int) -> Path:
         if ver in INSTALL:
             add(tar, ".INSTALL", INSTALL[ver].encode(), 0o644)
         for d in ["usr", "usr/bin", "usr/share", "usr/share/e2e"]:
-            dirent(tar, d)
+            if d != "usr/bin" or with_qs:
+                dirent(tar, d)
         for name, (data, mode) in files.items():
             add(tar, name, data, mode)
     return path
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    with_qs = "--no-qs" not in args
+    args = [a for a in args if a != "--no-qs"]
+    if len(args) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    out = Path(sys.argv[1])
+    out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
     for v in (1, 2, 3, 4, 5):
-        print(build(out, v))
+        if v == 3 and not with_qs:
+            continue
+        print(build(out, v, with_qs))
     return 0
 
 

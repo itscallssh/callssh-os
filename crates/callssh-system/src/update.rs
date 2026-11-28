@@ -24,7 +24,7 @@
 //! that recovery undoes.
 
 use crate::journal::{self, Entry, Phase};
-use crate::{Error, Exec, Machine, boot, layout, snapper};
+use crate::{Error, Exec, Machine, boot, fallback, layout, snapper};
 
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +83,17 @@ pub enum Recovered {
     Closed { phase: String },
     /// The update had already been verified healthy; it is kept.
     Kept { pre: u32, post: u32 },
-    /// The update was undone back to snapshot `pre`. `reboot` is set when
-    /// the running kernel no longer matches the modules on disk.
-    Undone { pre: u32, reboot: bool },
+    /// The update was undone back to snapshot `pre`.
+    Undone { pre: u32 },
+}
+
+/// [`recover`]'s result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub action: Recovered,
+    /// The running kernel no longer matches the modules on disk (the
+    /// machine booted the fallback kernel, or the undone update's): reboot.
+    pub reboot: bool,
 }
 
 const DESCRIPTION: &str = "callssh update";
@@ -135,24 +143,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     }
 
     if !opts.snapshot {
-        let desktop = present_desktop(m);
-        let code = m.exec.live("pacman", &pacman_args)?;
-        if code != 0 {
-            return Err(Error::Failed {
-                program: "pacman".into(),
-                code: Some(code),
-                stderr: "update failed; snapshots are off in system.toml, so nothing was undone"
-                    .into(),
-            });
-        }
-        let mut problems: Vec<String> = health(m, &desktop).into_iter().map(|p| p.text).collect();
-        if let Err(e) = boot::backup(m) {
-            problems.push(format!("could not copy the new kernel files: {e}"));
-        }
-        return Ok(Outcome::UpdatedUnprotected {
-            reboot: reboot_needed(m),
-            problems,
-        });
+        return unprotected(m, &pacman_args);
     }
 
     layout::check(m)?;
@@ -164,6 +155,8 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         )));
     }
     check_space(m)?;
+    // A fallback left armed by an update that did finish: take it off.
+    fallback::disarm(m)?;
     let desktop = present_desktop(m);
     let before = health(m, &desktop);
     boot::backup(m)?;
@@ -184,6 +177,17 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     };
     j.phase = Phase::PreTaken { pre };
     journal::write(m, &j)?;
+    // If pacman dies half way through /boot, the next boot must still start:
+    // boot the kernel from before the update until it is over.
+    if let Err(e) = fallback::arm(m) {
+        let _ = fallback::disarm(m);
+        finish(
+            m,
+            &mut j,
+            &format!("stopped: could not set up the fallback boot entry ({e})"),
+        );
+        return Err(e);
+    }
     j.phase = Phase::Pacman { pre };
     journal::write(m, &j)?;
 
@@ -196,6 +200,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         Ok(code) => code,
         Err(e) => {
             // pacman never started, so nothing changed.
+            let _ = fallback::disarm(m);
             finish(m, &mut j, &format!("stopped: pacman did not start ({e})"));
             return Err(e);
         }
@@ -211,6 +216,28 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
             before: &before,
         },
     )
+}
+
+/// The update the user asked to run without snapshots: pacman, then a
+/// report of what is wrong; nothing can be undone.
+fn unprotected<E: Exec>(m: &Machine<E>, pacman_args: &[&str]) -> Result<Outcome, Error> {
+    let desktop = present_desktop(m);
+    let code = m.exec.live("pacman", pacman_args)?;
+    if code != 0 {
+        return Err(Error::Failed {
+            program: "pacman".into(),
+            code: Some(code),
+            stderr: "update failed; snapshots are off in system.toml, so nothing was undone".into(),
+        });
+    }
+    let mut problems: Vec<String> = health(m, &desktop).into_iter().map(|p| p.text).collect();
+    if let Err(e) = boot::backup(m) {
+        problems.push(format!("could not copy the new kernel files: {e}"));
+    }
+    Ok(Outcome::UpdatedUnprotected {
+        reboot: reboot_needed(m),
+        problems,
+    })
 }
 
 /// What [`settle`] needs to know about the transaction.
@@ -269,6 +296,7 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
             .and_then(|()| snapper::changed(&m.exec, pre, post))
         {
             Ok(false) => {
+                disarm(m, &mut Vec::new());
                 finish(m, j, "nothing changed");
                 return Ok(Outcome::Unchanged {
                     pre,
@@ -300,6 +328,7 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
         if let Err(e) = snapper::prune(&m.exec, keep.max(2)) {
             warnings.push(format!("old snapshots were not pruned: {e}"));
         }
+        disarm(m, &mut warnings);
         finish(m, j, &format!("updated, snapshots {pre}..{post}"));
         return Ok(Outcome::Updated {
             pre,
@@ -313,10 +342,12 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
     note(m, j, &mut warnings);
     match undo(m, pre, post, &desktop, &j.known) {
         Ok(()) => {
+            disarm(m, &mut Vec::new());
             finish(m, j, &format!("undone: {}", reasons.join("; ")));
             Ok(Outcome::Undone { pre, post, reasons })
         }
-        // The journal stays at `undoing`: the next boot tries again.
+        // The journal stays at `undoing` and the fallback (the kernel from
+        // before the update) stays the default: the next boot tries again.
         Err(e) => Err(Error::Invalid(format!(
             "the update failed ({}) and undoing it failed too ({e}). The next boot will try the undo again. Your system before the update is snapshot {pre}: to go back to it now, run `sudo callssh rollback {pre}`, then reboot",
             reasons.join("; ")
@@ -332,11 +363,23 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
 /// Fails when the user is not root, an update or pacman is running, the
 /// journal cannot be read, or the undo fails (the journal then stays, so
 /// the next run tries again; the message names the snapshot to roll back to).
-pub fn recover<E: Exec>(m: &Machine<E>) -> Result<Recovered, Error> {
+pub fn recover<E: Exec>(m: &Machine<E>) -> Result<Recovery, Error> {
     if !m.is_root() {
         return Err(Error::NotRoot);
     }
     let _lock = lock(m)?;
+    let action = recover_journal(m)?;
+    // Recovered (or nothing to recover): the normal entry is the default
+    // again. The undo above already ran on the fallback kernel if the
+    // machine booted it.
+    fallback::disarm(m)?;
+    Ok(Recovery {
+        action,
+        reboot: reboot_needed(m),
+    })
+}
+
+fn recover_journal<E: Exec>(m: &Machine<E>) -> Result<Recovered, Error> {
     let Some(mut j) = read_journal(m)? else {
         return Ok(Recovered::Nothing);
     };
@@ -408,10 +451,7 @@ fn recover_undo<E: Exec>(
         ))
     })?;
     finish(m, j, "undone after the update was interrupted");
-    Ok(Recovered::Undone {
-        pre,
-        reboot: reboot_needed(m),
-    })
+    Ok(Recovered::Undone { pre })
 }
 
 /// Put the root back as it was at `pre`, then the kernel files of that
@@ -473,6 +513,16 @@ fn read_journal<E: Exec>(m: &Machine<E>) -> Result<Option<Entry>, Error> {
 fn note<E: Exec>(m: &Machine<E>, j: &Entry, warnings: &mut Vec<String>) {
     if let Err(e) = journal::write(m, j) {
         warnings.push(format!("could not record progress ({}): {e}", j.phase));
+    }
+}
+
+/// Make the normal boot entry the default again; a failure is a warning
+/// (the fallback still boots, and the next recovery or update retries).
+fn disarm<E: Exec>(m: &Machine<E>, warnings: &mut Vec<String>) {
+    if let Err(e) = fallback::disarm(m) {
+        warnings.push(format!(
+            "the fallback boot entry is still the default ({e}); `sudo callssh update --recover` resets it"
+        ));
     }
 }
 
@@ -1336,9 +1386,9 @@ mod tests {
         let Some(t) = setup() else { return };
         let r = t.path();
         let m = machine(r, Script::default());
-        assert_eq!(recover(&m).ok(), Some(Recovered::Nothing));
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
         journal_at(r, "version=1\nphase=finished\nresult=ok\n");
-        assert_eq!(recover(&m).ok(), Some(Recovered::Nothing));
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
         assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
     }
 
@@ -1353,7 +1403,7 @@ mod tests {
             journal_at(r, text);
             let m = machine(r, Script::default());
             assert!(
-                matches!(recover(&m), Ok(Recovered::Closed { .. })),
+                matches!(recover(&m).map(|r| r.action), Ok(Recovered::Closed { .. })),
                 "{text}"
             );
             assert!(m.exec.seen().is_empty(), "nothing to undo: {text}");
@@ -1367,7 +1417,10 @@ mod tests {
         let r = t.path();
         journal_at(r, "version=1\nphase=verified\npre=7\npost=8\n");
         let m = machine(r, Script::default());
-        assert_eq!(recover(&m).ok(), Some(Recovered::Kept { pre: 7, post: 8 }));
+        assert_eq!(
+            recover(&m).ok().map(|r| r.action),
+            Some(Recovered::Kept { pre: 7, post: 8 })
+        );
         assert_eq!(phase(r), "finished");
     }
 
@@ -1392,8 +1445,8 @@ mod tests {
         let m = machine(&r, healthy(s, &[]));
         assert_eq!(
             recover(&m).ok(),
-            Some(Recovered::Undone {
-                pre: 60,
+            Some(Recovery {
+                action: Recovered::Undone { pre: 60 },
                 reboot: false
             })
         );
@@ -1403,7 +1456,9 @@ mod tests {
         assert_eq!(phase(&r), "finished");
         // Running it again is a no-op.
         assert_eq!(
-            recover(&machine(&r, Script::default())).ok(),
+            recover(&machine(&r, Script::default()))
+                .ok()
+                .map(|r| r.action),
             Some(Recovered::Nothing)
         );
     }
@@ -1419,7 +1474,10 @@ mod tests {
             .out("snapper --no-dbus -c root undochange 62..0", "")
             .out(&cp, "");
         let m = machine(&r, healthy(s, &[]));
-        assert!(matches!(recover(&m), Ok(Recovered::Undone { pre: 62, .. })));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 62, .. })
+        ));
         assert!(m.exec.done(), "{:?}", m.exec.seen());
     }
 
@@ -1433,7 +1491,10 @@ mod tests {
             .out("snapper --no-dbus -c root undochange 64..65", "")
             .out(&cp, "");
         let m = machine(&r, healthy(s, &[]));
-        assert!(matches!(recover(&m), Ok(Recovered::Undone { pre: 64, .. })));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 64, .. })
+        ));
         assert!(m.exec.done(), "{:?}", m.exec.seen());
     }
 
@@ -1479,7 +1540,10 @@ mod tests {
             .out("snapper --no-dbus -c root undochange 68..69", "")
             .out(&cp, "");
         let m = machine(&r, healthy(s, &[]));
-        assert!(matches!(recover(&m), Ok(Recovered::Undone { pre: 68, .. })));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 68, .. })
+        ));
     }
 
     // Health checks.
@@ -1536,5 +1600,118 @@ mod tests {
         let p = health(&m, &[]);
         assert_eq!(p.len(), 1);
         assert!(p[0].text.contains("initramfs-linux.img"));
+    }
+
+    // The fallback boot entry.
+
+    const ENTRY: &str = "title Arch Linux\nlinux /vmlinuz-linux\ninitrd /amd-ucode.img\ninitrd /initramfs-linux.img\noptions root=PARTUUID=abc rootflags=subvol=@ rw\n";
+    const ARM: &str = "bootctl set-default callssh-fallback-*";
+    const DISARM: &str = "bootctl set-default ";
+
+    fn with_entry(r: &Path) {
+        write(r, "boot/loader/entries/arch.conf", ENTRY);
+    }
+
+    #[test]
+    fn the_fallback_is_default_only_while_the_update_runs() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        with_entry(&r);
+        let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (r2, armed2) = (r.clone(), armed.clone());
+        let s = healthy(
+            begin(&[], 70)
+                .out(ARM, "")
+                .effect(
+                    PACMAN,
+                    move || armed2.set(r2.join("boot/callssh-fallback/armed").exists()),
+                    Reply::Code(0),
+                )
+                .out(&post(70), "71\n")
+                .out("snapper --no-dbus -c root status 70..71", "c..... /usr\n"),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "")
+        .out(DISARM, "");
+        let m = machine(&r, s);
+        assert!(matches!(
+            run(&m, opts()),
+            Ok(Outcome::Updated { pre: 70, .. })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(armed.get(), "the fallback must be armed while pacman runs");
+        assert!(!fallback::is_armed(&m));
+        assert_eq!(
+            std::fs::read_dir(r.join("boot/callssh-fallback"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with("-vmlinuz-linux"))
+                .map(|e| read(&e.path()))
+                .collect::<Vec<_>>(),
+            vec!["k6.17".to_owned()],
+            "the fallback boots the kernel from before the update"
+        );
+    }
+
+    #[test]
+    fn no_fallback_no_update() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        with_entry(r);
+        let s = begin(&[], 72).fail(ARM, "Failed to write EFI variable");
+        let m = machine(r, s);
+        assert!(run(&m, opts()).is_err());
+        assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
+        assert!(!fallback::is_armed(&m));
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn a_failed_undo_keeps_booting_the_fallback() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        with_entry(r);
+        snap_dbs(r, 74, Some(75));
+        let s = begin(&[], 74)
+            .out(ARM, "")
+            .code(PACMAN, 1)
+            .out(&post(74), "75\n")
+            .out("snapper --no-dbus -c root status 74..75", "c..... /usr\n")
+            .fail("snapper --no-dbus -c root undochange 74..75", "boom");
+        let m = machine(r, s);
+        assert!(run(&m, opts()).is_err());
+        assert!(fallback::is_armed(&m));
+        assert_eq!(phase(r), "undoing");
+    }
+
+    #[test]
+    fn recovery_takes_the_fallback_off() {
+        // Booted the fallback after a power cut: undo, then the normal entry
+        // is the default again.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        with_entry(&r);
+        write(&r, "boot/callssh-fallback/armed", "");
+        journal_at(&r, "version=1\nphase=pacman\npre=76\n");
+        let cp = snap_dbs(&r, 76, Some(77));
+        let s = Script::default()
+            .out(&post_as(76, "callssh update (interrupted)"), "77\n")
+            .out("snapper --no-dbus -c root undochange 76..77", "")
+            .out(&cp, "");
+        let s = healthy(s, &[]).out(DISARM, "");
+        let m = machine(&r, s);
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 76 })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(!fallback::is_armed(&m));
+        // A fallback left armed after a finished update is taken off too.
+        write(&r, "boot/callssh-fallback/armed", "");
+        let m = machine(&r, Script::default().out(DISARM, ""));
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
+        assert!(!fallback::is_armed(&m));
     }
 }

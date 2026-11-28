@@ -58,6 +58,16 @@ snapper from comparing or undoing it, and `callssh rollback` removes the
 copy a snapshot carried: a restored system never inherits someone else's
 half-finished update. Design: [ADR 0009](adr/0009-update-journal.md).
 
+### When `/boot` itself is half written
+
+The recovery service needs a machine that boots. While an update runs, the
+default systemd-boot entry is `callssh-fallback-<hash>.conf`: a copy of the kernel,
+microcode and initramfs from before the update, on the EFI partition, with
+the normal entry's options. Power lost while pacman rewrites `/boot`, the
+next boot starts that kernel, recovery undoes the update and makes the
+normal entry the default again. Design:
+[ADR 0010](adr/0010-fallback-boot-entry.md).
+
 ### Kernel files in `/boot`
 
 `/boot` is FAT, outside every snapshot, so callssh keeps a copy of the

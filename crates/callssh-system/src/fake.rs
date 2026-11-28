@@ -49,6 +49,14 @@ impl Script {
             .push((cmd.to_owned(), Reply::Effect(Box::new(f), Box::new(then))));
         self
     }
+    /// Expect a call that starts with `prefix` (the rest is not known in
+    /// advance, such as a name made from a hash).
+    pub fn any_out(self, prefix: &str, out: &str) -> Self {
+        self.out(&format!("{prefix}*"), out)
+    }
+    pub fn any_fail(self, prefix: &str, stderr: &str) -> Self {
+        self.fail(&format!("{prefix}*"), stderr)
+    }
     /// Every expected call was made.
     pub fn done(&self) -> bool {
         self.calls.borrow().is_empty()
@@ -68,7 +76,10 @@ impl Script {
             return Err(Error::Invalid(format!("unexpected call: {cmd}")));
         }
         let (want, reply) = calls.remove(0);
-        if want != cmd {
+        let matches = want
+            .strip_suffix('*')
+            .map_or(want == cmd, |prefix| cmd.starts_with(prefix));
+        if !matches {
             return Err(Error::Invalid(format!("expected `{want}`, got `{cmd}`")));
         }
         Ok(resolve(reply))

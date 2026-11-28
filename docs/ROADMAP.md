@@ -24,8 +24,10 @@ for one part-time developer.
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman
 - [x] `/boot` copy and restore crash-safe and idempotent; restore removes kernels the snapshot never had
 - [x] Strict health check: missing programs fail, modules index, boot entries, fstab/passwd, judged against the state before
-- [ ] VM test of a power cut mid-update (tests/e2e stage 3) passing in CI
-- [ ] Same test in CI on x86_64 from the ISO
+- [x] VM test of a power cut mid-update (tests/e2e stage 3) passing in CI
+- [x] Fallback boot entry while an update runs: a half-written `/boot` still boots (ADR 0010)
+- [x] Unattended install (`callssh-install --answers`)
+- [x] Same test in CI on x86_64 from the ISO (iso-e2e.yml: unattended install in about 2 minutes, 4 boots, power cut)
 - [ ] 30 days of daily use with zero breakage (exit criterion)
 
 ## Phase 0 checklist
@@ -41,4 +43,4 @@ for one part-time developer.
 - [ ] First real run of `install.sh --dry-run` on an Arch VM
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)
-- [ ] First full install from the ISO in a VM
+- [x] First full install from the ISO in a VM (in CI; a manual install by Saman still to do)

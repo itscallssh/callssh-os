@@ -41,11 +41,16 @@ display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
 3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
    boot again, log in on tty1. Hyprland starts with the Chini theme.
 
+Unattended: `callssh-install --answers FILE`, where FILE has `DISK=`,
+`USERNAME=`, `PASSWORD=`, `HOSTNAME=`, `TIMEZONE=` and `ERASE=` repeating
+`DISK` (the typed confirmation). Values are read literally, never run. The
+x86_64 end-to-end test installs this way (tests/e2e/iso-x86_64.sh).
+
 ## What to check after install
 
 | Check | Expected |
 |---|---|
-| `callssh doctor` | os, uefi, root-fs, pacman, snapper, hyprland, quickshell: pass |
+| `callssh doctor` | os, uefi, root-fs, rollback, update, pacman, snapper, hyprland, quickshell: pass |
 | `snapper list` | snapshot "callssh: fresh install" |
 | `MOD+Return` / `MOD+Space` / `MOD+/` | terminal / launcher / key sheet |
 | `Alt+Shift` | switch keyboard us / ir |

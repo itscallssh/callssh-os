@@ -137,46 +137,45 @@ pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>) -> ExitCode {
 
 pub fn recover(reboot_if_needed: bool) -> ExitCode {
     let m = Machine::system();
-    match up::recover(&m) {
-        Ok(up::Recovered::Nothing) => {
+    let rec = match up::recover(&m) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
+    match rec.action {
+        up::Recovered::Nothing => {
             println!("No unfinished update.");
-            ExitCode::SUCCESS
         }
-        Ok(up::Recovered::Closed { phase }) => {
+        up::Recovered::Closed { phase } => {
             println!("An update stopped before changing anything ({phase}); closed it.");
-            ExitCode::SUCCESS
         }
-        Ok(up::Recovered::Kept { pre, post }) => {
+        up::Recovered::Kept { pre, post } => {
             println!(
                 "The last update had finished and was healthy (snapshots {pre}..{post}); kept it."
             );
-            ExitCode::SUCCESS
         }
-        Ok(up::Recovered::Undone { pre, reboot }) => {
+        up::Recovered::Undone { pre } => {
             println!(
                 "An interrupted update was undone; your system is as it was (snapshot {pre})."
             );
-            if reboot {
-                if reboot_if_needed {
-                    println!(
-                        "The running kernel was the interrupted update's: rebooting into the restored one."
-                    );
-                    return match std::process::Command::new("systemctl")
-                        .arg("reboot")
-                        .status()
-                    {
-                        Ok(s) if s.success() => ExitCode::SUCCESS,
-                        _ => {
-                            eprintln!("error: could not reboot; reboot by hand");
-                            ExitCode::from(EXIT_FAILED)
-                        }
-                    };
-                }
-                println!("Reboot now: the running kernel's modules were undone with the update.");
-            }
-            ExitCode::SUCCESS
         }
-        Err(e) => fail(&e),
+    }
+    if !rec.reboot {
+        return ExitCode::SUCCESS;
+    }
+    if !reboot_if_needed {
+        println!("Reboot now: the running kernel does not match the modules on disk.");
+        return ExitCode::SUCCESS;
+    }
+    println!("The running kernel does not match the modules on disk: rebooting.");
+    match std::process::Command::new("systemctl")
+        .arg("reboot")
+        .status()
+    {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        _ => {
+            eprintln!("error: could not reboot; reboot by hand");
+            ExitCode::from(EXIT_FAILED)
+        }
     }
 }
 

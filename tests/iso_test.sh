@@ -19,6 +19,7 @@ expect() { # expect <status> <name> <cmd...>
 
 expect 0 "install --help" bash "$INSTALL" --help
 expect 2 "install rejects unknown flags" bash "$INSTALL" --wipe-everything
+expect 2 "install --answers needs a file" bash "$INSTALL" --answers
 if ((EUID != 0)); then
     expect 1 "install refuses without root" bash "$INSTALL" --dry-run
 fi

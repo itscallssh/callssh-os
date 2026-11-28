@@ -55,12 +55,17 @@ fn copy_durable(from: &Path, to: &Path) -> Result<(), Error> {
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.map_err(io_err(to))
+    done.map_err(io_err(to))?;
+    // The rename lives in the directory, and on FAT the size and first
+    // cluster only reach the new entry with the file's own sync: without
+    // both, a crash leaves the old name (pointing at freed clusters) or an
+    // empty file.
+    crate::settle_rename(to).map_err(io_err(to))
 }
 
 /// Copy `from` to the temp file beside `to`, synced and checked, and
 /// return its path. `to` itself is not touched.
-fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
     let dir = to
         .parent()
         .ok_or_else(|| Error::Invalid(format!("{} has no parent", to.display())))?;
@@ -92,7 +97,7 @@ fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
     Ok(tmp)
 }
 
-fn sync_dir(dir: &Path) -> Result<(), Error> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), Error> {
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(io_err(dir))
@@ -201,14 +206,10 @@ pub fn backup<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-/// Whether `copy` holds exactly `names`, each byte for byte the same as in
-/// `boot`.
-fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
+/// Whether two files have the same bytes.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     use std::io::Read;
-    if kernel_files(copy).ok().as_deref() != Some(names) {
-        return false;
-    }
-    let same = |a: &Path, b: &Path| -> std::io::Result<bool> {
+    let same = || -> std::io::Result<bool> {
         if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
             return Ok(false);
         }
@@ -225,9 +226,16 @@ fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
             }
         }
     };
-    names
-        .iter()
-        .all(|n| same(&boot.join(n), &copy.join(n)).unwrap_or(false))
+    same().unwrap_or(false)
+}
+
+/// Whether `copy` holds exactly `names`, each byte for byte the same as in
+/// `boot`.
+fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
+    kernel_files(copy).ok().as_deref() == Some(names)
+        && names
+            .iter()
+            .all(|n| same_file(&boot.join(n), &copy.join(n)))
 }
 
 /// The kernel copy to restore from under `root` (a mounted snapshot, a
@@ -307,6 +315,7 @@ pub fn restore_from<E: Exec>(m: &Machine<E>, source: &Path) -> Result<Vec<String
     for (tmp, to) in &staged {
         crate::fail_point("boot.restore:install")?;
         std::fs::rename(tmp, to).map_err(io_err(to))?;
+        crate::settle_rename(to).map_err(io_err(to))?;
     }
     let referenced: std::collections::BTreeSet<String> =
         entry_files(&boot).into_iter().map(|(_, f)| f).collect();

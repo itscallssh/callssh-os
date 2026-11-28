@@ -40,3 +40,24 @@ tests/e2e/screenshot-aarch64.sh "$PWD/rootfs" target/release/callssh /tmp/shot
 ```
 
 Never run the guest scripts on a real machine.
+
+## `iso-x86_64.sh`: the real install (x86_64, UEFI)
+
+Builds nothing itself: give it an ISO from `iso/build.sh`. The ISO boots in
+QEMU with OVMF and installs itself unattended (`callssh-install --answers`,
+started through archiso's `script=` parameter); the installed system then
+boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
+
+| boot | What is proven |
+|---|---|
+| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start; a real update from the Arch mirrors; a good canary update kept; one that deletes the initramfs undone; rollback |
+| 2 | the rolled-back system; then a power cut (sysrq b) while pacman is half way through an update that deleted the initramfs, with the fallback entry armed |
+| 3 | the machine came up from the fallback entry (`callssh-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
+| 4 | the normal entry boots, with the restored initramfs |
+
+```sh
+# Ubuntu/Debian x86_64 host with KVM:
+apt install qemu-system-x86 qemu-utils ovmf libarchive-tools python3
+python3 tests/e2e/make_packages.py --no-qs /tmp/pool
+tests/e2e/iso-x86_64.sh out/callssh-*.iso /tmp/pool /tmp/iso-e2e
+```

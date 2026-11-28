@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# End-to-end test of the real thing on x86_64: the callssh ISO installs
+# itself unattended into a UEFI VM (QEMU + OVMF), the installed system boots
+# from its own disk with systemd-boot, and then proves updates, undo,
+# rollback and a power cut mid-update on that real install. See
+# iso-guest.sh for what is checked after the install.
+#
+#   tests/e2e/iso-x86_64.sh ISO POOL_DIR WORK_DIR
+#
+# POOL_DIR holds the canary packages (make_packages.py --no-qs). Needs:
+# qemu-system-x86 qemu-utils ovmf libarchive-tools util-linux python3, and
+# /dev/kvm for a run of tens of minutes instead of hours. Never touches a
+# real disk: the VM's disk is a file in WORK_DIR.
+
+set -Eeuo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ISO=$(realpath -- "${1:?ISO}")
+POOL=$(realpath -- "${2:?canary pool}")
+WORK=${3:?work dir}
+TIMEOUT=${ISO_E2E_TIMEOUT:-3600}
+mkdir -p -- "$WORK"
+WORK=$(realpath -- "$WORK")
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+code=''
+for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd; do
+    [[ -f $c ]] && { code=$c; break; }
+done
+[[ -n $code ]] || die "no OVMF firmware found (install ovmf)"
+vars=${code/CODE/VARS}
+[[ -f $vars ]] || die "no OVMF variable store next to $code"
+
+label=$(blkid -o value -s LABEL -- "$ISO")
+[[ -n $label ]] || die "cannot read the ISO label"
+say "ISO $ISO (label $label), firmware $code"
+
+rm -rf -- "$WORK/www" "$WORK/iso"
+mkdir -p -- "$WORK/www/guest/pool" "$WORK/iso"
+bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
+install -m755 "$HERE/iso-live.sh" "$WORK/www/live.sh"
+install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
+install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
+cp -- "$POOL"/e2e-canary-*.pkg.tar.gz "$WORK/www/guest/pool/"
+tar -C "$WORK/www/guest" -cf "$WORK/www/guest.tar" .
+cat >"$WORK/www/answers" <<'ANS'
+DISK=/dev/vda
+ERASE=/dev/vda
+USERNAME=saman
+PASSWORD=callssh-e2e
+HOSTNAME=callssh-e2e
+TIMEZONE=UTC
+ANS
+
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
+http_pid=$!
+trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+
+rm -f -- "$WORK/disk.qcow2" "$WORK/vars.fd"
+qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 30G
+cp -- "$vars" "$WORK/vars.fd"
+
+accel=(-accel tcg -cpu max)
+if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+
+mkdir -p -- "$WORK/shots"
+vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in $WORK/shots
+    local name=$1 shooter
+    local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
+    shift
+    rm -f -- "$sock"
+    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" &
+    shooter=$!
+    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+        -qmp "unix:$sock,server,nowait" \
+        -drive "if=pflash,format=raw,readonly=on,file=$code" \
+        -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
+        -drive "file=$WORK/disk.qcow2,if=virtio,format=qcow2" \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+        -display none -serial "file:$log" -no-reboot "$@" || true
+    wait "$shooter" 2>/dev/null || true
+}
+
+say "installing from the ISO (serial log: $WORK/install.log)"
+vm install -cdrom "$ISO" \
+    -kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux" \
+    -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
+    -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
+grep -a 'ISO-E2E' "$WORK/install.log" || true
+grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+
+for n in 1 2 3 4; do
+    say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"
+    vm "boot$n"
+    grep -aq 'E2E-RESULT' "$WORK/boot$n.log" && break
+    grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
+done
+# The guest's own log (full command output) from its @log subvolume.
+guest_log() {
+    command -v qemu-nbd >/dev/null && sudo -n true 2>/dev/null || return 0
+    sudo modprobe nbd max_part=8 || return 0
+    sudo qemu-nbd -r -c /dev/nbd0 "$WORK/disk.qcow2" || return 0
+    sleep 2
+    local mnt
+    mnt=$(mktemp -d)
+    if sudo mount -o ro,subvol=@log /dev/nbd0p2 "$mnt"; then
+        # shellcheck disable=SC2024  # the copy belongs to the runner, not root
+        sudo cat "$mnt/e2e/log" >"$WORK/guest.log" 2>/dev/null || true
+        sudo umount "$mnt"
+    fi
+    sudo qemu-nbd -d /dev/nbd0 >/dev/null || true
+}
+guest_log
+grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log | sed 's/^.*E2E: /E2E: /' || true
+if ! grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log; then
+    for f in "$WORK"/install.log "$WORK"/boot*.log; do
+        [[ -f $f ]] || continue
+        printf '\n----- last lines of %s -----\n' "$f"
+        tail -n 120 -- "$f" | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'
+    done
+    exit 1
+fi

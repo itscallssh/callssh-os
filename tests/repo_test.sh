@@ -21,7 +21,7 @@ check() { # check <name> <cmd...>
 refuse() { # refuse <name> <cmd...>: the command must fail, for the right reason
     local name=$1 out
     shift
-    if out=$("$@" 2>&1) || ! grep -qiE 'signature|PGP|corrupted|invalid|missing|trust|\\.sig' <<<"$out"; then
+    if out=$("$@" 2>&1) || ! grep -qiE 'signature|PGP|corrupted|invalid|missing|trust|[.]sig' <<<"$out"; then
         FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
     else PASS=$((PASS + 1)); fi
 }

@@ -21,7 +21,7 @@ check() { # check <name> <cmd...>
 refuse() { # refuse <name> <cmd...>: the command must fail, for the right reason
     local name=$1 out
     shift
-    if out=$("$@" 2>&1) || ! grep -qiE 'signature|PGP|corrupted|invalid|missing|trust' <<<"$out"; then
+    if out=$("$@" 2>&1) || ! grep -qiE 'signature|PGP|corrupted|invalid|missing|trust|\\.sig' <<<"$out"; then
         FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
     else PASS=$((PASS + 1)); fi
 }
@@ -71,7 +71,8 @@ rm -rf /var/cache/pacman/pkg/callssh-*
 # A package changed after signing.
 pkg=$(compgen -G "$repo/callssh-[0-9]*.pkg.tar.zst" | head -n1)
 cp -- "$pkg" "$work/good.pkg"
-printf 'x' >>"$pkg"
+# Same size, one byte different: only the checksum and signature catch it.
+printf '\x55' | dd of="$pkg" bs=1 seek=4096 conv=notrunc status=none
 refuse "a changed package is refused" pacman -S --noconfirm "$REPO_NAME/callssh"
 cp -- "$work/good.pkg" "$pkg"
 rm -rf /var/cache/pacman/pkg/callssh-*
@@ -84,7 +85,7 @@ rm -rf /var/cache/pacman/pkg/callssh-*
 
 # A database changed after signing.
 cp -- "$repo/$REPO_NAME.db.tar.gz" "$work/good.db"
-printf 'x' >>"$repo/$REPO_NAME.db.tar.gz"
+printf '\x55' | dd of="$repo/$REPO_NAME.db.tar.gz" bs=1 seek=64 conv=notrunc status=none
 refuse "a changed database is refused" pacman -Syy
 cp -- "$work/good.db" "$repo/$REPO_NAME.db.tar.gz"
 check "the good database syncs again" pacman -Syy

@@ -16,6 +16,9 @@ check() { # check <name> <cmd...>
 
 ((EUID == 0)) || { echo "run as root" >&2; exit 2; }
 out=$(mktemp -d)
+# The archlinux container image skips docs (NoExtract = usr/share/doc/*
+# ...); a real system installs them, so the test does too.
+sed -i -E 's/^[[:space:]]*NoExtract/#&/' /etc/pacman.conf
 pacman -S --needed --noconfirm snapper btrfs-progs pacman-contrib fakeroot >/dev/null
 "$ROOT/packaging/build-packages.sh" "$out" || { echo "FAIL build"; exit 1; }
 pkg=$(compgen -G "$out/callssh-*.pkg.tar.*" | head -n1)

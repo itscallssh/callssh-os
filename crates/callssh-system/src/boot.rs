@@ -55,12 +55,15 @@ fn copy_durable(from: &Path, to: &Path) -> Result<(), Error> {
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.map_err(io_err(to))
+    done.map_err(io_err(to))?;
+    // The rename lives in the directory: without this, a crash can leave
+    // the old name on disk (on FAT, pointing at clusters already freed).
+    sync_dir(to.parent().unwrap_or(Path::new("/")))
 }
 
 /// Copy `from` to the temp file beside `to`, synced and checked, and
 /// return its path. `to` itself is not touched.
-fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
     let dir = to
         .parent()
         .ok_or_else(|| Error::Invalid(format!("{} has no parent", to.display())))?;
@@ -92,7 +95,7 @@ fn stage(from: &Path, to: &Path) -> Result<PathBuf, Error> {
     Ok(tmp)
 }
 
-fn sync_dir(dir: &Path) -> Result<(), Error> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), Error> {
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(io_err(dir))
@@ -202,7 +205,7 @@ pub fn backup<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
 }
 
 /// Whether two files have the same bytes.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     use std::io::Read;
     let same = || -> std::io::Result<bool> {
         if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
@@ -231,22 +234,6 @@ fn same_files(boot: &Path, copy: &Path, names: &[String]) -> bool {
         && names
             .iter()
             .all(|n| same_file(&boot.join(n), &copy.join(n)))
-}
-
-/// Copy `from` to `to` durably ([`copy_durable`]) unless `to` already has
-/// the same bytes.
-///
-/// # Errors
-///
-/// Fails when `from` cannot be read or the copy fails.
-pub fn copy_if_changed(from: &Path, to: &Path) -> Result<(), Error> {
-    if !from.is_file() {
-        return Err(Error::Invalid(format!("{} is missing", from.display())));
-    }
-    if same_file(from, to) {
-        return Ok(());
-    }
-    copy_durable(from, to)
 }
 
 /// The kernel copy to restore from under `root` (a mounted snapshot, a

@@ -1605,7 +1605,7 @@ mod tests {
     // The fallback boot entry.
 
     const ENTRY: &str = "title Arch Linux\nlinux /vmlinuz-linux\ninitrd /amd-ucode.img\ninitrd /initramfs-linux.img\noptions root=PARTUUID=abc rootflags=subvol=@ rw\n";
-    const ARM: &str = "bootctl set-default callssh-fallback.conf";
+    const ARM: &str = "bootctl set-default callssh-fallback-*";
     const DISARM: &str = "bootctl set-default ";
 
     fn with_entry(r: &Path) {
@@ -1643,8 +1643,14 @@ mod tests {
         assert!(armed.get(), "the fallback must be armed while pacman runs");
         assert!(!fallback::is_armed(&m));
         assert_eq!(
-            read(&r.join("boot/callssh-fallback/vmlinuz-linux")),
-            "k6.17",
+            std::fs::read_dir(r.join("boot/callssh-fallback"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with("-vmlinuz-linux"))
+                .map(|e| read(&e.path()))
+                .collect::<Vec<_>>(),
+            vec!["k6.17".to_owned()],
             "the fallback boots the kernel from before the update"
         );
     }

@@ -61,7 +61,7 @@ half-finished update. Design: [ADR 0009](adr/0009-update-journal.md).
 ### When `/boot` itself is half written
 
 The recovery service needs a machine that boots. While an update runs, the
-default systemd-boot entry is `callssh-fallback.conf`: a copy of the kernel,
+default systemd-boot entry is `callssh-fallback-<hash>.conf`: a copy of the kernel,
 microcode and initramfs from before the update, on the EFI partition, with
 the normal entry's options. Power lost while pacman rewrites `/boot`, the
 next boot starts that kernel, recovery undoes the update and makes the

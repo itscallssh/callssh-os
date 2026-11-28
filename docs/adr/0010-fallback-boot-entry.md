@@ -12,9 +12,21 @@ normal systemd-boot entry starts nothing.
 ## Decision
 After the pre snapshot and before pacman, `callssh update` copies the files
 the normal entry boots (kernel, microcode, initramfs) to
-`/boot/callssh-fallback/`, writes the entry `callssh-fallback.conf` with the
-normal entry's options, and makes it the default with `bootctl set-default`
-(the `LoaderEntryDefault` EFI variable). When the update ends, verified or
+`/boot/callssh-fallback/`, writes the entry `callssh-fallback-<hash>.conf`
+with the normal entry's options, and makes it the default with
+`bootctl set-default` (the `LoaderEntryDefault` EFI variable).
+
+The EFI partition is FAT, with no journal. The first version renamed new
+copies over old ones; the x86_64 ISO test then cut the power during an
+update, and the firmware refused the fallback initramfs ("Error preparing
+initrd: Volume corrupt"): the directory entry on disk still pointed at the
+old file's clusters, which the synced FAT table already listed as free.
+So nothing the fallback needs is ever overwritten: each file gets a name
+from its contents (`<hash>-<name>`), is synced with its directory, and an
+identical file is reused, never rewritten; the entry is written under a new
+name the same way, then made the default, and only after that are older
+copies and entries deleted (entries first, so no entry points at a deleted
+file). Every copy elsewhere also syncs its directory after the rename. When the update ends, verified or
 undone, `bootctl set-default ""` makes the normal entry the default again.
 If the undo fails, the fallback stays the default.
 

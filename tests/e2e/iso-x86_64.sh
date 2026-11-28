@@ -97,6 +97,22 @@ for n in 1 2 3 4; do
     grep -aq 'E2E-RESULT' "$WORK/boot$n.log" && break
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
 done
+# The guest's own log (full command output) from its @log subvolume.
+guest_log() {
+    command -v qemu-nbd >/dev/null && sudo -n true 2>/dev/null || return 0
+    sudo modprobe nbd max_part=8 || return 0
+    sudo qemu-nbd -r -c /dev/nbd0 "$WORK/disk.qcow2" || return 0
+    sleep 2
+    local mnt
+    mnt=$(mktemp -d)
+    if sudo mount -o ro,subvol=@log /dev/nbd0p2 "$mnt"; then
+        # shellcheck disable=SC2024  # the copy belongs to the runner, not root
+        sudo cat "$mnt/e2e/log" >"$WORK/guest.log" 2>/dev/null || true
+        sudo umount "$mnt"
+    fi
+    sudo qemu-nbd -d /dev/nbd0 >/dev/null || true
+}
+guest_log
 grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log | sed 's/^.*E2E: /E2E: /' || true
 if ! grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log; then
     for f in "$WORK"/install.log "$WORK"/boot*.log; do

@@ -31,7 +31,7 @@ EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 # Also on the VM's screen (tty1), where the runner takes screenshots.
 say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
 pass() { say "PASS $1"; }
-fail() { say "FAIL $1: ${2:-}"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
+fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-4000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 out_of() { "$@" 2>&1; echo "exit=$?"; }
 sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
@@ -88,7 +88,7 @@ stage1() {
     [[ -d /sys/firmware/efi ]] && bootctl is-installed >/dev/null 2>&1 &&
         pass "booted by UEFI with systemd-boot installed" || fail "systemd-boot" "$(bootctl status 2>&1 | head -n5)"
     efivar LoaderEntrySelected >"$STATE/normal-entry"
-    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != callssh-fallback.conf ]] &&
+    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != callssh-fallback-* ]] &&
         pass "booted the normal entry $(cat "$STATE/normal-entry")" || fail "normal entry" "$(cat "$STATE/normal-entry")"
     doc=$(callssh doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
@@ -170,7 +170,7 @@ stage2() {
     [[ -e /run/e2e-in-scriptlet ]] || { fail "J reach the middle of pacman"; finish; }
     grep -q '^phase=pacman$' /var/lib/callssh/update/journal && pass "J the journal says pacman" || fail "J journal"
     [[ ! -e /boot/initramfs-linux.img ]] && pass "J the normal entry cannot boot now (no initramfs)" || fail "J canary 5"
-    [[ -e /boot/callssh-fallback/armed && $(efivar LoaderEntryDefault) == callssh-fallback.conf ]] &&
+    [[ -e /boot/callssh-fallback/armed && $(efivar LoaderEntryDefault) == callssh-fallback-*.conf ]] &&
         pass "J the fallback entry is the default while pacman runs" || fail "J fallback armed" "$(efivar LoaderEntryDefault)"
     sync "$STATE/log"
     say "E2E-STAGE-DONE 2"
@@ -181,7 +181,7 @@ stage2() {
 
 stage3() {
     say "boot 3: after the power cut"
-    [[ $(efivar LoaderEntrySelected) == callssh-fallback.conf ]] &&
+    [[ $(efivar LoaderEntrySelected) == callssh-fallback-*.conf ]] &&
         pass "K the machine booted the fallback entry" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
     local j
     j=$(cat /var/lib/callssh/update/journal 2>/dev/null)

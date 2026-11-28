@@ -15,6 +15,16 @@
 //! recovery service runs on a consistent system, undoes the update and
 //! takes the fallback off again ([`disarm`]); the next boot is normal.
 //!
+//! The EFI partition is FAT, which has no journal: a file replaced in place
+//! (or renamed over) when the power goes can leave its name pointing at
+//! clusters already freed, and the firmware then refuses to read it
+//! ("Volume corrupt"; found by tests/e2e/iso-x86_64.sh). So nothing the
+//! fallback needs is ever overwritten: every file is written under a new
+//! name derived from its contents (`<hash>-<name>`, the entry
+//! `callssh-fallback-<hash>.conf`), synced with its directory, and only
+//! then made the default; older copies are deleted after that, and a
+//! deletion cut short only ever damages files nothing points to.
+//!
 //! Machines without systemd-boot entries (a test VM booted with `-kernel`)
 //! have nothing to fall back to: [`arm`] then does nothing.
 
@@ -24,12 +34,66 @@ use std::path::{Path, PathBuf};
 
 /// The copy of the kernel files, on the EFI partition.
 pub const DIR: &str = "/boot/callssh-fallback";
-/// The entry's file name, as `bootctl` names entries.
-pub const ENTRY_ID: &str = "callssh-fallback.conf";
-/// The entry, among systemd-boot's.
-pub const ENTRY: &str = "/boot/loader/entries/callssh-fallback.conf";
-/// Present while the fallback is the default entry.
+/// Every fallback entry's file name starts with this.
+pub const ENTRY_PREFIX: &str = "callssh-fallback";
+/// systemd-boot's entries.
+const ENTRIES: &str = "/boot/loader/entries";
+/// Present while the fallback is the default entry; holds the entry's id.
 const ARMED: &str = "/boot/callssh-fallback/armed";
+
+/// FNV-1a, 64 bits: names files by their contents (not a security check;
+/// a name that exists with other bytes is never reused).
+fn fnv(bytes: impl IntoIterator<Item = u8>, mut h: u64) -> u64 {
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn hash_file(p: &Path) -> Result<u64, Error> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(crate::io_err(p))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut h = FNV_START;
+    loop {
+        let n = f.read(&mut buf).map_err(crate::io_err(p))?;
+        if n == 0 {
+            return Ok(h);
+        }
+        h = fnv(buf[..n].iter().copied(), h);
+    }
+}
+
+/// `to` holds exactly `from`'s bytes, written without overwriting
+/// anything: `to` must not exist yet, or already be identical.
+fn place(from: &Path, to: &Path) -> Result<(), Error> {
+    if to.exists() {
+        if boot::same_file(from, to) {
+            return Ok(());
+        }
+        return Err(Error::Invalid(format!(
+            "{} exists with other contents; refusing to overwrite it on the EFI partition",
+            to.display()
+        )));
+    }
+    let tmp = boot::stage(from, to)?;
+    if let Err(e) = std::fs::rename(&tmp, to) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(crate::io_err(to)(e));
+    }
+    Ok(())
+}
+
+/// The name of an entry file: `callssh-fallback-<hash>.conf`.
+fn entry_id(text: &str) -> String {
+    format!("{ENTRY_PREFIX}-{:016x}.conf", fnv(text.bytes(), FNV_START))
+}
+
+fn is_ours(name: &str) -> bool {
+    name.starts_with(ENTRY_PREFIX) && Path::new(name).extension().is_some_and(|x| x == "conf")
+}
 
 /// The normal entry the fallback copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,12 +133,12 @@ fn parse_entry(file: &str, text: &str) -> Option<Entry> {
 /// names an entry file exactly, otherwise the first entry (by name) that
 /// boots a kernel and is neither ours nor a fallback-initramfs entry.
 pub fn normal_entry<E: Exec>(m: &Machine<E>) -> Option<Entry> {
-    let dir = m.path("/boot/loader/entries");
+    let dir = m.path(ENTRIES);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "conf") && n != ENTRY_ID)
+        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "conf") && !is_ours(n))
         .collect();
     names.sort();
     let read = |n: &str| {
@@ -115,6 +179,13 @@ pub fn is_armed<E: Exec>(m: &Machine<E>) -> bool {
     m.path(ARMED).exists()
 }
 
+/// The id of the armed fallback entry, if any.
+pub fn armed_id<E: Exec>(m: &Machine<E>) -> Option<String> {
+    std::fs::read_to_string(m.path(ARMED))
+        .ok()
+        .map(|s| s.trim().to_owned())
+}
+
 /// Copy the kernel files the normal entry boots, write the fallback entry
 /// and make it the default. Returns `false` when the machine has no
 /// systemd-boot entry to copy (nothing to do).
@@ -130,14 +201,19 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     let boot = m.path(boot::BOOT_DIR);
     let dir = m.path(DIR);
     std::fs::create_dir_all(&dir).map_err(crate::io_err(&dir))?;
+    boot::sync_dir(&boot)?;
     let mut images = Vec::with_capacity(normal.images.len());
+    let mut keep = std::collections::BTreeSet::new();
     for rel in &normal.images {
-        let name = image_name(rel);
-        boot::copy_if_changed(&boot.join(rel), &dir.join(&name))?;
+        let from = boot.join(rel);
+        let name = format!("{:016x}-{}", hash_file(&from)?, image_name(rel));
+        place(&from, &dir.join(&name))?;
         images.push(format!("/callssh-fallback/{name}"));
+        keep.insert(name);
     }
+    boot::sync_dir(&dir)?;
     let mut text = format!(
-        "# Written by callssh update: the kernel from before the update in\n# progress (copied from {}). Default only while an update runs.\ntitle   callssh OS (before the update)\nlinux   {}\n",
+        "# Written by callssh update: the kernel from before an update (copied\n# from {}). The default entry only while an update runs.\ntitle   callssh OS (before the update)\nlinux   {}\n",
         normal.file, images[0]
     );
     for i in &images[1..] {
@@ -146,13 +222,53 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     for o in &normal.options {
         let _ = writeln!(text, "options {o}");
     }
-    crate::write_atomic(&m.path(ENTRY), text.as_bytes())?;
-    crate::write_atomic(&m.path(ARMED), b"")?;
-    if let Err(e) = m.exec.output("bootctl", &["set-default", ENTRY_ID]) {
+    let id = entry_id(&text);
+    let entries = m.path(ENTRIES);
+    let entry = entries.join(&id);
+    if std::fs::read_to_string(&entry).ok().as_deref() != Some(text.as_str()) {
+        if entry.exists() {
+            return Err(Error::Invalid(format!(
+                "{} exists with other contents",
+                entry.display()
+            )));
+        }
+        crate::write_atomic(&entry, text.as_bytes())?;
+    }
+    crate::write_atomic(&m.path(ARMED), id.as_bytes())?;
+    if let Err(e) = m.exec.output("bootctl", &["set-default", &id]) {
         let _ = std::fs::remove_file(m.path(ARMED));
         return Err(e);
     }
+    keep.insert("armed".to_owned());
+    prune(&dir, &entries, &keep, &id);
     Ok(true)
+}
+
+/// Delete older fallback copies and entries. Best effort: what is left is
+/// deleted next time.
+fn prune(dir: &Path, entries: &Path, keep: &std::collections::BTreeSet<String>, id: &str) {
+    let list = |d: &Path| -> Vec<String> {
+        std::fs::read_dir(d)
+            .map(|r| {
+                r.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // Entries first: an entry must never point at a deleted file.
+    for n in list(entries) {
+        if is_ours(&n) && n != id {
+            let _ = std::fs::remove_file(entries.join(&n));
+        }
+    }
+    let _ = boot::sync_dir(entries);
+    for n in list(dir) {
+        if !keep.contains(&n) {
+            let _ = std::fs::remove_file(dir.join(&n));
+        }
+    }
+    let _ = boot::sync_dir(dir);
 }
 
 /// Make the normal entry the default again. The copy and the entry stay
@@ -169,7 +285,8 @@ pub fn disarm<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     }
     m.exec.output("bootctl", &["set-default", ""])?;
     let p: PathBuf = m.path(ARMED);
-    std::fs::remove_file(&p).map_err(crate::io_err(&p))
+    std::fs::remove_file(&p).map_err(crate::io_err(&p))?;
+    boot::sync_dir(&m.path(DIR))
 }
 
 #[cfg(test)]
@@ -196,6 +313,37 @@ mod tests {
             root: r.to_owned(),
             exec: s,
         }
+    }
+
+    fn ls(p: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .map(|r| {
+                r.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// The `bootctl set-default` the next arm will run, found by arming a
+    /// copy of the machine.
+    fn armed_entry(r: &Path) -> (String, String) {
+        let mach = m(r, Script::default());
+        let text = std::fs::read_dir(mach.path(ENTRIES))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .find(|e| is_ours(&e.file_name().to_string_lossy()))
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(e.path()).unwrap_or_default(),
+                )
+            });
+        text.unwrap_or_default()
     }
 
     #[test]
@@ -234,24 +382,34 @@ mod tests {
         };
         let r = t.path();
         let s = Script::default()
-            .out("bootctl set-default callssh-fallback.conf", "")
+            .any_out("bootctl set-default callssh-fallback-", "")
             .out("bootctl set-default ", "");
         let mach = m(r, s);
         assert_eq!(arm(&mach).ok(), Some(true));
         assert!(is_armed(&mach));
+        let (id, entry) = armed_entry(r);
+        assert_eq!(armed_id(&mach).as_deref(), Some(id.as_str()));
+        assert!(
+            mach.exec
+                .seen()
+                .iter()
+                .any(|c| c == &format!("bootctl set-default {id}"))
+        );
         let fb = r.join("boot/callssh-fallback");
-        for f in ["vmlinuz-linux", "initramfs-linux.img"] {
+        let files = ls(&fb);
+        assert_eq!(files.len(), 4, "{files:?}"); // 3 images + armed
+        for f in files.iter().filter(|f| *f != "armed") {
+            let source = f.split_once('-').map(|(_, n)| n).unwrap_or_default();
             assert_eq!(
-                std::fs::read_to_string(fb.join(f)).ok().as_deref(),
-                Some("k6.17")
+                std::fs::read(fb.join(f)).ok(),
+                std::fs::read(r.join("boot").join(source)).ok(),
+                "{f}"
+            );
+            assert!(
+                entry.contains(&format!("/callssh-fallback/{f}\n")),
+                "{entry}"
             );
         }
-        let entry = std::fs::read_to_string(mach.path(ENTRY)).unwrap_or_default();
-        assert!(
-            entry.contains("linux   /callssh-fallback/vmlinuz-linux\n"),
-            "{entry}"
-        );
-        assert!(entry.contains("initrd  /callssh-fallback/amd-ucode.img\ninitrd  /callssh-fallback/initramfs-linux.img\n"), "{entry}");
         assert!(
             entry.contains(
                 "options root=PARTUUID=abc zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs\n"
@@ -271,6 +429,61 @@ mod tests {
     }
 
     #[test]
+    fn a_new_kernel_gets_new_files_and_the_old_ones_go_after_the_switch() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let r = t.path();
+        let s = Script::default()
+            .any_out("bootctl set-default callssh-fallback-", "")
+            .any_out("bootctl set-default callssh-fallback-", "");
+        let mach = m(r, s);
+        assert_eq!(arm(&mach).ok(), Some(true));
+        let (first, _) = armed_entry(r);
+        let before = ls(&r.join("boot/callssh-fallback"));
+        assert!(std::fs::write(r.join("boot/initramfs-linux.img"), "new").is_ok());
+        assert_eq!(arm(&mach).ok(), Some(true));
+        let (second, entry) = armed_entry(r);
+        assert_ne!(first, second);
+        let after = ls(&r.join("boot/callssh-fallback"));
+        assert_eq!(after.len(), 4, "{after:?}");
+        // kernel and microcode unchanged: same files, never rewritten
+        assert_eq!(
+            after.iter().filter(|f| before.contains(f)).count(),
+            3,
+            "{before:?} {after:?}"
+        );
+        let new = after
+            .iter()
+            .find(|f| !before.contains(f))
+            .cloned()
+            .unwrap_or_default();
+        assert!(new.ends_with("-initramfs-linux.img"), "{new}");
+        assert!(entry.contains(&new), "{entry}");
+        // only the new entry is left
+        assert_eq!(
+            ls(&r.join("boot/loader/entries")),
+            vec!["b_linux.conf".to_owned(), second]
+        );
+    }
+
+    #[test]
+    fn never_overwrites_a_file_with_other_contents() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let r = t.path();
+        let h = hash_file(&r.join("boot/vmlinuz-linux")).unwrap_or(0);
+        let fb = r.join("boot/callssh-fallback");
+        assert!(std::fs::create_dir_all(&fb).is_ok());
+        assert!(std::fs::write(fb.join(format!("{h:016x}-vmlinuz-linux")), "other").is_ok());
+        let mach = m(r, Script::default());
+        assert!(arm(&mach).is_err());
+        assert!(!is_armed(&mach));
+        assert!(mach.exec.seen().is_empty(), "{:?}", mach.exec.seen());
+    }
+
+    #[test]
     fn no_entries_means_nothing_to_arm() {
         let Some(t) = esp(&[]) else { return };
         let mach = m(t.path(), Script::default());
@@ -286,7 +499,7 @@ mod tests {
         };
         let mach = m(
             t.path(),
-            Script::default().fail("bootctl set-default callssh-fallback.conf", "no EFI"),
+            Script::default().any_fail("bootctl set-default callssh-fallback-", "no EFI"),
         );
         assert!(arm(&mach).is_err());
         assert!(!is_armed(&mach));

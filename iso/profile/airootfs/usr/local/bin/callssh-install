@@ -284,9 +284,16 @@ seal_system_files() {
     chown -R root:root -- "$d"
     find "$d" -type d -exec chmod 755 {} +
     find "$d" -type f -exec chmod 644 {} +
+    # The temp file is outside $d: inside, find would list it in the
+    # manifest it is building (and doctor would then report it missing).
+    local tmp=$MNT/usr/share/.callssh-MANIFEST.sha256.tmp
     (cd "$d" && find . -type f ! -name MANIFEST.sha256 -print0 | LC_ALL=C sort -z |
-        xargs -0 sha256sum) >"$d/MANIFEST.sha256.tmp"
-    mv -- "$d/MANIFEST.sha256.tmp" "$d/MANIFEST.sha256"
+        xargs -0 sha256sum) >"$tmp"
+    if grep -q 'MANIFEST' -- "$tmp"; then
+        rm -f -- "$tmp"
+        die "the manifest lists itself"
+    fi
+    mv -- "$tmp" "$d/MANIFEST.sha256"
     chmod 644 -- "$d/MANIFEST.sha256"
     ok "system files sealed ($(wc -l <"$d/MANIFEST.sha256") files)"
 }

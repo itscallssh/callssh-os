@@ -19,5 +19,9 @@ Installed paths: `/usr/bin/callssh`, `/usr/lib/callssh/`, `/usr/share/callssh/`,
 The package enables `callssh-update-recover.service` itself: a system that
 cannot finish an interrupted update is not safe to update.
 
-Next (ADR 0004): a signed repository, `itscallssh/callssh-pkgs`, so systems
-get this package and the pinned desktop packages from it.
+Installed systems get this package from the signed repository
+`itscallssh/callssh-pkgs` (`packaging/repo.conf`): the ISO installer and
+`install.sh` install `callssh-keyring` and add the `[callssh]` section in
+front of the Arch repositories with `packaging/pacman-repo.sh`, so the next
+`callssh update` takes callssh from it. Next (ADR 0004): the pinned desktop
+packages in the same repository.

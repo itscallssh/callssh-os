@@ -9,6 +9,7 @@ use callssh_config::Severity as ConfigSeverity;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod repo_key;
 mod system_files;
 
 /// Where checks look. `root` is prefixed to every absolute path read, and
@@ -117,6 +118,12 @@ fn fail(id: &'static str, summary: impl Into<String>, hint: impl Into<String>) -
 }
 
 /// Run every check in a fixed order.
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 pub fn run_all(host: &Host) -> Vec<CheckResult> {
     vec![
         check_os(host),
@@ -154,6 +161,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         ),
         check_config(host),
         system_files::check(host, host.root == Path::new("/")),
+        repo_key::check(host, now_unix()),
     ]
 }
 

@@ -6,6 +6,9 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Added (phase 1)
+- `callssh update` syncs the databases first (`pacman -Sy`, three tries 20 s apart) and only then snapshots and runs `pacman -Su`: an unreachable repository, or one caught mid-publish, stops the update with nothing changed.
+- `callssh doctor` `repo-key`: warns 90 days before the repository key expires, fails after; weekly CI check `key-expiry.yml`; docs/KEY-ROTATION.md.
+- The `[callssh]` section of pacman.conf is a managed block: rewritten when the channel (`/etc/callssh/repo-channel`) or mirrors (`REPO_MIRRORS`) change, by every callssh package upgrade; older unmarked sections are replaced.
 - `callssh update`: pacman upgrade between a snapper pre/post pair, health check, automatic in-place undo (`snapper undochange`) with the old kernel files put back into `/boot`.
 - `callssh rollback N` and `--list`: make a snapshot the whole system from the next boot; the current root is kept as `@.broken-<UTC>`.
 - Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `callssh doctor` (`rollback`).

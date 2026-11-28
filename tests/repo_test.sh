@@ -53,15 +53,13 @@ gpg --armor --export "$KEY_FPR" >"$work/pub.asc"
 pacman-key --add "$work/pub.asc" >/dev/null 2>&1
 pacman-key --lsign-key "$KEY_FPR" >/dev/null 2>&1
 cp /etc/pacman.conf "$work/pacman.conf.orig"
-python3 - "$repo" "$REPO_NAME" <<'PY'
-import sys, re
-repo, name = sys.argv[1], sys.argv[2]
-p = "/etc/pacman.conf"
-s = open(p).read()
-block = f"[{name}]\nSigLevel = Required DatabaseRequired\nServer = file://{repo}\n\n"
-s = re.sub(r"^\[core\]", block + "[core]", s, count=1, flags=re.M)
-open(p, "w").write(s)
-PY
+# This machine's repository is the local one: /etc/callssh/repo.conf, the
+# same file a user would use for a local mirror. The packaged
+# pacman-repo.sh writes the section, and the package's own install script
+# keeps it pointing here.
+install -d /etc/callssh
+printf 'REPO_URL=file://%s\nREPO_MIRRORS=""\nREPO_CHANNEL=%s\n' "$work" "$(basename "$repo")" >/etc/callssh/repo.conf
+check "pacman-repo.sh adds the local repository" bash "$ROOT/packaging/pacman-repo.sh" /etc/pacman.conf
 check "pacman syncs the signed database" pacman -Sy
 check "and installs callssh from it" pacman -S --noconfirm "$REPO_NAME/callssh"
 check "from the callssh repository" bash -c "pacman -Si $REPO_NAME/callssh | grep -q '^Repository *: $REPO_NAME'"
@@ -97,6 +95,7 @@ gpg --batch --yes --local-user "$other" --detach-sign --no-armor --output "$pkg.
 refuse "a package signed by an untrusted key is refused" pacman -S --noconfirm "$REPO_NAME/callssh"
 
 cp "$work/pacman.conf.orig" /etc/pacman.conf
+rm -f /etc/callssh/repo.conf
 rm -rf -- "$work"
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

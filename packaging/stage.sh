@@ -32,6 +32,12 @@ install -Dm755 -- "$BIN" "$DEST/usr/bin/callssh"
     install -Dm"$mode" -- "$ROOT/system/$f" "$DEST/$f"
 done
 
+# The repository section of pacman.conf, kept current by the package's
+# install script (a promoted channel or a new mirror reaches installed
+# systems with the next update).
+install -Dm755 -- "$ROOT/packaging/pacman-repo.sh" "$DEST/usr/lib/callssh/pacman-repo.sh"
+install -Dm644 -- "$ROOT/packaging/repo.conf" "$DEST/usr/lib/callssh/repo.conf"
+
 share=$DEST/usr/share/callssh
 cp -r -- "$ROOT/shell" "$share/shell"
 install -d -- "$share/themes"

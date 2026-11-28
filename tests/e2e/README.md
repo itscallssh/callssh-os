@@ -50,7 +50,7 @@ boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 
 | boot | What is proven |
 |---|---|
-| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start; `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; a real update from the Arch mirrors; a good canary update kept; one that deletes the initramfs undone; rollback |
+| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start; `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; `callssh-keyring` installed, its key trusted by pacman, `[callssh]` first in pacman.conf with signatures required; a real update from the Arch mirrors that syncs the published signed `[callssh]` database and keeps the callssh under test; a good canary update kept; one that deletes the initramfs undone; rollback |
 | 2 | the rolled-back system; then a power cut (sysrq b) while pacman is half way through an update that deleted the initramfs, with the fallback entry armed |
 | 3 | the machine came up from the fallback entry (`callssh-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
 | 4 | the normal entry boots, with the restored initramfs |

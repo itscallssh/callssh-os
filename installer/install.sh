@@ -137,6 +137,21 @@ step_callssh() {
     run sudo callssh boot backup
 }
 
+# The signed callssh repository (packaging/repo.conf) in pacman.conf, in
+# front of Arch's, so `callssh update` gets callssh from it from now on.
+# pacman must trust its key first: callssh-keyring, built with callssh in
+# the step before (or here, for a system that has callssh without it).
+step_repo() {
+    if ! pacman -Q callssh-keyring >/dev/null 2>&1; then
+        local out
+        out=$(mktemp -d)
+        run sudo pacman -S --needed --noconfirm base-devel rust git
+        run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out"
+        run sudo pacman -U --noconfirm "$out"/callssh-keyring-*.pkg.tar.*
+    fi
+    run sudo bash "$INSTALLER_DIR/../packaging/pacman-repo.sh" /etc/pacman.conf
+}
+
 step_post_snapshot() {
     run sudo snapper -c root create --description "callssh: base installed" --cleanup-algorithm number
 }
@@ -157,6 +172,7 @@ main() {
     run_step packages step_packages "install base packages"
     run_step snapper-config step_snapper_config "configure snapper for / (@snapshots)"
     run_step callssh step_callssh "install callssh (update with undo, rollback, boot copy)"
+    run_step repo step_repo "add the signed callssh package repository"
     run_step post-snapshot step_post_snapshot "snapshot the freshly installed base"
 
     log_ok "done. Next: callssh doctor"

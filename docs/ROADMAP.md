@@ -20,6 +20,7 @@ for one part-time developer.
 - [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
 - [ ] callssh pacman repository with pinned, tested versions and signing (ADR 0004)
+- [x] Installed systems use the signed repository: keyring + `[callssh]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)
 - [x] VM test: break updates on purpose, prove undo and rollback (tests/e2e, aarch64 QEMU)
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman
 - [x] `/boot` copy and restore crash-safe and idempotent; restore removes kernels the snapshot never had

@@ -7,7 +7,9 @@
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
 #
 #   boot 1  the fresh install: layout, boot, doctor, services, desktop
-#           programs; install.sh --dry-run as the user; a real update from the Arch mirrors; then canary
+#           programs; install.sh --dry-run as the user; the signed callssh
+#           repository (keyring, pacman.conf); a real update from the Arch
+#           mirrors and that repository; then canary
 #           updates: a good one, one that deletes the initramfs (undone);
 #           rollback to before the good one
 #   boot 2  the rolled-back system; a power cut (sysrq b) while pacman is
@@ -95,7 +97,7 @@ installer_dry_run() {
     printf '%s\n' "$o" >>"$STATE/log"
     steps=$(grep -c '^==> would run: ' <<<"$o")
     if grep -q 'exit=0' <<<"$o" && grep -q 'all preflight checks passed' <<<"$o" &&
-        ! grep -q '^FAIL' <<<"$o" && ((steps == 5)); then
+        ! grep -q '^FAIL' <<<"$o" && ((steps == 6)); then
         pass "install.sh --dry-run as saman: every preflight check passed, $steps steps listed"
     else
         fail "install.sh --dry-run" "$o"
@@ -103,6 +105,37 @@ installer_dry_run() {
     [[ $before == "$after" ]] && pass "install.sh --dry-run changed nothing (packages, fstab, snapshots, state)" ||
         fail "install.sh --dry-run changed the system"
     rm -rf -- "$d"
+}
+
+# Phase 1: the installed system gets callssh from the signed repository
+# (packaging/repo.conf), and pacman trusts only the key that signs it.
+repo_installed() {
+    local REPO_NAME REPO_GITHUB REPO_URL REPO_CHANNEL REPO_KEY_FPR first conf
+    # shellcheck source=../packaging/repo.conf
+    source /root/e2e/repo.conf || { fail "repo.conf" "missing from the test files"; return; }
+    pacman -Qkk callssh-keyring >/dev/null 2>&1 &&
+        pass "callssh-keyring is installed as its package, every file intact" || fail "callssh-keyring" "$(pacman -Qkk callssh-keyring 2>&1 | tail -n3)"
+    gpg --homedir /etc/pacman.d/gnupg --with-colons --list-keys "$REPO_KEY_FPR" 2>/dev/null |
+        awk -F: '$1 == "pub" { ok = ($2 == "f" || $2 == "u") } END { exit !ok }' &&
+        pass "pacman trusts the repository key $REPO_KEY_FPR" || fail "repository key not trusted"
+    first=$(awk '/^[[:space:]]*\[[^]]+\][[:space:]]*$/ && !/^[[:space:]]*\[options\]/ { gsub(/[][[:space:]]/, ""); print; exit }' /etc/pacman.conf)
+    [[ $first == "$REPO_NAME" ]] && pass "[$REPO_NAME] is the first repository in pacman.conf" || fail "repository order" "first is [$first]"
+    # pacman-conf spells the levels out (PackageRequired, DatabaseRequired).
+    conf=$(pacman-conf --repo "$REPO_NAME" 2>&1)
+    grep -qxF "Server = $REPO_URL/$REPO_CHANNEL" <<<"$conf" &&
+        grep -qE '^SigLevel = (.* )?(Package)?Required( |$)' <<<"$conf" &&
+        grep -qE '^SigLevel = (.* )?DatabaseRequired( |$)' <<<"$conf" &&
+        pass "[$REPO_NAME] serves $REPO_CHANNEL, signatures required" || fail "repository section" "$(tr '\n' ';' <<<"$conf")"
+}
+# After a real update: pacman synced the signed database from the
+# published repository (a database that fails its signature is an error).
+repo_synced() {
+    local REPO_NAME REPO_GITHUB REPO_URL REPO_CHANNEL REPO_KEY_FPR n
+    # shellcheck source=../packaging/repo.conf
+    source /root/e2e/repo.conf || return
+    n=$(pacman -Slq "$REPO_NAME" 2>/dev/null | grep -cxE 'callssh|callssh-keyring')
+    ((n == 2)) && pass "the signed [$REPO_NAME] database synced: callssh and callssh-keyring offered" ||
+        fail "repository sync" "$(pacman -Sl "$REPO_NAME" 2>&1 | head -n5)"
 }
 
 finish() {
@@ -142,7 +175,9 @@ stage1() {
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
     systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
-    [[ $(pacman -Qqo /usr/bin/callssh 2>&1) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
+    # (stdout only: until the first update pacman warns that the [callssh]
+    # database is not downloaded yet)
+    [[ $(pacman -Qqo /usr/bin/callssh 2>/dev/null) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
         pass "callssh is installed as its package, every file intact" || fail "callssh package" "$(pacman -Qkk callssh 2>&1 | tail -n3)"
     id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"
     Hyprland --version >/dev/null 2>&1 && qs --version >/dev/null 2>&1 &&
@@ -151,11 +186,21 @@ stage1() {
         cmp -s /boot/initramfs-linux.img /var/lib/callssh/boot/initramfs-linux.img &&
         pass "the root holds a copy of the kernel files" || fail "kernel copy"
     installer_dry_run
+    repo_installed
 
-    # A real update from the Arch mirrors.
+    # A real update from the Arch mirrors and the callssh repository. The
+    # callssh under test must stay: its pkgver counts the commits of the PR
+    # merge (full checkout), so it is never older than anything published
+    # from main; were it replaced, the rest of this test would run another
+    # build.
+    local tested
+    tested=$(pacman -Q callssh 2>/dev/null)
     o=$(out_of callssh update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
+    repo_synced
+    [[ $(pacman -Q callssh 2>/dev/null) == "$tested" ]] && pass "the callssh under test is still installed ($tested)" ||
+        fail "callssh under test replaced" "$tested -> $(pacman -Q callssh 2>&1)"
     [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
         pass "after the update the normal entry is the default again" || fail "fallback disarmed" "$(efivar LoaderEntryDefault)"
 

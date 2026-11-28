@@ -56,12 +56,16 @@ S="$P/airootfs/usr/local/share/callssh"
 install -d "$S/packages" "$S/pkgs" "$S/rootfs"
 cp "$ROOT/installer/packages/base.txt" "$S/packages/base.txt"
 cp -r "$ROOT/installer" "$S/installer"
+# The callssh repository section for the new system's pacman.conf.
+install -Dm755 "$ROOT/packaging/pacman-repo.sh" "$S/packaging/pacman-repo.sh"
+install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 
 # callssh itself goes into the new system as its package, built here from
 # the same binary (packaging/build-packages.sh; files: packaging/stage.sh).
 say "building the callssh package"
 "$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN"
 compgen -G "$S/pkgs/callssh-[0-9]*.pkg.tar.*" >/dev/null || die "no callssh package was built"
+compgen -G "$S/pkgs/callssh-keyring-*.pkg.tar.*" >/dev/null || die "no callssh-keyring package was built"
 
 say "fetching Vazirmatn (OFL-1.1)"
 zip="$WORK/vazirmatn.zip"

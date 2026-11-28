@@ -40,8 +40,10 @@ if [[ -n $BIN ]]; then
     env_bin=(CALLSSH_BIN="$work/callssh")
 fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash
-runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \
-    bash -c 'cd "$1/src/packaging/callssh" && makepkg --noconfirm --nodeps --cleanbuild' _ "$work"
+for pkg in callssh callssh-keyring; do
+    runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \
+        bash -c 'cd "$1/src/packaging/$2" && makepkg --noconfirm --nodeps --cleanbuild' _ "$work" "$pkg"
+done
 cp -- "$work"/out/*.pkg.tar.* "$OUT/"
 rm -rf -- "$work"
 ls -1 "$OUT"

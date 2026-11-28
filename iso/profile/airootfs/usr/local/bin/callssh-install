@@ -204,7 +204,7 @@ run_archinstall() {
 post_install() {
     say "Adding callssh..."
     local pkg
-    pkg=$(compgen -G "$SHARE/pkgs/callssh-*.pkg.tar.*" | head -n1)
+    pkg=$(compgen -G "$SHARE/pkgs/callssh-[0-9]*.pkg.tar.*" | head -n1)
     [[ -n $pkg ]] || die "the callssh package is missing from this ISO"
     install -Dm644 -- "$pkg" "$MNT/var/tmp/$(basename -- "$pkg")"
     arch-chroot "$MNT" pacman -U --noconfirm --needed "/var/tmp/$(basename -- "$pkg")"

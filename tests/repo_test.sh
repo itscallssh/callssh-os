@@ -12,17 +12,17 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/packaging/repo.conf"
 PASS=0 FAIL=0
 check() { # check <name> <cmd...>
-    local name=$1
+    local name=$1 out
     shift
-    if "$@" >/dev/null 2>&1; then PASS=$((PASS + 1)); else
-        FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$name"
+    if out=$("$@" 2>&1); then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
     fi
 }
-refuse() { # refuse <name> <cmd...>: the command must fail
-    local name=$1
+refuse() { # refuse <name> <cmd...>: the command must fail, for the right reason
+    local name=$1 out
     shift
-    if "$@" >/dev/null 2>&1; then
-        FAIL=$((FAIL + 1)); printf 'FAIL %s (was accepted)\n' "$name"
+    if out=$("$@" 2>&1) || ! grep -qiE 'signature|PGP|corrupted|invalid|missing|trust' <<<"$out"; then
+        FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
     else PASS=$((PASS + 1)); fi
 }
 
@@ -39,8 +39,12 @@ sed -i -E 's/^[[:space:]]*NoExtract/#&/' /etc/pacman.conf
 pacman -S --needed --noconfirm snapper btrfs-progs pacman-contrib fakeroot >/dev/null
 "$ROOT/packaging/build-packages.sh" "$work/pkgs" >/dev/null || { echo "FAIL build"; exit 1; }
 repo=$work/repo
+# pacman downloads as its own unprivileged user (DownloadUser): the
+# repository must be readable by it, as a web server's would be.
+chmod 755 "$work"
 check "publish into a signed repository" "$ROOT/packaging/make-repo.sh" "$repo" "$work"/pkgs/callssh-*.pkg.tar.zst
 check "the database is signed" test -s "$repo/$REPO_NAME.db.tar.gz.sig"
+chmod -R a+rX "$repo"
 
 # Trust the key in pacman's keyring (what the keyring package does with
 # pacman-key --populate) and add the repository in front of Arch's.
@@ -65,7 +69,7 @@ pacman -R --noconfirm callssh >/dev/null 2>&1
 rm -rf /var/cache/pacman/pkg/callssh-*
 
 # A package changed after signing.
-pkg=$(compgen -G "$repo/callssh-*.pkg.tar.zst" | head -n1)
+pkg=$(compgen -G "$repo/callssh-[0-9]*.pkg.tar.zst" | head -n1)
 cp -- "$pkg" "$work/good.pkg"
 printf 'x' >>"$pkg"
 refuse "a changed package is refused" pacman -S --noconfirm "$REPO_NAME/callssh"

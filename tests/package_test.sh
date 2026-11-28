@@ -21,7 +21,7 @@ out=$(mktemp -d)
 sed -i -E 's/^[[:space:]]*NoExtract/#&/' /etc/pacman.conf
 pacman -S --needed --noconfirm snapper btrfs-progs pacman-contrib fakeroot >/dev/null
 "$ROOT/packaging/build-packages.sh" "$out" || { echo "FAIL build"; exit 1; }
-pkg=$(compgen -G "$out/callssh-*.pkg.tar.*" | head -n1)
+pkg=$(compgen -G "$out/callssh-[0-9]*.pkg.tar.*" | head -n1)
 check "a package was built" test -n "$pkg"
 check "it installs" pacman -U --noconfirm "$pkg"
 check "pacman owns /usr/bin/callssh" bash -c 'pacman -Qqo /usr/bin/callssh | grep -qx callssh'
@@ -45,6 +45,14 @@ check "the sealed files match their manifest" bash -c 'cd /usr/share/callssh && 
 check "the manifest does not list itself" bash -c '! grep -q MANIFEST /usr/share/callssh/MANIFEST.sha256'
 check "nothing under /usr/local" bash -c '! pacman -Qlq callssh | grep -q "^/usr/local"'
 check "the binary runs" callssh --version
+# The keyring package: pacman trusts the repository key after installing it.
+# shellcheck source=../packaging/repo.conf
+source "$ROOT/packaging/repo.conf"
+kr=$(compgen -G "$out/callssh-keyring-*.pkg.tar.*" | head -n1)
+check "the keyring package was built" test -n "$kr"
+check "it installs" pacman -U --noconfirm "$kr"
+check "pacman trusts the repository key" bash -c "pacman-key --list-keys $KEY_FPR | grep -q '\\[ *full *\\]\\|\\[ultimate\\]\\|full'"
+check "the key on disk is the one repo.conf names" bash -c "gpg --show-keys --with-colons /usr/share/pacman/keyrings/callssh.gpg | grep -qx 'fpr:::::::::$KEY_FPR:'"
 check "it removes cleanly" pacman -R --noconfirm callssh
 check "the service link went with it" test ! -e /etc/systemd/system/multi-user.target.wants/callssh-update-recover.service
 rm -rf -- "$out"

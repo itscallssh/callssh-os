@@ -43,6 +43,8 @@ bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64
 install -m755 "$HERE/iso-live.sh" "$WORK/www/live.sh"
 install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
+# The installer, for its dry run on the installed system (iso-guest.sh).
+cp -r -- "$HERE/../../installer" "$WORK/www/guest/installer"
 cp -- "$POOL"/e2e-canary-*.pkg.tar.gz "$WORK/www/guest/pool/"
 tar -C "$WORK/www/guest" -cf "$WORK/www/guest.tar" .
 cat >"$WORK/www/answers" <<'ANS'

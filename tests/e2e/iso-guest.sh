@@ -7,7 +7,7 @@
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
 #
 #   boot 1  the fresh install: layout, boot, doctor, services, desktop
-#           programs; a real update from the Arch mirrors; then canary
+#           programs; install.sh --dry-run as the user; a real update from the Arch mirrors; then canary
 #           updates: a good one, one that deletes the initramfs (undone);
 #           rollback to before the good one
 #   boot 2  the rolled-back system; a power cut (sysrq b) while pacman is
@@ -71,6 +71,40 @@ CONF
 }
 real_repos() { [[ -f /etc/pacman.conf.real ]] && cp /etc/pacman.conf.real /etc/pacman.conf; }
 
+# Everything installer/install.sh could change, as one hash: packages,
+# fstab, snapshots, and the user's installer state.
+install_state() {
+    {
+        pacman -Q
+        sha256sum /etc/fstab
+        ls -1 /.snapshots
+        ls -la /home/saman/.local/state/callssh 2>&1
+    } 2>&1 | sha256sum | awk '{print $1}'
+}
+
+# Phase 0: the first real run of `install.sh --dry-run`, as the normal user,
+# on a real Arch install (UEFI, btrfs root on @). Every preflight check must
+# pass, every step must be listed, and nothing may change.
+installer_dry_run() {
+    local d o before after steps
+    d=$(mktemp -d /tmp/callssh-installer.XXXXXX)
+    cp -r /root/e2e/installer "$d/" && chown -R saman: "$d" || { fail "installer dry run" "cannot copy the installer"; return; }
+    before=$(install_state)
+    o=$(out_of runuser -u saman -- env HOME=/home/saman NO_COLOR=1 bash "$d/installer/install.sh" --dry-run)
+    after=$(install_state)
+    printf '%s\n' "$o" >>"$STATE/log"
+    steps=$(grep -c '^==> would run: ' <<<"$o")
+    if grep -q 'exit=0' <<<"$o" && grep -q 'all preflight checks passed' <<<"$o" &&
+        ! grep -q '^FAIL' <<<"$o" && ((steps == 5)); then
+        pass "install.sh --dry-run as saman: every preflight check passed, $steps steps listed"
+    else
+        fail "install.sh --dry-run" "$o"
+    fi
+    [[ $before == "$after" ]] && pass "install.sh --dry-run changed nothing (packages, fstab, snapshots, state)" ||
+        fail "install.sh --dry-run changed the system"
+    rm -rf -- "$d"
+}
+
 finish() {
     real_repos
     if ((FAILS == 0)) && [[ ! -s $STATE/failed ]]; then
@@ -116,6 +150,7 @@ stage1() {
     cmp -s /boot/vmlinuz-linux /var/lib/callssh/boot/vmlinuz-linux &&
         cmp -s /boot/initramfs-linux.img /var/lib/callssh/boot/initramfs-linux.img &&
         pass "the root holds a copy of the kernel files" || fail "kernel copy"
+    installer_dry_run
 
     # A real update from the Arch mirrors.
     o=$(out_of callssh update -y)

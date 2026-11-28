@@ -187,6 +187,9 @@ stage2() {
     esp_state "J, page cache, just before the power cut"
     sync "$STATE/log"
     say "E2E-STAGE-DONE 2"
+    # Let the serial line drain first: the runner waits for that marker,
+    # and sysrq b resets at once (a run lost it as "E2E-S").
+    sleep 3
     echo 1 >/proc/sys/kernel/sysrq
     echo b >/proc/sysrq-trigger
     sleep 60

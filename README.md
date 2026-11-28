@@ -45,7 +45,7 @@ is a system with a core:
 | Installer preflight checks and resumable step runner | ✅ working, tested |
 | Installer base steps (packages, snapper) | 🧪 alpha, VM only; `--dry-run` proven on a real install in CI |
 | `callssh update` / `rollback` (snapshot, health check, automatic undo, power-cut recovery) | 🧪 alpha, proven in VM tests, see [ROLLBACK.md](docs/ROLLBACK.md) |
-| callssh as a signed pacman package (`testing` channel) | 🧪 alpha, see [packaging](packaging/README.md) |
+| callssh as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
 | `callssh apply` | ⏳ phase 2 |
 | Shell, palette, project workspaces | ⏳ phases 3–4 |
 | Chini / Lajvard themes with contrast tests, `callssh theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |

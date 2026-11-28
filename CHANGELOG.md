@@ -12,6 +12,7 @@ versioning: [SemVer](https://semver.org).
 - pacman hook and `callssh boot backup`: every snapshot carries its kernel.
 - docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
 - callssh is a pacman package (`packaging/`): `/usr/bin/callssh`, `/usr/lib/callssh`, `/usr/share/callssh`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
+- Installed systems use the signed callssh repository: the ISO installer and install.sh install `callssh-keyring` and add `[callssh]` (`testing`, signatures required) in front of the Arch repositories (`packaging/pacman-repo.sh`); the x86_64 ISO E2E checks the key, the section and a real sync of the published database.
 - Fallback boot entry while an update runs (ADR 0010); unattended install (`callssh-install --answers`); x86_64 ISO end-to-end test with a power cut.
 - tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
 

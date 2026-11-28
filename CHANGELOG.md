@@ -19,6 +19,9 @@ versioning: [SemVer](https://semver.org).
 ### Added (phase 0)
 - ISO E2E runs `installer/install.sh --dry-run` as the user on the freshly installed system: every preflight check passes, every step is listed, and packages, fstab, snapshots and installer state are unchanged.
 
+### Docs
+- ADR 0011: three repositories (source with the ISO as release asset, packages, the user's own config). Roadmap: phase 2 checklist; stable channel, aarch64 packages and the `v0.1.0` ISO release in phase 1; moving `callssh-pkgs` with the org in phase 0. README: roadmap section; phases are worked strictly in order.
+
 ### Fixed (found by tests/e2e)
 - Undo restores package files snapper misses (content changed, mtime kept): they are copied back from the pre snapshot.
 - `callssh update --dry-run` needs fakeroot (checkupdates); it is now in the base packages.

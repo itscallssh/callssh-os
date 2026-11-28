@@ -45,6 +45,7 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0008](adr/0008-rollback-by-subvolume-swap.md) Undo updates in place; roll back by swapping the root subvolume
 - [0009](adr/0009-update-journal.md) An update journal, recovered at boot
 - [0010](adr/0010-fallback-boot-entry.md) Boot the kernel from before the update while an update runs
+- [0011](adr/0011-three-repositories.md) Three repositories: source with the ISO, packages, the user's config
 
 Visual language: [DESIGN.md](DESIGN.md).
 

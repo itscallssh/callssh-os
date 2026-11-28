@@ -51,6 +51,26 @@ is a system with a core:
 | Chini / Lajvard themes with contrast tests, `callssh theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
 | Installer ISO (guided whole-disk install) | 🧪 alpha, VM only, see [ISO.md](docs/ISO.md) |
 
+## Roadmap
+
+We work through [ROADMAP.md](docs/ROADMAP.md) in order. A phase is finished
+only when every item on its checklist is ticked and its exit criterion is met;
+work on the next phase does not start before that.
+
+| Phase | Exit criterion | Release |
+|---|---|---|
+| 0 Foundation | CI green; specs reviewed; `callssh` org | 0.0.1 |
+| 1 Stable base | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
+| 2 Core + config | whole machine rebuilt from one file in a VM | 0.2 |
+| 3 Shell + palette | palette < 50 ms; shell idle < 150 MB | 0.3 |
+| 4 Projects | exact restore after reboot | 0.5 public beta |
+| 5 Experience | no common task needs a text editor | 0.8 |
+| 6 Launch | two releases with no critical bugs | 1.0 |
+
+Three repositories ([ADR 0011](docs/adr/0011-three-repositories.md)): this one
+(source, and the ISO as a release asset), `callssh-pkgs` (the signed pacman
+repository), and your own repository holding your `system.toml`.
+
 ## Try it (developers)
 
 ```sh

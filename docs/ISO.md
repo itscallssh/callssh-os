@@ -13,8 +13,10 @@ ls out/                      # callssh-YYYY.MM.DD-x86_64.iso and .sha256
 ```
 
 `build.sh` copies archiso's `releng` profile, adds the overlay in
-`iso/profile`, the callssh binary, `iso/rootfs` (files for the installed
-system) and Vazirmatn (checksum-pinned), then runs `mkarchiso`.
+`iso/profile`, builds the callssh package (`packaging/build-packages.sh`;
+what it installs and where: `packaging/stage.sh`, from `system/`) and adds
+Vazirmatn (checksum-pinned), then runs `mkarchiso`. The installer puts
+callssh into the new system with `pacman -U`, so pacman owns every file.
 
 ## Test in a VM (QEMU / virt-manager)
 

@@ -12,7 +12,7 @@ step 90 2-terminal
 $IPC toggle quick; step 60 3-quick-settings; $IPC close
 $IPC toggle power; step 60 4-power; $IPC close
 $IPC projects; step 60 5-projects; $IPC close
-CALLSSH_THEME=lajvard /usr/local/lib/callssh/setup-user >/dev/null 2>&1
+CALLSSH_THEME=lajvard /usr/lib/callssh/setup-user >/dev/null 2>&1
 step 90 6-lajvard
 $IPC toggle quick; step 60 7-lajvard-quick-settings; $IPC close
 qs log -p /usr/share/callssh/shell >"$D/quickshell.log" 2>&1

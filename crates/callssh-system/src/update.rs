@@ -619,7 +619,7 @@ const CORE: [(&str, &str); 4] = [
     ("/usr/bin/pacman", "pacman"),
     ("/usr/bin/snapper", "snapper"),
     ("/usr/lib/systemd/systemd", "systemd"),
-    ("/usr/local/bin/callssh", "callssh"),
+    ("/usr/bin/callssh", "callssh"),
 ];
 
 /// The desktop's programs. Checked when they were installed before the
@@ -1569,7 +1569,7 @@ mod tests {
         write(r, "etc/fstab", "# empty\n");
         {
             use std::os::unix::fs::PermissionsExt;
-            let p = r.join("usr/local/bin/callssh");
+            let p = r.join("usr/bin/callssh");
             assert!(std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).is_ok());
         }
         let s = Script::default()

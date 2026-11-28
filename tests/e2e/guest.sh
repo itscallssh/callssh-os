@@ -87,8 +87,6 @@ stage1() {
         btrfs subvolume delete /.snapshots >/dev/null &&
         mkdir -m 750 /.snapshots && mount /.snapshots &&
         pass "snapper config with @snapshots" || fail "snapper config with @snapshots"
-    install -Dm644 /root/e2e/95-callssh-boot-backup.hook /etc/pacman.d/hooks/95-callssh-boot-backup.hook
-    install -Dm644 /root/e2e/callssh.txt /etc/snapper/filters/callssh.txt
 
     # From here on pacman only sees the test repository.
     cp /etc/pacman.conf /etc/pacman.conf.alarm

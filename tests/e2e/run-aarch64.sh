@@ -42,11 +42,11 @@ prepare() {
     install -m644 "$INITRD" "$s/root/e2e/boot/initramfs-linux.img"
     python3 "$HERE/make_packages.py" "$s/root/e2e/pool" >/dev/null
     install -m755 "${E2E_GUEST:-$HERE/guest.sh}" "$s/root/e2e/guest.sh"
-    install -m644 "$ROOT/iso/rootfs/etc/pacman.d/hooks/95-callssh-boot-backup.hook" "$s/root/e2e/"
-    install -m644 "$ROOT/iso/rootfs/etc/snapper/filters/callssh.txt" "$s/root/e2e/"
-    install -m644 "$ROOT/iso/rootfs/etc/systemd/system/callssh-update-recover.service" "$s/etc/systemd/system/"
-    ln -sf ../callssh-update-recover.service "$s/etc/systemd/system/multi-user.target.wants/callssh-update-recover.service"
-    install -Dm755 "$BIN" "$s/usr/local/bin/callssh"
+    # callssh's files where its package puts them (packaging/stage.sh), and
+    # its recovery service enabled as the package's install script does.
+    "$ROOT/packaging/stage.sh" "$s" "$BIN"
+    ln -sf /usr/lib/systemd/system/callssh-update-recover.service \
+        "$s/etc/systemd/system/multi-user.target.wants/callssh-update-recover.service"
     install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"
     ln -sf ../e2e.service "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
     # The test writes to the serial console; a login prompt there would hang

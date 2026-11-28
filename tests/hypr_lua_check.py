@@ -22,8 +22,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUBS = os.path.join(ROOT, "tests/fixtures/hyprland-0.57.2-stubs.lua")
-SYSTEM = os.path.join(ROOT, "iso/rootfs/usr/share/callssh/hypr/callssh.lua")
-USER_SKEL = os.path.join(ROOT, "iso/rootfs/usr/local/share/callssh/skel/hypr/hyprland.lua")
+SYSTEM = os.path.join(ROOT, "system/usr/share/callssh/hypr/callssh.lua")
+USER_SKEL = os.path.join(ROOT, "system/usr/share/callssh/skel/hypr/hyprland.lua")
 
 
 def parse_stubs(text):

@@ -54,14 +54,14 @@ sys.exit(0 if end <= 40 * 1024**3 - 1024**2 else 1)
 PY
 
 # setup-user: needs a callssh binary (CALLSSH_BIN, or callssh on PATH).
-SETUP="$ROOT/iso/rootfs/usr/local/lib/callssh/setup-user"
+SETUP="$ROOT/system/usr/lib/callssh/setup-user"
 BIN=${CALLSSH_BIN:-$(command -v callssh || true)}
 if [[ -n $BIN && -x $BIN ]]; then
     h="$tmp/home"
     mkdir -p "$h/bin"
     ln -sf "$BIN" "$h/bin/callssh"
     su_run() { env -i HOME="$h" PATH="$h/bin:/usr/bin:/bin" XDG_CONFIG_HOME="$h/.config" \
-        CALLSSH_SKEL="$ROOT/iso/rootfs/usr/local/share/callssh/skel" CALLSSH_THEME="${1:-chini}" bash "$SETUP"; }
+        CALLSSH_SKEL="$ROOT/system/usr/share/callssh/skel" CALLSSH_THEME="${1:-chini}" bash "$SETUP"; }
     c="$h/.config"
     # An old install: mako and fuzzel configs written whole by callssh.
     mkdir -p "$c/mako" "$c/fuzzel"

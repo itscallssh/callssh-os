@@ -175,7 +175,9 @@ stage1() {
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
     systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
-    [[ $(pacman -Qqo /usr/bin/callssh 2>&1) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
+    # (stdout only: until the first update pacman warns that the [callssh]
+    # database is not downloaded yet)
+    [[ $(pacman -Qqo /usr/bin/callssh 2>/dev/null) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
         pass "callssh is installed as its package, every file intact" || fail "callssh package" "$(pacman -Qkk callssh 2>&1 | tail -n3)"
     id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"
     Hyprland --version >/dev/null 2>&1 && qs --version >/dev/null 2>&1 &&
@@ -187,15 +189,17 @@ stage1() {
     repo_installed
 
     # A real update from the Arch mirrors and the callssh repository. The
-    # callssh under test must stay (pacman never downgrades it; a newer
-    # published build would mean the rest of this test runs another one).
+    # callssh under test must stay: its pkgver counts the commits of the PR
+    # merge (full checkout), so it is never older than anything published
+    # from main; were it replaced, the rest of this test would run another
+    # build.
     local tested
-    tested=$(pacman -Q callssh 2>&1)
+    tested=$(pacman -Q callssh 2>/dev/null)
     o=$(out_of callssh update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
     repo_synced
-    [[ $(pacman -Q callssh 2>&1) == "$tested" ]] && pass "the callssh under test is still installed ($tested)" ||
+    [[ $(pacman -Q callssh 2>/dev/null) == "$tested" ]] && pass "the callssh under test is still installed ($tested)" ||
         fail "callssh under test replaced" "$tested -> $(pacman -Q callssh 2>&1)"
     [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
         pass "after the update the normal entry is the default again" || fail "fallback disarmed" "$(efivar LoaderEntryDefault)"

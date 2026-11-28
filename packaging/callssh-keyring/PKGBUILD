@@ -30,6 +30,10 @@ package() {
     GNUPGHOME=$home gpg --batch --export "$fpr" >"$pkgdir/usr/share/pacman/keyrings/callssh.gpg"
     printf '%s:4:\n' "$fpr" >"$pkgdir/usr/share/pacman/keyrings/callssh-trusted"
     : >"$pkgdir/usr/share/pacman/keyrings/callssh-revoked"
+    # When the key expires (seconds since 1970; empty: never), for
+    # `callssh doctor`: after that pacman refuses the repository.
+    GNUPGHOME=$home gpg --batch --with-colons --list-keys "$fpr" |
+        awk -F: '$1 == "pub" { print $7; exit }' >"$pkgdir/usr/share/pacman/keyrings/callssh.expires"
     chmod 644 "$pkgdir"/usr/share/pacman/keyrings/*
     rm -rf "$home"
 }

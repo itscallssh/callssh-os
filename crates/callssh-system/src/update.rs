@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! lock ─ journal clean? ─ checks ─ health before ─ copy /boot ─ journal
-//!   ─ pre snapshot ─ pacman -Syu ─ copy /boot ─ post snapshot
+//!   ─ pacman -Sy ─ pre snapshot ─ pacman -Su ─ copy /boot ─ post snapshot
 //!                                                     │
 //!                nothing changed ◄── unchanged? ──────┤
 //!                                                     ▼
@@ -137,12 +137,13 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         )));
     }
 
-    let mut pacman_args = vec!["-Syu"];
+    let mut pacman_args = vec!["-Su"];
     if opts.yes {
         pacman_args.push("--noconfirm");
     }
 
     if !opts.snapshot {
+        sync_databases(m)?;
         return unprotected(m, &pacman_args);
     }
 
@@ -155,6 +156,11 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         )));
     }
     check_space(m)?;
+    // The databases before anything is changed: a repository that cannot
+    // be reached, or is half way through publishing (database and signature
+    // from different moments), stops the update here, with nothing to undo.
+    // Then -Su upgrades from exactly these databases.
+    sync_databases(m)?;
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
     let desktop = present_desktop(m);
@@ -216,6 +222,45 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
             before: &before,
         },
     )
+}
+
+/// Tries to sync pacman's databases before giving up.
+const SYNC_ATTEMPTS: u32 = 3;
+/// Seconds between those tries: a publish of the callssh repository
+/// replaces its database and signature within this.
+const SYNC_RETRY_SECS: u64 = 20;
+
+fn pause(secs: u64) {
+    #[cfg(not(test))]
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+    #[cfg(test)]
+    let _ = secs;
+}
+
+/// `pacman -Sy`, tried again a little later when it fails.
+///
+/// # Errors
+///
+/// Fails when every try fails; nothing has been changed then.
+fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let mut code = 0;
+    for attempt in 1..=SYNC_ATTEMPTS {
+        code = m.exec.live("pacman", &["-Sy"])?;
+        if code == 0 {
+            return Ok(());
+        }
+        if attempt < SYNC_ATTEMPTS {
+            eprintln!(
+                "callssh: could not sync the package databases; trying again in {SYNC_RETRY_SECS}s ({attempt}/{SYNC_ATTEMPTS})"
+            );
+            pause(SYNC_RETRY_SECS);
+        }
+    }
+    Err(Error::Failed {
+        program: "pacman".into(),
+        code: Some(code),
+        stderr: "could not download the package databases: a repository is unreachable, or is being published right now and its database and signature do not match yet. Nothing was changed; try again in a few minutes".into(),
+    })
 }
 
 /// The update the user asked to run without snapshots: pacman, then a
@@ -832,7 +877,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     const PRE: &str = "snapper --no-dbus -c root create --type pre --print-number --cleanup-algorithm number --userdata important=yes --description callssh update";
-    const PACMAN: &str = "env SNAP_PAC_SKIP=y pacman -Syu --noconfirm";
+    const PACMAN: &str = "env SNAP_PAC_SKIP=y pacman -Su --noconfirm";
+    const SYNC: &str = "pacman -Sy";
     const DF: &str = "df --output=avail -B1 /";
     const PRUNE: [&str; 2] = [
         "snapper --no-dbus -c root set-config NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=10",
@@ -909,8 +955,13 @@ mod tests {
 
     /// The calls before pacman: free space, health before, the pre snapshot.
     fn begin(desktop: &[&str], pre: u32) -> Script {
-        healthy(Script::default().out(DF, "Avail\n53687091200\n"), desktop)
-            .out(PRE, &format!("{pre}\n"))
+        healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .out(SYNC, ""),
+            desktop,
+        )
+        .out(PRE, &format!("{pre}\n"))
     }
 
     fn phase(r: &Path) -> String {
@@ -1146,7 +1197,9 @@ mod tests {
         let r = t.path();
         executable(r, "usr/bin/Hyprland");
         let cp = snap_dbs(r, 30, Some(31));
-        let s = Script::default().out(DF, "Avail\n53687091200\n");
+        let s = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .out(SYNC, "");
         let s = healthy(s, &["Hyprland"])
             .out(PRE, "30\n")
             .code(PACMAN, 0)
@@ -1272,7 +1325,7 @@ mod tests {
     fn declined_upgrade_changes_nothing() {
         let Some(t) = setup() else { return };
         let s = begin(&[], 50)
-            .code("env SNAP_PAC_SKIP=y pacman -Syu", 1)
+            .code("env SNAP_PAC_SKIP=y pacman -Su", 1)
             .out(&post(50), "51\n")
             .out("snapper --no-dbus -c root status 50..51", "");
         let m = machine(t.path(), s);
@@ -1294,8 +1347,13 @@ mod tests {
     #[test]
     fn a_failed_pre_snapshot_changes_nothing() {
         let Some(t) = setup() else { return };
-        let s = healthy(Script::default().out(DF, "Avail\n53687091200\n"), &[])
-            .fail(PRE, "No space left on device");
+        let s = healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .out(SYNC, ""),
+            &[],
+        )
+        .fail(PRE, "No space left on device");
         let m = machine(t.path(), s);
         assert!(run(&m, opts()).is_err());
         assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
@@ -1341,6 +1399,50 @@ mod tests {
         let m = machine(r, Script::default().out(DF, "Avail\n104857600\n"));
         assert!(matches!(run(&m, opts()), Err(Error::NoSpace(_))));
         assert!(m.exec.done());
+    }
+
+    #[test]
+    fn an_unreachable_repository_stops_before_anything_changes() {
+        let Some(tmp) = setup() else { return };
+        let root = tmp.path();
+        let script = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .code(SYNC, 1)
+            .code(SYNC, 1)
+            .code(SYNC, 1);
+        let m = machine(root, script);
+        let e = run(&m, opts());
+        assert!(
+            matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
+            "{e:?}"
+        );
+        // three tries, and no snapshot, journal or pacman -Su after them
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(m.exec.seen().len(), 4, "{:?}", m.exec.seen());
+        assert!(!root.join("var/lib/callssh/update/journal").exists());
+    }
+
+    #[test]
+    fn a_repository_being_published_is_tried_again() {
+        let Some(tmp) = setup() else { return };
+        let root = tmp.path();
+        let script = healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .code(SYNC, 1)
+                .out(SYNC, ""),
+            &[],
+        )
+        .out(PRE, "7\n");
+        let m = machine(root, script);
+        // It got past the sync to the pre snapshot (the script ends there).
+        let _ = run(&m, opts());
+        assert!(
+            m.exec.seen().iter().any(|c| c.starts_with("snapper")),
+            "{:?}",
+            m.exec.seen()
+        );
+        assert_eq!(m.exec.seen().iter().filter(|c| *c == SYNC).count(), 2);
     }
 
     #[test]

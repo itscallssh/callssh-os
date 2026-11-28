@@ -76,6 +76,18 @@ expect 0 "in front of enabled testing repositories too" test "$(first_repo "$tmp
 printf '[options]\n' >"$tmp/nocore.conf"
 expect 1 "refuses a pacman.conf without [core]" bash "$REPOSH" "$tmp/nocore.conf"
 expect 0 "and leaves it alone" test "$(cat "$tmp/nocore.conf")" = "[options]"
+bash "$REPOSH" --channel stable "$pc" >/dev/null
+expect 0 "a channel change rewrites the section" grep -q '^Server = .*/stable$' "$pc"
+expect 0 "and keeps one [callssh]" test "$(grep -c '^\[callssh\]$' "$pc")" = 1
+expect 1 "with no testing server left" grep -q '^Server = .*/testing$' "$pc"
+expect 0 "and still first" test "$(first_repo "$pc")" = "[callssh]"
+# The unmarked section an earlier installer wrote is replaced by the marked one.
+printf '[options]\n\n# callssh OS packages, signed (key: callssh-keyring). Added by the callssh\n# installer, in front of the Arch repositories so its packages win.\n[callssh]\nSigLevel = Required DatabaseRequired\nServer = https://example.invalid/testing\n\n[core]\nInclude = x\n' >"$tmp/old.conf"
+bash "$REPOSH" "$tmp/old.conf" >/dev/null
+expect 0 "an old unmarked section is replaced" grep -q '^# BEGIN callssh repository' "$tmp/old.conf"
+expect 0 "only once" test "$(grep -c '^\[callssh\]$' "$tmp/old.conf")" = 1
+expect 1 "with its old server gone" grep -q 'example.invalid' "$tmp/old.conf"
+expect 1 "and its old comments" grep -q 'Added by the callssh' "$tmp/old.conf"
 expect 1 "needs a file" bash "$REPOSH"
 expect 0 "--print" bash "$REPOSH" --print
 

@@ -203,17 +203,28 @@ run_archinstall() {
 # twice.
 post_install() {
     say "Adding callssh..."
-    local pkg
+    local pkg kr
     pkg=$(compgen -G "$SHARE/pkgs/callssh-[0-9]*.pkg.tar.*" | head -n1)
     [[ -n $pkg ]] || die "the callssh package is missing from this ISO"
+    kr=$(compgen -G "$SHARE/pkgs/callssh-keyring-*.pkg.tar.*" | head -n1)
+    [[ -n $kr ]] || die "the callssh-keyring package is missing from this ISO"
     install -Dm644 -- "$pkg" "$MNT/var/tmp/$(basename -- "$pkg")"
-    arch-chroot "$MNT" pacman -U --noconfirm --needed "/var/tmp/$(basename -- "$pkg")"
-    rm -f -- "$MNT/var/tmp/$(basename -- "$pkg")"
-    local qkk
-    if ! qkk=$(arch-chroot "$MNT" pacman -Qkk callssh 2>&1); then
-        printf '%s\n' "$qkk" >&2
-        die "the callssh package did not install cleanly"
-    fi
+    install -Dm644 -- "$kr" "$MNT/var/tmp/$(basename -- "$kr")"
+    # The keyring makes pacman trust the key that signs the callssh
+    # repository (its install script runs pacman-key --populate callssh).
+    arch-chroot "$MNT" pacman -U --noconfirm --needed \
+        "/var/tmp/$(basename -- "$kr")" "/var/tmp/$(basename -- "$pkg")"
+    rm -f -- "$MNT/var/tmp/$(basename -- "$pkg")" "$MNT/var/tmp/$(basename -- "$kr")"
+    local qkk p
+    for p in callssh callssh-keyring; do
+        if ! qkk=$(arch-chroot "$MNT" pacman -Qkk "$p" 2>&1); then
+            printf '%s\n' "$qkk" >&2
+            die "the $p package did not install cleanly"
+        fi
+    done
+    # From now on the system gets callssh from the signed repository
+    # (packaging/repo.conf): the next `callssh update` syncs it.
+    bash "$SHARE/packaging/pacman-repo.sh" "$MNT/etc/pacman.conf"
     # Fonts that are not in the Arch repos (Vazirmatn).
     cp -rT -- "$SHARE/rootfs" "$MNT"
     # Snapper. archinstall skips this when it reads the layout from a config

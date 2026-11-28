@@ -38,7 +38,19 @@ canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
 # A systemd-boot EFI variable as text (4 attribute bytes, then UTF-16LE).
 efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/firmware/efi/efivars/$1-$EFI_GUID" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
 
+esp_state() { # what is on the EFI partition, for the log
+    {
+        echo "--- ESP ($1)"
+        ls -la /boot /boot/loader/entries /boot/callssh-fallback 2>&1
+        for e in /boot/loader/entries/callssh-fallback*.conf; do [[ -f $e ]] && { echo "## $e"; cat "$e"; }; done
+        bootctl list --no-pager 2>&1 | head -n 40
+    } >>"$STATE/log"
+}
+
 publish() { # the [e2e] repository offers exactly this canary version
+    # pacman skips a database no newer than its copy (second resolution):
+    # two publishes in one second would look like no change.
+    sleep 2
     rm -f "$REPO"/*
     cp "$POOL/e2e-canary-$1-1-any.pkg.tar.gz" "$REPO/"
     repo-add -q "$REPO/e2e.db.tar.gz" "$REPO"/e2e-canary-*.pkg.tar.gz
@@ -172,6 +184,7 @@ stage2() {
     [[ ! -e /boot/initramfs-linux.img ]] && pass "J the normal entry cannot boot now (no initramfs)" || fail "J canary 5"
     [[ -e /boot/callssh-fallback/armed && $(efivar LoaderEntryDefault) == callssh-fallback-*.conf ]] &&
         pass "J the fallback entry is the default while pacman runs" || fail "J fallback armed" "$(efivar LoaderEntryDefault)"
+    esp_state "J, page cache, just before the power cut"
     sync "$STATE/log"
     say "E2E-STAGE-DONE 2"
     echo 1 >/proc/sys/kernel/sysrq
@@ -181,6 +194,7 @@ stage2() {
 
 stage3() {
     say "boot 3: after the power cut"
+    esp_state "boot 3, as it came back from the disk"
     [[ $(efivar LoaderEntrySelected) == callssh-fallback-*.conf ]] &&
         pass "K the machine booted the fallback entry" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
     local j

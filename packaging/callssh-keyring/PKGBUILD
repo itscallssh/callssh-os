@@ -1,0 +1,35 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# callssh OS: the key pacman trusts for the callssh repository. Built from
+# this checkout like the callssh package (packaging/build-packages.sh).
+
+pkgname=callssh-keyring
+pkgver=20261128
+pkgrel=1
+pkgdesc="callssh OS: the signing key of the callssh package repository"
+arch=(any)
+url="https://github.com/itscallssh/callssh-os"
+license=(GPL-3.0-only)
+depends=(pacman)
+makedepends=(gnupg)
+install=callssh-keyring.install
+
+package() {
+    local here fpr
+    here=$(cd "$startdir" && pwd)
+    fpr=$(sed -nE 's/^REPO_KEY_FPR=([0-9A-F]{40})$/\1/p' "$here/../repo.conf")
+    [[ -n $fpr ]] || { echo "no REPO_KEY_FPR in repo.conf" >&2; return 1; }
+    local home
+    home=$(mktemp -d)
+    GNUPGHOME=$home gpg --batch --quiet --import "$here/callssh.asc"
+    # The file must hold exactly the key repo.conf names.
+    GNUPGHOME=$home gpg --batch --with-colons --list-keys | grep -qx "fpr:::::::::$fpr:" || {
+        echo "callssh.asc is not the key $fpr" >&2
+        return 1
+    }
+    install -d "$pkgdir/usr/share/pacman/keyrings"
+    GNUPGHOME=$home gpg --batch --export "$fpr" >"$pkgdir/usr/share/pacman/keyrings/callssh.gpg"
+    printf '%s:4:\n' "$fpr" >"$pkgdir/usr/share/pacman/keyrings/callssh-trusted"
+    : >"$pkgdir/usr/share/pacman/keyrings/callssh-revoked"
+    chmod 644 "$pkgdir"/usr/share/pacman/keyrings/*
+    rm -rf "$home"
+}

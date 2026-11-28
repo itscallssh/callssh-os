@@ -47,7 +47,7 @@ jobs:
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
       - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh
       - run: shellcheck iso/build.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/callssh-install system/usr/lib/callssh/*
-      - run: shellcheck -x packaging/*.sh packaging/callssh/PKGBUILD packaging/callssh/callssh.install
+      - run: shellcheck -x -P packaging packaging/*.sh packaging/callssh/PKGBUILD packaging/callssh/callssh.install
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
 
@@ -68,6 +68,17 @@ jobs:
       # The package: build it with makepkg, install it, and check that
       # pacman owns every file and the recovery service is enabled.
       - run: bash tests/package_test.sh
+
+  repo:
+    name: Signed package repository (throwaway key)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel rust git python pacman-contrib
+      - uses: actions/checkout@v4
+      # Install from a signed repository; refuse a changed package, a changed
+      # database, an unsigned package and an untrusted key.
+      - run: bash tests/repo_test.sh
 
   shell-qml:
     name: Quickshell shell (QML parse, offscreen start)

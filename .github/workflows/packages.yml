@@ -1,0 +1,51 @@
+name: Packages
+
+# Build, sign and publish the callssh packages to the testing channel of
+# the callssh repository (packaging/repo.conf): after CI passed on main, or
+# by hand. Promotion to stable is a separate, gated step (ADR 0004).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-publish   # one publisher at a time: the database is read-modify-write
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to testing
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel rust git jq pacman-contrib gnupg curl
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0   # pkgver counts commits, so versions only go up
+      - name: Import the signing key
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: |
+          set -eu
+          [ -n "$KEY" ] || { echo "::error::the PKG_SIGNING_KEY secret is missing"; exit 1; }
+          printf '%s\n' "$KEY" | gpg --batch --import
+          . packaging/repo.conf
+          gpg --batch --list-secret-keys "$REPO_KEY_FPR" >/dev/null ||
+            { echo "::error::PKG_SIGNING_KEY is not the key $REPO_KEY_FPR named in packaging/repo.conf"; exit 1; }
+      - run: bash packaging/build-packages.sh out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
+          . packaging/repo.conf
+          KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh testing out/*.pkg.tar.zst

@@ -61,7 +61,7 @@ cp -r "$ROOT/installer" "$S/installer"
 # the same binary (packaging/build-packages.sh; files: packaging/stage.sh).
 say "building the callssh package"
 "$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN"
-compgen -G "$S/pkgs/callssh-*.pkg.tar.*" >/dev/null || die "no callssh package was built"
+compgen -G "$S/pkgs/callssh-[0-9]*.pkg.tar.*" >/dev/null || die "no callssh package was built"
 
 say "fetching Vazirmatn (OFL-1.1)"
 zip="$WORK/vazirmatn.zip"

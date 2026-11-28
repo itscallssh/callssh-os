@@ -179,12 +179,30 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)?;
-        std::fs::File::open(dir)?.sync_all()
+        settle_rename(path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result.map_err(io_err(path))
+}
+
+/// Make a rename to `path` durable: fsync the file under its new name, then
+/// its directory.
+///
+/// The file fsync matters on FAT (the EFI partition): there the rename
+/// writes the new directory entry with size 0 and no first cluster, and the
+/// real values are only written with the file's inode. Syncing just the
+/// directory leaves an empty file after a power cut (found by
+/// tests/e2e/iso-x86_64.sh).
+///
+/// # Errors
+///
+/// Fails when the file or its directory cannot be opened or synced.
+pub(crate) fn settle_rename(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()?;
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("/"));
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// UTC time as `YYYYMMDDTHHMMSSZ`, for names that sort by time.

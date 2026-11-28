@@ -56,9 +56,11 @@ fn copy_durable(from: &Path, to: &Path) -> Result<(), Error> {
         let _ = std::fs::remove_file(&tmp);
     }
     done.map_err(io_err(to))?;
-    // The rename lives in the directory: without this, a crash can leave
-    // the old name on disk (on FAT, pointing at clusters already freed).
-    sync_dir(to.parent().unwrap_or(Path::new("/")))
+    // The rename lives in the directory, and on FAT the size and first
+    // cluster only reach the new entry with the file's own sync: without
+    // both, a crash leaves the old name (pointing at freed clusters) or an
+    // empty file.
+    crate::settle_rename(to).map_err(io_err(to))
 }
 
 /// Copy `from` to the temp file beside `to`, synced and checked, and
@@ -313,6 +315,7 @@ pub fn restore_from<E: Exec>(m: &Machine<E>, source: &Path) -> Result<Vec<String
     for (tmp, to) in &staged {
         crate::fail_point("boot.restore:install")?;
         std::fs::rename(tmp, to).map_err(io_err(to))?;
+        crate::settle_rename(to).map_err(io_err(to))?;
     }
     let referenced: std::collections::BTreeSet<String> =
         entry_files(&boot).into_iter().map(|(_, f)| f).collect();

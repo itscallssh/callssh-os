@@ -26,7 +26,13 @@ from its contents (`<hash>-<name>`), is synced with its directory, and an
 identical file is reused, never rewritten; the entry is written under a new
 name the same way, then made the default, and only after that are older
 copies and entries deleted (entries first, so no entry points at a deleted
-file). Every copy elsewhere also syncs its directory after the rename. When the update ends, verified or
+file). Every copy elsewhere also syncs its directory after the rename.
+
+A second power-cut run then found the copies present but empty (0 bytes):
+on FAT a rename writes the new directory entry with size 0 and no first
+cluster, and the real values only reach it when the file's inode is
+written. So after every rename the file is synced under its new name,
+then its directory (`settle_rename`). When the update ends, verified or
 undone, `bootctl set-default ""` makes the normal entry the default again.
 If the undo fails, the fallback stays the default.
 

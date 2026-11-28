@@ -83,7 +83,7 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
         let _ = std::fs::remove_file(&tmp);
         return Err(crate::io_err(to)(e));
     }
-    Ok(())
+    crate::settle_rename(to).map_err(crate::io_err(to))
 }
 
 /// The name of an entry file: `callssh-fallback-<hash>.conf`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs inside the callssh live ISO (archiso's script= boot parameter):
+# Runs inside the simurvan live ISO (archiso's script= boot parameter):
 # install unattended to /dev/vda, then leave the test for the installed
 # system to run at its first boot. See iso-x86_64.sh.
 set -uo pipefail
@@ -11,7 +11,7 @@ curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
 curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }
 
 t0=$(date +%s)
-if ! callssh-install --answers /root/answers; then
+if ! simurvan-install --answers /root/answers; then
     say "FAIL install"
     poweroff
 fi

@@ -2,7 +2,7 @@
 
 ![Chini concept (AI-generated mood image, not a screenshot)](assets/chini-concept.png)
 
-callssh OS does not look like a tiling setup with a status bar, and it does
+Simurvan does not look like a tiling setup with a status bar, and it does
 not imitate macOS or Windows. Its language comes from Persian blue-and-white
 porcelain (*chini*) and cobalt tilework (*kashi*): milky glaze, cobalt ink,
 a thread of turquoise, and geometric patterns.
@@ -73,7 +73,7 @@ and windows.
 | danger | `#B3261E` | `#FF8577` | |
 
 Every text token reaches **WCAG AA 4.5:1** on base, surface and raised. This
-is enforced by tests in `crates/callssh-theme`; a theme that fails does not
+is enforced by tests in `crates/simurvan-theme`; a theme that fails does not
 build.
 
 ## Type

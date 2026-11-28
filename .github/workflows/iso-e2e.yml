@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - crates/callssh-system/**
-      - crates/callssh-cli/**
+      - crates/simurvan-system/**
+      - crates/simurvan-cli/**
       - iso/**
       - installer/**
       - system/**
@@ -36,12 +36,12 @@ jobs:
       - run: pacman -Syu --noconfirm --needed archiso base-devel rust git file libarchive
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # pkgver counts commits: the ISO's callssh must not look older than the published one
+          fetch-depth: 0   # pkgver counts commits: the ISO's simurvan must not look older than the published one
       - run: bash iso/build.sh --out out
       - uses: actions/upload-artifact@v4
         with:
           name: iso-under-test
-          path: out/callssh-*.iso
+          path: out/simurvan-*.iso
           retention-days: 3
           compression-level: 0
 
@@ -71,7 +71,7 @@ jobs:
           path: iso-out
       - run: python3 tests/e2e/make_packages.py --no-qs /tmp/pool
       - name: Run the test
-        run: tests/e2e/iso-x86_64.sh iso-out/callssh-*.iso /tmp/pool /tmp/iso-e2e
+        run: tests/e2e/iso-x86_64.sh iso-out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
       - if: always()
         uses: actions/upload-artifact@v4
         with:

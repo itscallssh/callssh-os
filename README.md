@@ -1,6 +1,6 @@
 <div align="center">
 
-# callssh OS
+# Simurvan
 
 **The system that remembers your work.**
 
@@ -23,7 +23,7 @@ designed around one rule: *it never breaks.*
 
 ## Why
 
-Most opinionated Linux setups are a beautiful collection of dotfiles. callssh OS
+Most opinionated Linux setups are a beautiful collection of dotfiles. Simurvan
 is a system with a core:
 
 - **Project workspaces.** One key brings back a project exactly as you left it:
@@ -34,21 +34,21 @@ is a system with a core:
   on a new laptop with one command.
 - **Updates you can't be afraid of.** Every update is preceded by a btrfs
   snapshot, checked after it lands, and rolled back automatically if it fails.
-  Packages come from a tested callssh repository, not straight from upstream.
+  Packages come from a tested simurvan repository, not straight from upstream.
 
 ## What works today
 
 | Component | State |
 |---|---|
-| `callssh config check / init / path` | ✅ working, tested |
-| `callssh doctor` (read-only health checks) | ✅ working, tested |
+| `simurvan config check / init / path` | ✅ working, tested |
+| `simurvan doctor` (read-only health checks) | ✅ working, tested |
 | Installer preflight checks and resumable step runner | ✅ working, tested |
 | Installer base steps (packages, snapper) | 🧪 alpha, VM only; `--dry-run` proven on a real install in CI |
-| `callssh update` / `rollback` (snapshot, health check, automatic undo, power-cut recovery) | 🧪 alpha, proven in VM tests, see [ROLLBACK.md](docs/ROLLBACK.md) |
-| callssh as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
-| `callssh apply` | ⏳ phase 2 |
+| `simurvan update` / `rollback` (snapshot, health check, automatic undo, power-cut recovery) | 🧪 alpha, proven in VM tests, see [ROLLBACK.md](docs/ROLLBACK.md) |
+| simurvan as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
+| `simurvan apply` | ⏳ phase 2 |
 | Shell, palette, project workspaces | ⏳ phases 3–4 |
-| Chini / Lajvard themes with contrast tests, `callssh theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
+| Chini / Lajvard themes with contrast tests, `simurvan theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
 | Installer ISO (guided whole-disk install) | 🧪 alpha, VM only, see [ISO.md](docs/ISO.md) |
 
 ## Roadmap
@@ -59,7 +59,7 @@ work on the next phase does not start before that.
 
 | Phase | Exit criterion | Release |
 |---|---|---|
-| 0 Foundation | CI green; specs reviewed; `callssh` org | 0.0.1 |
+| 0 Foundation | CI green; specs reviewed; `simurvan` org | 0.0.1 |
 | 1 Stable base | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
 | 2 Core + config | whole machine rebuilt from one file in a VM | 0.2 |
 | 3 Shell + palette | palette < 50 ms; shell idle < 150 MB | 0.3 |
@@ -68,17 +68,17 @@ work on the next phase does not start before that.
 | 6 Launch | two releases with no critical bugs | 1.0 |
 
 Three repositories ([ADR 0011](docs/adr/0011-three-repositories.md)): this one
-(source, and the ISO as a release asset), `callssh-pkgs` (the signed pacman
+(source, and the ISO as a release asset), `simurlabs/pkgs` (the signed pacman
 repository), and your own repository holding your `system.toml`.
 
 ## Try it (developers)
 
 ```sh
-git clone https://github.com/callssh/os && cd os
+git clone https://github.com/simurlabs/os && cd os
 cargo build --release
-./target/release/callssh doctor
-./target/release/callssh config init
-./target/release/callssh config check
+./target/release/simurvan doctor
+./target/release/simurvan config init
+./target/release/simurvan config check
 
 # On a fresh Arch VM (UEFI, btrfs root):
 ./installer/install.sh --dry-run
@@ -87,9 +87,9 @@ cargo build --release
 ## Getting the ISO
 
 The ISO is built by GitHub Actions ([iso.yml](.github/workflows/iso.yml)):
-open **Actions → ISO → Run workflow** and download the `callssh-iso` artifact,
+open **Actions → ISO → Run workflow** and download the `simurvan-iso` artifact,
 or push a `v*` tag to attach the ISO to a release. Moving the repository to
-the `callssh` organization is covered in [docs/ORGANIZATION.md](docs/ORGANIZATION.md).
+the `simurvan` organization is covered in [docs/ORGANIZATION.md](docs/ORGANIZATION.md).
 
 ## Requirements
 

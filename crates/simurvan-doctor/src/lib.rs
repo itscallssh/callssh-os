@@ -1,0 +1,412 @@
+//! Read-only health checks.
+//!
+//! Every check reads the machine through a [`Host`], never through global
+//! paths directly. Tests build a fake root in a temp dir; production uses
+//! [`Host::system`]. Checks never modify anything, so `simurvan doctor` is
+//! always safe to run, including from installers and CI.
+
+use simurvan_config::Severity as ConfigSeverity;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+mod repo_key;
+mod system_files;
+
+/// Where checks look. `root` is prefixed to every absolute path read, and
+/// `path_dirs` replaces `$PATH` for binary lookups.
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub root: PathBuf,
+    pub path_dirs: Vec<PathBuf>,
+    pub config_path: Option<PathBuf>,
+}
+
+impl Host {
+    /// The real machine.
+    pub fn system() -> Self {
+        let path_dirs = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        Self {
+            root: PathBuf::from("/"),
+            path_dirs,
+            config_path: simurvan_config::default_path(),
+        }
+    }
+
+    pub(crate) fn path(&self, abs: &str) -> PathBuf {
+        self.root.join(abs.trim_start_matches('/'))
+    }
+
+    pub(crate) fn read(&self, abs: &str) -> Option<String> {
+        std::fs::read_to_string(self.path(abs)).ok()
+    }
+
+    fn has_binary(&self, name: &str) -> bool {
+        self.path_dirs.iter().any(|d| is_executable(&d.join(name)))
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResult {
+    pub id: &'static str,
+    pub status: Status,
+    pub summary: String,
+    /// What to do about it. Empty for passing checks.
+    pub hint: String,
+}
+
+impl fmt::Display for CheckResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tag = match self.status {
+            Status::Pass => " ok ",
+            Status::Warn => "warn",
+            Status::Fail => "FAIL",
+        };
+        write!(f, "[{tag}] {:<14} {}", self.id, self.summary)?;
+        if !self.hint.is_empty() {
+            write!(f, "\n       {:<14} -> {}", "", self.hint)?;
+        }
+        Ok(())
+    }
+}
+
+fn pass(id: &'static str, summary: impl Into<String>) -> CheckResult {
+    CheckResult {
+        id,
+        status: Status::Pass,
+        summary: summary.into(),
+        hint: String::new(),
+    }
+}
+
+fn warn(id: &'static str, summary: impl Into<String>, hint: impl Into<String>) -> CheckResult {
+    CheckResult {
+        id,
+        status: Status::Warn,
+        summary: summary.into(),
+        hint: hint.into(),
+    }
+}
+
+fn fail(id: &'static str, summary: impl Into<String>, hint: impl Into<String>) -> CheckResult {
+    CheckResult {
+        id,
+        status: Status::Fail,
+        summary: summary.into(),
+        hint: hint.into(),
+    }
+}
+
+/// Run every check in a fixed order.
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub fn run_all(host: &Host) -> Vec<CheckResult> {
+    vec![
+        check_os(host),
+        check_uefi(host),
+        check_root_fs(host),
+        check_rollback_layout(host),
+        check_update(host),
+        check_binary(
+            host,
+            "pacman",
+            "pacman",
+            Status::Fail,
+            "Simurvan requires Arch Linux's pacman",
+        ),
+        check_binary(
+            host,
+            "snapper",
+            "snapper",
+            Status::Fail,
+            "install it: sudo pacman -S snapper",
+        ),
+        check_binary(
+            host,
+            "hyprland",
+            "Hyprland",
+            Status::Warn,
+            "install it: sudo pacman -S hyprland",
+        ),
+        check_binary(
+            host,
+            "quickshell",
+            "quickshell",
+            Status::Warn,
+            "install it from the simurvan repo (phase 1)",
+        ),
+        check_config(host),
+        system_files::check(host, host.root == Path::new("/")),
+        repo_key::check(host, now_unix()),
+    ]
+}
+
+/// The worst status in a report; drives the process exit code.
+pub fn overall(results: &[CheckResult]) -> Status {
+    results
+        .iter()
+        .map(|r| r.status)
+        .max()
+        .unwrap_or(Status::Pass)
+}
+
+/// Parse `/etc/os-release` into its `ID` and `ID_LIKE` values.
+fn os_ids(text: &str) -> (Option<String>, Vec<String>) {
+    let mut id = None;
+    let mut like = Vec::new();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_matches('"').trim_matches('\'');
+        match k.trim() {
+            "ID" => id = Some(v.to_string()),
+            "ID_LIKE" => like = v.split_whitespace().map(str::to_string).collect(),
+            _ => {}
+        }
+    }
+    (id, like)
+}
+
+fn check_os(host: &Host) -> CheckResult {
+    let Some(text) = host.read("/etc/os-release") else {
+        return fail(
+            "os",
+            "cannot read /etc/os-release",
+            "is this a Linux system?",
+        );
+    };
+    match os_ids(&text) {
+        (Some(id), _) if id == "arch" => pass("os", "Arch Linux"),
+        (Some(id), like) if like.iter().any(|l| l == "arch") => warn(
+            "os",
+            format!("Arch-based ({id})"),
+            "only plain Arch Linux is tested; derivatives may differ",
+        ),
+        (id, _) => fail(
+            "os",
+            format!("not Arch Linux ({})", id.as_deref().unwrap_or("unknown")),
+            "Simurvan installs on Arch Linux only",
+        ),
+    }
+}
+
+fn check_uefi(host: &Host) -> CheckResult {
+    if host.path("/sys/firmware/efi").is_dir() {
+        pass("uefi", "booted in UEFI mode")
+    } else {
+        fail(
+            "uefi",
+            "not booted in UEFI mode",
+            "enable UEFI in firmware settings; legacy BIOS is not supported",
+        )
+    }
+}
+
+/// Find the filesystem type mounted at `/` from a mounts table. The last
+/// matching line wins, as in the kernel's view.
+fn root_fstype(mounts: &str) -> Option<String> {
+    mounts.lines().rev().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let _dev = f.next()?;
+        let mnt = f.next()?;
+        let ty = f.next()?;
+        (mnt == "/").then(|| ty.to_string())
+    })
+}
+
+fn check_root_fs(host: &Host) -> CheckResult {
+    let Some(mounts) = host
+        .read("/proc/self/mounts")
+        .or_else(|| host.read("/proc/mounts"))
+    else {
+        return fail(
+            "root-fs",
+            "cannot read the mount table",
+            "is /proc mounted?",
+        );
+    };
+    match root_fstype(&mounts).as_deref() {
+        Some("btrfs") => pass("root-fs", "/ is btrfs"),
+        Some(other) => fail(
+            "root-fs",
+            format!("/ is {other}, not btrfs"),
+            "snapshots and rollback need a btrfs root; reinstall with btrfs",
+        ),
+        None => fail(
+            "root-fs",
+            "no filesystem mounted at /",
+            "check /proc/self/mounts",
+        ),
+    }
+}
+
+/// `simurvan update` and `simurvan rollback` need `@` at `/` and the separate
+/// `@snapshots` at `/.snapshots`, mounted by name (see simurvan-system's
+/// layout module). Only checked on a btrfs root; `root-fs` covers the rest.
+fn check_rollback_layout(host: &Host) -> CheckResult {
+    let mounts = host
+        .read("/proc/self/mounts")
+        .or_else(|| host.read("/proc/mounts"))
+        .unwrap_or_default();
+    if root_fstype(&mounts).as_deref() != Some("btrfs") {
+        return warn("rollback", "not checked: / is not btrfs", "see root-fs");
+    }
+    let m = simurvan_system::Machine {
+        root: host.root.clone(),
+        exec: simurvan_system::System,
+    };
+    match simurvan_system::layout::check(&m) {
+        Ok(l) => pass(
+            "rollback",
+            format!(
+                "@ and @snapshots on {}: updates and rollback are safe",
+                l.device
+            ),
+        ),
+        Err(e) => fail(
+            "rollback",
+            e.to_string(),
+            "simurvan update and rollback refuse to run until this is fixed (the ISO installer sets it up)",
+        ),
+    }
+}
+
+/// The update journal: an update cut off by a crash must be finished
+/// before anything else changes the system; the snapper filter must exist
+/// or updates refuse to run.
+fn check_update(host: &Host) -> CheckResult {
+    use simurvan_system::journal;
+    let m = simurvan_system::Machine {
+        root: host.root.clone(),
+        exec: simurvan_system::System,
+    };
+    match journal::read(&m) {
+        Err(e) => {
+            return fail(
+                "update",
+                format!("the update journal is unreadable: {e}"),
+                format!(
+                    "check `simurvan rollback --list`, then remove {}",
+                    journal::PATH
+                ),
+            );
+        }
+        Ok(Some(j)) if !j.phase.is_finished() => {
+            return fail(
+                "update",
+                format!("an update was cut off ({})", j.phase),
+                "sudo simurvan update --recover",
+            );
+        }
+        Ok(_) => {}
+    }
+    if !journal::filter_installed(&m) {
+        return fail(
+            "update",
+            format!("{} is missing", journal::FILTER),
+            "simurvan update refuses to run without it: reinstall the simurvan system files (installer/install.sh)",
+        );
+    }
+    pass("update", "no unfinished update; snapper filter in place")
+}
+
+fn check_binary(
+    host: &Host,
+    id: &'static str,
+    bin: &str,
+    missing: Status,
+    hint: &str,
+) -> CheckResult {
+    if host.has_binary(bin) {
+        pass(id, format!("{bin} found"))
+    } else {
+        CheckResult {
+            id,
+            status: missing,
+            summary: format!("{bin} not found"),
+            hint: hint.to_string(),
+        }
+    }
+}
+
+fn check_config(host: &Host) -> CheckResult {
+    let Some(path) = &host.config_path else {
+        return warn("config", "no config location ($HOME unset)", "set $HOME");
+    };
+    if !path.exists() {
+        return warn(
+            "config",
+            format!("{} does not exist", path.display()),
+            "create it: simurvan config init",
+        );
+    }
+    match simurvan_config::load(path) {
+        Ok(l) if l.warnings.is_empty() => pass("config", format!("{} is valid", path.display())),
+        Ok(l) => warn(
+            "config",
+            format!(
+                "{} is valid with {} warning(s)",
+                path.display(),
+                l.warnings.len()
+            ),
+            "see: simurvan config check",
+        ),
+        Err(simurvan_config::ConfigError::Invalid { diagnostics, .. }) => fail(
+            "config",
+            format!(
+                "{} has {} error(s)",
+                path.display(),
+                diagnostics
+                    .iter()
+                    .filter(|d| d.severity == ConfigSeverity::Error)
+                    .count()
+            ),
+            "see: simurvan config check",
+        ),
+        Err(e) => fail("config", e.to_string(), "see: simurvan config check"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_release_parsing() {
+        let (id, like) = os_ids("NAME=\"EndeavourOS\"\nID=endeavouros\nID_LIKE=\"arch\"\n");
+        assert_eq!(id.as_deref(), Some("endeavouros"));
+        assert_eq!(like, vec!["arch"]);
+    }
+
+    #[test]
+    fn root_fstype_last_wins() {
+        let m = "rootfs / rootfs rw 0 0\n/dev/nvme0n1p2 / btrfs rw,subvol=/@ 0 0\nproc /proc proc rw 0 0\n";
+        assert_eq!(root_fstype(m).as_deref(), Some("btrfs"));
+        assert_eq!(root_fstype("proc /proc proc rw 0 0\n"), None);
+    }
+}

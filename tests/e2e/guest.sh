@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
-# End-to-end test of `callssh update` and `callssh rollback`, run inside a
+# End-to-end test of `simurvan update` and `simurvan rollback`, run inside a
 # disposable Arch Linux VM on real btrfs, snapper and pacman. Started at boot
 # by e2e.service; state lives in /var/log/e2e (the @log subvolume), which a
 # rollback of @ does not touch. Prints "E2E: PASS|FAIL <name>" lines to the
@@ -66,7 +66,7 @@ finish() {
 }
 
 stage1() {
-    say "stage 1: set up the machine as the callssh installer would"
+    say "stage 1: set up the machine as the simurvan installer would"
     pacman-key --init >/dev/null 2>&1
     pacman-key --populate archlinuxarm >/dev/null 2>&1
     local kpkgs
@@ -103,10 +103,10 @@ CONF
     mkdir -p "$REPO"
     publish 1
     check "install canary 1" pacman -Sy --noconfirm e2e-canary
-    check "first copy of /boot" callssh boot backup
+    check "first copy of /boot" simurvan boot backup
 
     local doc
-    doc=$(callssh doctor 2>&1)
+    doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && pass "doctor: rollback layout ok" || fail "doctor: rollback layout" "$(grep rollback <<<"$doc")"
 
@@ -116,19 +116,19 @@ CONF
     # A. dry run, as an ordinary user, changes nothing.
     publish 2
     local o
-    o=$(out_of runuser -u nobody -- callssh update --dry-run)
+    o=$(out_of runuser -u nobody -- simurvan update --dry-run)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'e2e-canary 1-1 -> 2-1' <<<"$o" && grep -q 'exit=0' <<<"$o" && [[ $(canary) == 1-1 ]] &&
         pass "A dry run lists the upgrade and changes nothing" || fail "A dry run" "$o"
 
     # B. a good upgrade (it also changes the initramfs, like a kernel update).
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     local pre
     pre=$(sed -nE 's/^Updated\. Snapshots ([0-9]+) \(before\).*/\1/p' <<<"$o")
     if grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 && -n $pre ]] &&
         [[ $(sha /boot/initramfs-linux.img) != $(cat "$STATE/initramfs.orig") ]] &&
-        [[ $(sha /var/lib/callssh/boot/initramfs-linux.img) == $(sha /boot/initramfs-linux.img) ]]; then
+        [[ $(sha /var/lib/simurvan/boot/initramfs-linux.img) == $(sha /boot/initramfs-linux.img) ]]; then
         pass "B good update applied, /boot copy follows the new initramfs (snapshot $pre)"
         echo "$pre" >"$STATE/pre_b"
     else
@@ -139,7 +139,7 @@ CONF
 
     # C. an upgrade that breaks a program the desktop needs is undone.
     publish 3
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     if grep -q 'exit=1' <<<"$o" && grep -q 'qs does not start' <<<"$o" && [[ $(canary) == 2-1 ]] && qs --version >/dev/null 2>&1 &&
         [[ $(cat /usr/share/e2e/version) == 2 ]]; then
@@ -151,7 +151,7 @@ CONF
 
     # D. an upgrade that deletes the initramfs is undone, /boot included.
     publish 4
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 2-1 ]] &&
         [[ $(cat /usr/share/e2e/version) == 2 ]] &&
@@ -159,30 +159,30 @@ CONF
         pass "D deleted initramfs detected, undone, kernel files back in /boot" || fail "D boot undo" "$o"
 
     # E-G. refusals change nothing.
-    exec 9>/run/lock/callssh-update.lock
+    exec 9>/run/lock/simurvan-update.lock
     flock 9
-    o=$(out_of callssh update -y 9>&-)
+    o=$(out_of simurvan update -y 9>&-)
     exec 9>&-
-    # shellcheck disable=SC2016  # literal backticks in callssh's message
-    grep -q 'exit=2' <<<"$o" && grep -q 'another `callssh update` is running' <<<"$o" &&
+    # shellcheck disable=SC2016  # literal backticks in simurvan's message
+    grep -q 'exit=2' <<<"$o" && grep -q 'another `simurvan update` is running' <<<"$o" &&
         pass "E a second update is refused while one runs" || fail "E update lock" "$o"
     touch /var/lib/pacman/db.lck
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     rm -f /var/lib/pacman/db.lck
     grep -q 'exit=2' <<<"$o" && grep -q 'pacman is running' <<<"$o" &&
         pass "F update refused while pacman holds its lock" || fail "F pacman lock" "$o"
-    o=$(out_of runuser -u nobody -- callssh update -y)
+    o=$(out_of runuser -u nobody -- simurvan update -y)
     grep -q 'exit=2' <<<"$o" && grep -q 'needs root' <<<"$o" &&
         pass "G update refused without root" || fail "G root" "$o"
 
-    o=$(out_of callssh rollback --list)
+    o=$(out_of simurvan rollback --list)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -qE "^ +$(cat "$STATE/pre_b" 2>/dev/null || echo X) " <<<"$o" &&
         pass "rollback --list shows the pre-update snapshot" || fail "rollback --list" "$o"
 
     # H. roll back to before update B; takes effect at the next boot.
     pre=$(cat "$STATE/pre_b" 2>/dev/null || echo 0)
-    o=$(out_of callssh rollback "$pre")
+    o=$(out_of simurvan rollback "$pre")
     printf '%s\n' "$o" >>"$STATE/log"
     if grep -q 'exit=0' <<<"$o" && [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]]; then
         pass "H rollback to $pre prepared, its initramfs is back in /boot"
@@ -211,13 +211,13 @@ stage2() {
     pre=$(cat "$STATE/pre_b")
     snapper --no-dbus -c root list | grep -qE "^ *$pre " && pass "snapshots survived the rollback" || fail "snapshots kept"
     local doc
-    doc=$(callssh doctor 2>&1)
+    doc=$(simurvan doctor 2>&1)
     grep -q '^\[ ok \] rollback' <<<"$doc" && pass "doctor: rollback layout still ok" || fail "doctor after rollback" "$(grep rollback <<<"$doc")"
 
     # The rolled-back system updates normally again.
     publish 2
     local o
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update after rollback" "$o"
     sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
@@ -229,15 +229,15 @@ stage2() {
     echo 3 >"$STATE/stage"
     sync
     rm -f /run/e2e-in-scriptlet
-    callssh update -y >>"$STATE/log" 2>&1 &
+    simurvan update -y >>"$STATE/log" 2>&1 &
     local waited=0
     while [[ ! -e /run/e2e-in-scriptlet ]] && ((waited < 600)); do sleep 1; waited=$((waited + 1)); done
     if [[ ! -e /run/e2e-in-scriptlet ]]; then
         fail "J reach the middle of pacman" "the canary 5 install script never ran"
         finish
     fi
-    grep -q '^phase=pacman$' /var/lib/callssh/update/journal &&
-        pass "J the journal says pacman while pacman runs" || fail "J journal phase" "$(cat /var/lib/callssh/update/journal)"
+    grep -q '^phase=pacman$' /var/lib/simurvan/update/journal &&
+        pass "J the journal says pacman while pacman runs" || fail "J journal phase" "$(cat /var/lib/simurvan/update/journal)"
     [[ ! -e /boot/initramfs-linux.img ]] && pass "J the half-done update broke /boot" || fail "J canary 5 did not run"
     sync "$STATE/log"
     echo "E2E-STAGE-DONE 2"
@@ -249,9 +249,9 @@ stage2() {
 stage3() {
     say "stage 3: booted after a power cut in the middle of an update"
     local j
-    j=$(cat /var/lib/callssh/update/journal 2>/dev/null)
+    j=$(cat /var/lib/simurvan/update/journal 2>/dev/null)
     printf '%s\n' "$j" >>"$STATE/log"
-    journalctl -b -u callssh-update-recover.service --no-pager >>"$STATE/log" 2>&1
+    journalctl -b -u simurvan-update-recover.service --no-pager >>"$STATE/log" 2>&1
     grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" &&
         pass "K the boot service undid the interrupted update" || fail "K recovery at boot" "$j"
     [[ $(canary) == 2-1 && $(cat /usr/share/e2e/version) == 2 ]] &&
@@ -260,13 +260,13 @@ stage3() {
         pass "K /boot has the initramfs from before the cut" || fail "K /boot after recovery"
     [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck left behind"
     local doc o
-    doc=$(callssh doctor 2>&1)
+    doc=$(simurvan doctor 2>&1)
     grep -q '^\[ ok \] update' <<<"$doc" && pass "K doctor: no unfinished update" || fail "K doctor update" "$(grep update <<<"$doc")"
-    o=$(out_of callssh update --recover)
+    o=$(out_of simurvan update --recover)
     grep -q 'exit=0' <<<"$o" && grep -q 'No unfinished update' <<<"$o" &&
         pass "K recovering again is a no-op" || fail "K recover twice" "$o"
     publish 2
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "K updates work again after recovery" || fail "K update after recovery" "$o"
     # The journal changed between that update's pre and post snapshots; the
@@ -275,7 +275,7 @@ stage3() {
     n=$(snapper --no-dbus --csvout -c root list --columns number | tail -n1)
     st=$(snapper --no-dbus -c root status "$((n - 1))..$n" 2>&1)
     printf '%s\n' "$st" >>"$STATE/log"
-    ! grep -q '/var/lib/callssh/update' <<<"$st" && grep -q '/var/lib/callssh/update' /etc/snapper/filters/callssh.txt &&
+    ! grep -q '/var/lib/simurvan/update' <<<"$st" && grep -q '/var/lib/simurvan/update' /etc/snapper/filters/simurvan.txt &&
         pass "K snapper does not see the update journal" || fail "K snapper filter" "$st"
     finish
 }

@@ -1,14 +1,14 @@
 # Updates and rollback
 
-callssh OS never asks you to trust an update. Every update can be taken
+Simurvan never asks you to trust an update. Every update can be taken
 back, automatically when it goes wrong and by one command when you change
 your mind. Design: [ADR 0008](adr/0008-rollback-by-subvolume-swap.md).
 
-## `sudo callssh update`
+## `sudo simurvan update`
 
 1. Checks: root, no other update or pacman running, no earlier update left
    unfinished, the btrfs layout below, the snapper filter
-   `/etc/snapper/filters/callssh.txt`, at least 1 GiB free.
+   `/etc/snapper/filters/simurvan.txt`, at least 1 GiB free.
 2. Health check *before*, so a problem the system already had is not
    blamed on the update (it is reported as a warning instead).
 3. Copies the kernel files of `/boot` into the root (so the snapshot has
@@ -20,7 +20,7 @@ your mind. Design: [ADR 0008](adr/0008-rollback-by-subvolume-swap.md).
    modules index (`modules.dep`), `vmlinuz` and a non-empty initramfs in
    `/boot`; every file a boot loader entry names exists; `/etc/fstab`
    mounts `/` and `/etc/passwd` has root; `pacman`, `snapper`, `systemd`
-   and `callssh` are executable and start, and so do `Hyprland` and `qs`
+   and `simurvan` are executable and start, and so do `Hyprland` and `qs`
    when they were installed before. A program whose file is gone is a
    failure, never skipped.
 8. Healthy: old snapshots are pruned to `update.keep_snapshots`.
@@ -29,14 +29,14 @@ your mind. Design: [ADR 0008](adr/0008-rollback-by-subvolume-swap.md).
    the changed packages copied back from the before snapshot) and the
    kernel files of the before snapshot go back into `/boot`.
 
-`callssh update --dry-run` lists what would be upgraded and changes nothing.
+`simurvan update --dry-run` lists what would be upgraded and changes nothing.
 
 ### When an update is cut off
 
 Power loss, a crash or a kill can stop an update anywhere. Before each step
-`callssh update` writes where it is to `/var/lib/callssh/update/journal`
+`simurvan update` writes where it is to `/var/lib/simurvan/update/journal`
 (atomically, synced to disk). At the next boot,
-`callssh-update-recover.service` reads it before anyone can log in:
+`simurvan-update-recover.service` reads it before anyone can log in:
 
 | The journal says | What happens |
 |---|---|
@@ -47,21 +47,21 @@ Power loss, a crash or a kill can stop an update anywhere. Before each step
 
 If the running kernel was the half-installed one, the service reboots once
 into the restored kernel. If the undo itself fails, the journal stays and
-the next boot tries again; `sudo callssh rollback N` (N is the *before*
-snapshot the message names) is always available. A new `callssh update`
-refuses to run until the journal is finished; `sudo callssh update
---recover` does the same as the boot service, by hand. `callssh doctor`
+the next boot tries again; `sudo simurvan rollback N` (N is the *before*
+snapshot the message names) is always available. A new `simurvan update`
+refuses to run until the journal is finished; `sudo simurvan update
+--recover` does the same as the boot service, by hand. `simurvan doctor`
 shows an unfinished update (`update`).
 
-The journal lives in `@`, so `/etc/snapper/filters/callssh.txt` keeps
-snapper from comparing or undoing it, and `callssh rollback` removes the
+The journal lives in `@`, so `/etc/snapper/filters/simurvan.txt` keeps
+snapper from comparing or undoing it, and `simurvan rollback` removes the
 copy a snapshot carried: a restored system never inherits someone else's
 half-finished update. Design: [ADR 0009](adr/0009-update-journal.md).
 
 ### When `/boot` itself is half written
 
 The recovery service needs a machine that boots. While an update runs, the
-default systemd-boot entry is `callssh-fallback-<hash>.conf`: a copy of the kernel,
+default systemd-boot entry is `simurvan-fallback-<hash>.conf`: a copy of the kernel,
 microcode and initramfs from before the update, on the EFI partition, with
 the normal entry's options. Power lost while pacman rewrites `/boot`, the
 next boot starts that kernel, recovery undoes the update and makes the
@@ -70,8 +70,8 @@ normal entry the default again. Design:
 
 ### Kernel files in `/boot`
 
-`/boot` is FAT, outside every snapshot, so callssh keeps a copy of the
-kernel files in `/var/lib/callssh/boot`. A new copy is built and checked
+`/boot` is FAT, outside every snapshot, so simurvan keeps a copy of the
+kernel files in `/var/lib/simurvan/boot`. A new copy is built and checked
 beside the old one and swapped in; the old one goes only once the new one
 is in place, and a crash between the two renames is healed on the next run
 (and a snapshot taken at that moment still restores from the old copy).
@@ -80,10 +80,10 @@ Putting kernel files back stages every file first, so a failure leaves
 restored system never had (unless a boot loader entry names them).
 Running it again after an interruption finishes the job.
 
-## `sudo callssh rollback N`
+## `sudo simurvan rollback N`
 
-`callssh rollback --list` shows the snapshots; a "before" snapshot is the
-system just before an update. `sudo callssh rollback N` makes snapshot N
+`simurvan rollback --list` shows the snapshots; a "before" snapshot is the
+system just before an update. `sudo simurvan rollback N` makes snapshot N
 your whole system (everything except `/home`, `/var/log` and the package
 cache) from the next boot. The current system is kept as the subvolume
 `@.broken-<time>`.
@@ -98,12 +98,12 @@ cache) from the next boot. The current system is kept as the subvolume
 @pkg         /var/cache/pacman/pkg
 ```
 
-All mounted by `subvol=`, never `subvolid=`. The callssh ISO sets this up;
-`callssh doctor` checks it (`rollback`).
+All mounted by `subvol=`, never `subvolid=`. The simurvan ISO sets this up;
+`simurvan doctor` checks it (`rollback`).
 
 ## If the machine does not boot
 
-From the callssh ISO (or any Arch ISO):
+From the simurvan ISO (or any Arch ISO):
 
 ```sh
 mount -o subvolid=5 /dev/<root-partition> /mnt
@@ -111,7 +111,7 @@ ls /mnt/@snapshots                     # pick a number N
 mv /mnt/@ /mnt/@.broken
 btrfs subvolume snapshot /mnt/@snapshots/N/snapshot /mnt/@
 mount /dev/<efi-partition> /mnt/@/boot  # put its kernel back
-cp /mnt/@/var/lib/callssh/boot/* /mnt/@/boot/
+cp /mnt/@/var/lib/simurvan/boot/* /mnt/@/boot/
 umount -R /mnt && reboot
 ```
 

@@ -4,7 +4,7 @@
 - Date: 2026-11-27
 
 ## Context
-ADR 0008 undoes an update that fails while `callssh update` is running. It
+ADR 0008 undoes an update that fails while `simurvan update` is running. It
 did not cover the update that never gets to fail: power lost in the middle
 of pacman, a kernel panic, `kill -9`, Ctrl+C. The next boot then started a
 half-upgraded system and nothing knew it, until something broke. A review
@@ -20,36 +20,36 @@ the last switch finished. A journal is needed either way, so it comes
 first; A/B stays open for later, on its own ADR.
 
 ## Decision
-`callssh update` writes its phase (started, pre-taken, pacman, applied,
-verified, undoing, finished) to `/var/lib/callssh/update/journal` before
+`simurvan update` writes its phase (started, pre-taken, pacman, applied,
+verified, undoing, finished) to `/var/lib/simurvan/update/journal` before
 every step, with an atomic, synced write. Once pacman has started, no
 failure returns without either a verified update or an undo; a failure the
 undo cannot fix leaves the journal at `undoing`.
 
-`callssh update --recover` acts on an unfinished journal: before pacman,
+`simurvan update --recover` acts on an unfinished journal: before pacman,
 close it; verified, keep it; anything else, undo back to the pre snapshot
 (taking an after snapshot of the broken state when there is room, or
 comparing against the live system when there is none). Every undo step is
 idempotent, so a recovery that is itself cut off is finished by the next.
-`callssh-update-recover.service` runs it at boot before logins; a new
+`simurvan-update-recover.service` runs it at boot before logins; a new
 update refuses to start while the journal is unfinished.
 
 The journal lives in `@`. The snapper filter
-`/etc/snapper/filters/callssh.txt` keeps snapper from comparing or undoing
-it (update refuses to run without the filter), and `callssh rollback`
+`/etc/snapper/filters/simurvan.txt` keeps snapper from comparing or undoing
+it (update refuses to run without the filter), and `simurvan rollback`
 deletes the copy a restored snapshot carried. The pre snapshot is taken
-before its number is written, so a callssh snapshot only ever holds the
+before its number is written, so a simurvan snapshot only ever holds the
 harmless `started` state.
 
 Health is judged against the system before the update: problems that
 existed already are warnings; anything new is a reason to undo. Core
-programs (pacman, snapper, systemd, callssh) are always required, desktop
+programs (pacman, snapper, systemd, simurvan) are always required, desktop
 programs when they were installed before; a missing one is a failure.
 
 ## Consequences
 - An interrupted update is undone at the next boot, without the user.
 - Two more system files to install (the filter and the service); the ISO
-  and `install.sh` do it, and `callssh doctor` checks both.
+  and `install.sh` do it, and `simurvan doctor` checks both.
 - A machine whose last update was cut off and whose undo keeps failing
   needs a manual rollback; the message names the snapshot.
 - Tests: every journal phase has a recovery test; failure points are

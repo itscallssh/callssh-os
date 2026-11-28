@@ -23,7 +23,7 @@ ListRow {
     onActivated: {
         if (net.active) return;
         // Saved and open networks connect at once. Enterprise and WEP need no
-        // password prompt: callssh refuses them with a clear reason, which
+        // password prompt: simurvan refuses them with a clear reason, which
         // the page shows.
         if (net.known || ["open", "enterprise", "wep"].includes(net.security)) Status.connect(net.ssid);
         else { Ui.wifiTarget = net.ssid; Ui.open("wifi", Ui.page === "quick" ? "quick" : ""); }

@@ -6,11 +6,11 @@ import Quickshell
 import Quickshell.Io
 import qs.services
 
-// callssh shell: the Project Rail, the Context Island and the panels.
-// Installed read-only at /usr/share/callssh/shell and started by Hyprland:
-//   exec-once = qs -p /usr/share/callssh/shell
+// simurvan shell: the Project Rail, the Context Island and the panels.
+// Installed read-only at /usr/share/simurvan/shell and started by Hyprland:
+//   exec-once = qs -p /usr/share/simurvan/shell
 // Keyboard entry points are IPC calls bound in Hyprland:
-//   qs -p /usr/share/callssh/shell ipc call shell toggle wifi
+//   qs -p /usr/share/simurvan/shell ipc call shell toggle wifi
 ShellRoot {
     Variants {
         model: Quickshell.screens

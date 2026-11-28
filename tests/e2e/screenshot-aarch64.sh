@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Real screenshots of the callssh desktop: Hyprland 0.57 + Quickshell 0.3.2
-# + the callssh shell, in a disposable Arch Linux ARM VM (QEMU, virtio-gpu,
+# Real screenshots of the simurvan desktop: Hyprland 0.57 + Quickshell 0.3.2
+# + the simurvan shell, in a disposable Arch Linux ARM VM (QEMU, virtio-gpu,
 # Mesa llvmpipe), set up the way the installer and setup-user do it.
 #
-#   sudo tests/e2e/screenshot-aarch64.sh ROOTFS_DIR CALLSSH_BIN WORK_DIR
+#   sudo tests/e2e/screenshot-aarch64.sh ROOTFS_DIR SIMURVAN_BIN WORK_DIR
 #
 # ROOTFS_DIR: an extracted ArchLinuxARM-aarch64-latest.tar.gz that
 # run-aarch64.sh has already prepared (kernel modules, fstab). Screenshots
@@ -13,7 +13,7 @@ set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../.." && pwd)
 ROOTFS=${1:?rootfs dir}
-BIN=${2:?callssh binary}
+BIN=${2:?simurvan binary}
 WORK=${3:?work dir}
 KVER=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -name '*arm64' -printf '%f\n' | sort | tail -n1)
 VAZIRMATN_URL=https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip
@@ -24,12 +24,12 @@ say() { printf '==> %s\n' "$*"; }
 prepare() {
     local s=${ROOTFS:?} r
     [[ -d $s/usr/lib/modules/$KVER ]] || { echo "run run-aarch64.sh once first" >&2; exit 2; }
-    say "adding the callssh desktop files"
+    say "adding the simurvan desktop files"
     rm -f -- "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
     rm -rf -- "${s:?}/root/shot"
     r=$s/root/shot/rootfs
     install -d "$r"
-    # callssh's files as its package installs them.
+    # simurvan's files as its package installs them.
     "$ROOT/packaging/stage.sh" "$r" "$BIN"
     local zip=$WORK/vazirmatn.zip
     [[ -f $zip ]] || curl -fsSL --retry 3 -o "$zip" "$VAZIRMATN_URL"

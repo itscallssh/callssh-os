@@ -4,10 +4,10 @@
 
 ```
  5  Apps            settings app, theme & plugin store              (phase 5–6)
- 4  callssh-shell   Quickshell/QML: bar, notifications, OSD, palette (phase 3)
- 3  callsshd        Rust core daemon, D-Bus API                      (phase 2)
- 2  callssh CLI     doctor, config, update, rollback, apply          (phase 0–2)
- 1  callssh repo    signed pacman repo with pinned, tested versions  (phase 1)
+ 4  simurvan-shell   Quickshell/QML: bar, notifications, OSD, palette (phase 3)
+ 3  simurvand        Rust core daemon, D-Bus API                      (phase 2)
+ 2  simurvan CLI     doctor, config, update, rollback, apply          (phase 0–2)
+ 1  simurvan repo    signed pacman repo with pinned, tested versions  (phase 1)
  0  Arch Linux      btrfs root + snapper, UEFI                       (phase 1)
 ```
 
@@ -19,12 +19,12 @@ rolls back; if the daemon is down, the compositor still runs.
 
 ```
 crates/
-  callssh-config   system.toml model, parser, validator (no I/O beyond reading)
-  callssh-doctor   read-only health checks against an injectable Host
-  callssh-theme    theme tokens + WCAG contrast checks for shipped themes
-  callssh-status   machine status and controls for the shell
-  callssh-system   update with automatic undo, rollback, btrfs layout, /boot copy
-  callssh-cli      the `callssh` binary; thin glue over the libraries
+  simurvan-config   system.toml model, parser, validator (no I/O beyond reading)
+  simurvan-doctor   read-only health checks against an injectable Host
+  simurvan-theme    theme tokens + WCAG contrast checks for shipped themes
+  simurvan-status   machine status and controls for the shell
+  simurvan-system   update with automatic undo, rollback, btrfs layout, /boot copy
+  simurvan-cli      the `simurvan` binary; thin glue over the libraries
 installer/         bash installer: preflight, resumable steps, package lists
 config/            shipped example config (tested to be valid)
 docs/              vision, architecture, ADRs, specs
@@ -52,19 +52,19 @@ Visual language: [DESIGN.md](DESIGN.md).
 ## Safe update flow (phase 1)
 
 ```
-sudo callssh update                       (crates/callssh-system)
+sudo simurvan update                       (crates/simurvan-system)
   1. checks: root, update lock, no pacman lock, @/@snapshots layout
-  2. copy /boot kernel files into @ (/var/lib/callssh/boot)
+  2. copy /boot kernel files into @ (/var/lib/simurvan/boot)
   3. snapper pre snapshot
   4. pacman -Syu (snap-pac skipped: this pair covers the transaction)
   5. copy /boot again, snapper post snapshot
   6. health: pacman -Dk, kernel files for every installed kernel,
-     pacman/snapper/Hyprland/qs/callssh start
+     pacman/snapper/Hyprland/qs/simurvan start
   7. pass  -> prune to keep_snapshots
      fail  -> snapper undochange pre..post, old kernel files back in /boot
 ```
 
-`sudo callssh rollback N` swaps the root subvolume for snapshot N, from the
+`sudo simurvan rollback N` swaps the root subvolume for snapshot N, from the
 next boot. See [ROLLBACK.md](ROLLBACK.md) and ADR 0008.
 
 ## Config apply flow (phase 2)
@@ -80,7 +80,7 @@ system.toml --parse--> SystemConfig --validate--> Diagnostics
 
 The planner is a pure function from config to actions, so it is fully unit
 tested without touching a machine. Generated files carry a header saying they
-are managed by callssh; hand edits are detected and reported, never silently
+are managed by simurvan; hand edits are detected and reported, never silently
 overwritten.
 
 ## Error handling rules
@@ -97,5 +97,5 @@ overwritten.
 |---|---|
 | Palette open-to-visible | < 50 ms |
 | Shell idle RSS | < 150 MB |
-| `callssh doctor` | < 200 ms |
+| `simurvan doctor` | < 200 ms |
 | Login to usable desktop | < 3 s on a 2018 laptop with SSD |

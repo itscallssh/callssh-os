@@ -1,0 +1,1822 @@
+//! `simurvan update`: a pacman upgrade that can always be taken back.
+//!
+//! ```text
+//! lock ─ journal clean? ─ checks ─ health before ─ copy /boot ─ journal
+//!   ─ pacman -Sy ─ pre snapshot ─ pacman -Su ─ copy /boot ─ post snapshot
+//!                                                     │
+//!                nothing changed ◄── unchanged? ──────┤
+//!                                                     ▼
+//!   pacman failed, post snapshot failed, or a new health problem? ── no ──► keep, prune
+//!                                     │ yes
+//!                                     ▼
+//!   snapper undochange pre..post, changed packages' files from pre, kernel files back into /boot
+//! ```
+//!
+//! Every step is written to the [`journal`] before it starts. If the update
+//! is cut off (power loss, a crash, a kill), the journal says how far it
+//! got, and [`recover`] (run at boot by `simurvan-update-recover.service`,
+//! or by hand with `simurvan update --recover`) finishes it: anything that
+//! may have changed the system is undone to the pre snapshot. A new update
+//! refuses to start until that has happened.
+//!
+//! Once pacman has started, no error leaves the system unverified: every
+//! later failure either ends in the undo or leaves the journal in a state
+//! that recovery undoes.
+
+use crate::journal::{self, Entry, Phase};
+use crate::{Error, Exec, Machine, boot, fallback, layout, snapper};
+
+/// What the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Show what would be upgraded; change nothing.
+    pub dry_run: bool,
+    /// Answer pacman's questions with their defaults (`--noconfirm`).
+    pub yes: bool,
+    /// `update.snapshot_before_update` from system.toml.
+    pub snapshot: bool,
+    /// `update.keep_snapshots` from system.toml.
+    pub keep_snapshots: u32,
+}
+
+/// How an update ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Dry run: the packages that would be upgraded (`name old -> new`).
+    Pending(Vec<String>),
+    /// Nothing to upgrade.
+    UpToDate,
+    /// pacman ran and changed nothing (declined, or failed before changing
+    /// anything); `pacman_code` is its exit code.
+    Unchanged {
+        pre: u32,
+        post: u32,
+        pacman_code: i32,
+    },
+    /// Upgraded and healthy. `reboot` is set when the running kernel's
+    /// modules are gone, so a reboot is needed to load modules again.
+    /// `warnings` never mean the system is unhealthy: problems that were
+    /// already there before the update, or housekeeping that failed.
+    Updated {
+        pre: u32,
+        post: u32,
+        reboot: bool,
+        warnings: Vec<String>,
+    },
+    /// Upgraded without snapshots (the user turned them off).
+    UpdatedUnprotected { reboot: bool, problems: Vec<String> },
+    /// The upgrade failed or broke the system and was undone in place.
+    /// `post` is missing when the post snapshot could not be taken.
+    Undone {
+        pre: u32,
+        post: Option<u32>,
+        reasons: Vec<String>,
+    },
+}
+
+/// What [`recover`] found and did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recovered {
+    /// No update was left unfinished.
+    Nothing,
+    /// The update stopped before pacman ran; nothing to undo.
+    Closed { phase: String },
+    /// The update had already been verified healthy; it is kept.
+    Kept { pre: u32, post: u32 },
+    /// The update was undone back to snapshot `pre`.
+    Undone { pre: u32 },
+}
+
+/// [`recover`]'s result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub action: Recovered,
+    /// The running kernel no longer matches the modules on disk (the
+    /// machine booted the fallback kernel, or the undone update's): reboot.
+    pub reboot: bool,
+}
+
+const DESCRIPTION: &str = "simurvan update";
+const LOCK: &str = "/run/lock/simurvan-update.lock";
+pub(crate) const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
+/// Below this much free space on `/` an update is refused: snapshots,
+/// pacman's cache and the undo all need room.
+pub const MIN_FREE_BYTES: u64 = 1 << 30;
+
+/// Run an update.
+///
+/// # Errors
+///
+/// Fails before changing anything when the user is not root, another update
+/// or pacman is running, an earlier update was left unfinished, the layout
+/// is wrong, or there is too little free space. Fails after pacman only when
+/// the automatic undo fails too; the journal then makes the next boot try
+/// again, and the message names the snapshot to roll back to.
+pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
+    if opts.dry_run {
+        if opts.snapshot {
+            layout::check(m)?;
+        }
+        return pending(m);
+    }
+    if !m.is_root() {
+        return Err(Error::NotRoot);
+    }
+    let _lock = lock(m)?;
+    if let Some(j) = read_journal(m)?
+        && !j.phase.is_finished()
+    {
+        return Err(Error::Busy(format!(
+            "an earlier update did not finish (it stopped at: {}). Run `sudo simurvan update --recover` first",
+            j.phase
+        )));
+    }
+    if m.path(PACMAN_LOCK).exists() {
+        return Err(Error::Busy(format!(
+            "pacman is running, or crashed and left {PACMAN_LOCK} behind; remove it only if no pacman is running"
+        )));
+    }
+
+    let mut pacman_args = vec!["-Su"];
+    if opts.yes {
+        pacman_args.push("--noconfirm");
+    }
+
+    if !opts.snapshot {
+        sync_databases(m)?;
+        return unprotected(m, &pacman_args);
+    }
+
+    layout::check(m)?;
+    if !journal::filter_installed(m) {
+        return Err(Error::Layout(format!(
+            "{} must contain the line {}: without it snapper would undo the update journal along with the update. Reinstall the simurvan system files (installer/install.sh)",
+            journal::FILTER,
+            journal::FILTER_LINE
+        )));
+    }
+    check_space(m)?;
+    // The databases before anything is changed: a repository that cannot
+    // be reached, or is half way through publishing (database and signature
+    // from different moments), stops the update here, with nothing to undo.
+    // Then -Su upgrades from exactly these databases.
+    sync_databases(m)?;
+    // A fallback left armed by an update that did finish: take it off.
+    fallback::disarm(m)?;
+    let desktop = present_desktop(m);
+    let before = health(m, &desktop);
+    boot::backup(m)?;
+
+    let mut j = Entry {
+        started: crate::now_unix(),
+        phase: Phase::Started,
+        desktop: desktop.clone(),
+        known: before.iter().map(|p| p.key.clone()).collect(),
+    };
+    journal::write(m, &j)?;
+    let pre = match snapper::create_pre(&m.exec, DESCRIPTION) {
+        Ok(pre) => pre,
+        Err(e) => {
+            finish(m, &mut j, &format!("stopped: no pre snapshot ({e})"));
+            return Err(e);
+        }
+    };
+    j.phase = Phase::PreTaken { pre };
+    journal::write(m, &j)?;
+    // If pacman dies half way through /boot, the next boot must still start:
+    // boot the kernel from before the update until it is over.
+    if let Err(e) = fallback::arm(m) {
+        let _ = fallback::disarm(m);
+        finish(
+            m,
+            &mut j,
+            &format!("stopped: could not set up the fallback boot entry ({e})"),
+        );
+        return Err(e);
+    }
+    j.phase = Phase::Pacman { pre };
+    journal::write(m, &j)?;
+
+    // snap-pac would take its own pre/post pair inside ours; this pair
+    // already covers the whole transaction, so skip it (snap-pac reads
+    // SNAP_PAC_SKIP).
+    let mut skip_snap_pac = vec!["SNAP_PAC_SKIP=y", "pacman"];
+    skip_snap_pac.extend(&pacman_args);
+    let code = match m.exec.live("env", &skip_snap_pac) {
+        Ok(code) => code,
+        Err(e) => {
+            // pacman never started, so nothing changed.
+            let _ = fallback::disarm(m);
+            finish(m, &mut j, &format!("stopped: pacman did not start ({e})"));
+            return Err(e);
+        }
+    };
+
+    settle(
+        m,
+        &mut j,
+        Settle {
+            pre,
+            code,
+            keep: opts.keep_snapshots,
+            before: &before,
+        },
+    )
+}
+
+/// Tries to sync pacman's databases before giving up.
+const SYNC_ATTEMPTS: u32 = 3;
+/// Seconds between those tries: a publish of the simurvan repository
+/// replaces its database and signature within this.
+const SYNC_RETRY_SECS: u64 = 20;
+
+fn pause(secs: u64) {
+    #[cfg(not(test))]
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+    #[cfg(test)]
+    let _ = secs;
+}
+
+/// `pacman -Sy`, tried again a little later when it fails.
+///
+/// # Errors
+///
+/// Fails when every try fails; nothing has been changed then.
+fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let mut code = 0;
+    for attempt in 1..=SYNC_ATTEMPTS {
+        code = m.exec.live("pacman", &["-Sy"])?;
+        if code == 0 {
+            return Ok(());
+        }
+        if attempt < SYNC_ATTEMPTS {
+            eprintln!(
+                "simurvan: could not sync the package databases; trying again in {SYNC_RETRY_SECS}s ({attempt}/{SYNC_ATTEMPTS})"
+            );
+            pause(SYNC_RETRY_SECS);
+        }
+    }
+    Err(Error::Failed {
+        program: "pacman".into(),
+        code: Some(code),
+        stderr: "could not download the package databases: a repository is unreachable, or is being published right now and its database and signature do not match yet. Nothing was changed; try again in a few minutes".into(),
+    })
+}
+
+/// The update the user asked to run without snapshots: pacman, then a
+/// report of what is wrong; nothing can be undone.
+fn unprotected<E: Exec>(m: &Machine<E>, pacman_args: &[&str]) -> Result<Outcome, Error> {
+    let desktop = present_desktop(m);
+    let code = m.exec.live("pacman", pacman_args)?;
+    if code != 0 {
+        return Err(Error::Failed {
+            program: "pacman".into(),
+            code: Some(code),
+            stderr: "update failed; snapshots are off in system.toml, so nothing was undone".into(),
+        });
+    }
+    let mut problems: Vec<String> = health(m, &desktop).into_iter().map(|p| p.text).collect();
+    if let Err(e) = boot::backup(m) {
+        problems.push(format!("could not copy the new kernel files: {e}"));
+    }
+    Ok(Outcome::UpdatedUnprotected {
+        reboot: reboot_needed(m),
+        problems,
+    })
+}
+
+/// What [`settle`] needs to know about the transaction.
+#[derive(Clone, Copy)]
+struct Settle<'a> {
+    pre: u32,
+    code: i32,
+    keep: u32,
+    before: &'a [Problem],
+}
+
+/// pacman has run: verify the result and keep it, or undo it. Never returns
+/// with the update in place unverified.
+fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outcome, Error> {
+    let Settle {
+        pre,
+        code,
+        keep,
+        before,
+    } = t;
+    let desktop = j.desktop.clone();
+    // From here on pacman may have changed the system: no early return
+    // without the verdict, and every failure is a reason to undo.
+    let mut warnings = Vec::new();
+    let mut reasons = Vec::new();
+    j.phase = Phase::Applied {
+        pre,
+        code,
+        post: None,
+    };
+    note(m, j, &mut warnings);
+    if code != 0 {
+        reasons.push(format!("pacman exited with code {code}"));
+    }
+    // The pacman hook copies /boot after every transaction; do it here too
+    // so the post snapshot is consistent even without the hook.
+    if code == 0
+        && let Err(e) = boot::backup(m)
+    {
+        reasons.push(format!("could not copy the new kernel files: {e}"));
+    }
+    let post = match crate::fail_point("update:post")
+        .and_then(|()| snapper::create_post(&m.exec, pre, DESCRIPTION))
+    {
+        Ok(post) => Some(post),
+        Err(e) => {
+            reasons.push(format!("could not take the post-update snapshot: {e}"));
+            None
+        }
+    };
+    j.phase = Phase::Applied { pre, code, post };
+    note(m, j, &mut warnings);
+
+    if let Some(post) = post {
+        match crate::fail_point("update:compare")
+            .and_then(|()| snapper::changed(&m.exec, pre, post))
+        {
+            Ok(false) => {
+                disarm(m, &mut Vec::new());
+                finish(m, j, "nothing changed");
+                return Ok(Outcome::Unchanged {
+                    pre,
+                    post,
+                    pacman_code: code,
+                });
+            }
+            Ok(true) => {}
+            // Cannot tell whether anything changed: assume it did, and
+            // let the health check decide.
+            Err(e) => warnings.push(format!(
+                "could not compare snapshots {pre} and {post} ({e}); the update was verified as a change"
+            )),
+        }
+    }
+
+    if reasons.is_empty() {
+        let after = health(m, &desktop);
+        let (new, old) = split_new(before, after);
+        reasons = new;
+        warnings.extend(
+            old.into_iter()
+                .map(|p| format!("already before the update: {p}")),
+        );
+    }
+    if let (true, Some(post)) = (reasons.is_empty(), post) {
+        j.phase = Phase::Verified { pre, post };
+        note(m, j, &mut warnings);
+        if let Err(e) = snapper::prune(&m.exec, keep.max(2)) {
+            warnings.push(format!("old snapshots were not pruned: {e}"));
+        }
+        disarm(m, &mut warnings);
+        finish(m, j, &format!("updated, snapshots {pre}..{post}"));
+        return Ok(Outcome::Updated {
+            pre,
+            post,
+            reboot: reboot_needed(m),
+            warnings,
+        });
+    }
+
+    j.phase = Phase::Undoing { pre, post };
+    note(m, j, &mut warnings);
+    match undo(m, pre, post, &desktop, &j.known) {
+        Ok(()) => {
+            disarm(m, &mut Vec::new());
+            finish(m, j, &format!("undone: {}", reasons.join("; ")));
+            Ok(Outcome::Undone { pre, post, reasons })
+        }
+        // The journal stays at `undoing` and the fallback (the kernel from
+        // before the update) stays the default: the next boot tries again.
+        Err(e) => Err(Error::Invalid(format!(
+            "the update failed ({}) and undoing it failed too ({e}). The next boot will try the undo again. Your system before the update is snapshot {pre}: to go back to it now, run `sudo simurvan rollback {pre}`, then reboot",
+            reasons.join("; ")
+        ))),
+    }
+}
+
+/// Finish an update that was cut off, as the journal describes it. Safe to
+/// run at any time: with no unfinished update it changes nothing.
+///
+/// # Errors
+///
+/// Fails when the user is not root, an update or pacman is running, the
+/// journal cannot be read, or the undo fails (the journal then stays, so
+/// the next run tries again; the message names the snapshot to roll back to).
+pub fn recover<E: Exec>(m: &Machine<E>) -> Result<Recovery, Error> {
+    if !m.is_root() {
+        return Err(Error::NotRoot);
+    }
+    let _lock = lock(m)?;
+    let action = recover_journal(m)?;
+    // Recovered (or nothing to recover): the normal entry is the default
+    // again. The undo above already ran on the fallback kernel if the
+    // machine booted it.
+    fallback::disarm(m)?;
+    Ok(Recovery {
+        action,
+        reboot: reboot_needed(m),
+    })
+}
+
+fn recover_journal<E: Exec>(m: &Machine<E>) -> Result<Recovered, Error> {
+    let Some(mut j) = read_journal(m)? else {
+        return Ok(Recovered::Nothing);
+    };
+    if j.phase.is_finished() {
+        return Ok(Recovered::Nothing);
+    }
+    if pacman_running(m) {
+        return Err(Error::Busy(
+            "pacman is running; recover when it is done".into(),
+        ));
+    }
+    let phase = j.phase.clone();
+    match phase {
+        Phase::Started | Phase::PreTaken { .. } | Phase::Finished { .. } => {
+            let what = phase.to_string();
+            finish(
+                m,
+                &mut j,
+                &format!("stopped at {what}, before pacman ran; nothing changed"),
+            );
+            Ok(Recovered::Closed { phase: what })
+        }
+        Phase::Verified { pre, post } => {
+            finish(m, &mut j, &format!("updated, snapshots {pre}..{post}"));
+            Ok(Recovered::Kept { pre, post })
+        }
+        Phase::Pacman { pre }
+        | Phase::Applied {
+            pre, post: None, ..
+        }
+        | Phase::Undoing { pre, post: None } => recover_undo(m, &mut j, pre, None),
+        Phase::Applied {
+            pre,
+            post: Some(post),
+            ..
+        }
+        | Phase::Undoing {
+            pre,
+            post: Some(post),
+        } => recover_undo(m, &mut j, pre, Some(post)),
+    }
+}
+
+fn recover_undo<E: Exec>(
+    m: &Machine<E>,
+    j: &mut Entry,
+    pre: u32,
+    post: Option<u32>,
+) -> Result<Recovered, Error> {
+    layout::check(m)?;
+    // Keep the state the interrupted update left as a snapshot: it is what
+    // gets undone, and it shows later what happened.
+    let post = post.or_else(|| {
+        snapper::create_post(&m.exec, pre, &format!("{DESCRIPTION} (interrupted)")).ok()
+    });
+    j.phase = Phase::Undoing { pre, post };
+    journal::write(m, j)?;
+    // pacman was killed holding its lock, and no pacman is running now
+    // (checked above): remove the lock before the undo's health check runs
+    // pacman.
+    let lck = m.path(PACMAN_LOCK);
+    if lck.exists() {
+        std::fs::remove_file(&lck).map_err(crate::io_err(&lck))?;
+    }
+    let (desktop, known) = (j.desktop.clone(), j.known.clone());
+    undo(m, pre, post, &desktop, &known).map_err(|e| {
+        Error::Invalid(format!(
+            "an interrupted update could not be undone ({e}). The next boot tries again. Your system before that update is snapshot {pre}: to go back to it now, run `sudo simurvan rollback {pre}`, then reboot"
+        ))
+    })?;
+    finish(m, j, "undone after the update was interrupted");
+    Ok(Recovered::Undone { pre })
+}
+
+/// Put the root back as it was at `pre`, then the kernel files of that
+/// time, and check the result. Every step is idempotent, so an undo that
+/// was cut off is finished by running it again.
+fn undo<E: Exec>(
+    m: &Machine<E>,
+    pre: u32,
+    post: Option<u32>,
+    desktop: &[String],
+    known: &[String],
+) -> Result<(), Error> {
+    // The package database after the update, read before undochange puts
+    // the live one back.
+    let post_db = match post {
+        Some(p) => crate::pkgfiles::read_db(&m.path(&format!("/.snapshots/{p}/snapshot")))?,
+        None => crate::pkgfiles::read_db(&m.root)?,
+    };
+    crate::fail_point("undo:undochange")?;
+    // Without a post snapshot, `pre..0` compares with the live system.
+    snapper::undochange(&m.exec, pre, post.unwrap_or(0))?;
+    // snapper misses content changes that kept their mtime; package files
+    // are put back from the pre snapshot as a whole (see pkgfiles).
+    crate::pkgfiles::restore(m, pre, &post_db)?;
+    // The kernel files of the pre snapshot's time, from its own copy (not
+    // the live one, which depends on undochange having seen it change).
+    boot::restore_from(
+        m,
+        &boot::source_in(&m.path(&format!("/.snapshots/{pre}/snapshot"))),
+    )?;
+    let left: Vec<Problem> = health(m, desktop)
+        .into_iter()
+        .filter(|p| !known.contains(&p.key))
+        .collect();
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "still unhealthy after undo: {}",
+            left.iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
+    }
+}
+
+fn read_journal<E: Exec>(m: &Machine<E>) -> Result<Option<Entry>, Error> {
+    journal::read(m).map_err(|e| {
+        Error::Invalid(format!(
+            "the update journal {} is unreadable ({e}). Check `simurvan rollback --list` and the system, then remove the file to continue",
+            journal::PATH
+        ))
+    })
+}
+
+/// Record progress; a failed write is a warning, not a reason to stop
+/// halfway (the previous, still accurate state stays on disk).
+fn note<E: Exec>(m: &Machine<E>, j: &Entry, warnings: &mut Vec<String>) {
+    if let Err(e) = journal::write(m, j) {
+        warnings.push(format!("could not record progress ({}): {e}", j.phase));
+    }
+}
+
+/// Make the normal boot entry the default again; a failure is a warning
+/// (the fallback still boots, and the next recovery or update retries).
+fn disarm<E: Exec>(m: &Machine<E>, warnings: &mut Vec<String>) {
+    if let Err(e) = fallback::disarm(m) {
+        warnings.push(format!(
+            "the fallback boot entry is still the default ({e}); `sudo simurvan update --recover` resets it"
+        ));
+    }
+}
+
+/// Mark the update over. Best effort: if this write fails the journal still
+/// holds an earlier state, and recovery of that state is harmless.
+fn finish<E: Exec>(m: &Machine<E>, j: &mut Entry, result: &str) {
+    j.phase = Phase::Finished {
+        result: result.to_owned(),
+    };
+    let _ = journal::write(m, j);
+}
+
+/// Whether a `pacman` process is alive (from `/proc/*/comm`).
+fn pacman_running<E: Exec>(m: &Machine<E>) -> bool {
+    std::fs::read_dir(m.path("/proc")).is_ok_and(|d| {
+        d.filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            })
+            .any(|e| {
+                std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "pacman")
+            })
+    })
+}
+
+/// Refuse when `/` has less than [`MIN_FREE_BYTES`] available.
+fn check_space<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let out = m.exec.output("df", &["--output=avail", "-B1", "/"])?;
+    let avail: u64 = out
+        .lines()
+        .nth(1)
+        .and_then(|l| l.trim().parse().ok())
+        .ok_or_else(|| Error::Invalid(format!("df printed {out:?}, not a size")))?;
+    if avail < MIN_FREE_BYTES {
+        return Err(Error::NoSpace(format!(
+            "only {} MiB free on /; an update needs at least {} MiB (snapshots, packages and a possible undo). Free space first (`sudo paccache -r`, old snapshots)",
+            avail >> 20,
+            MIN_FREE_BYTES >> 20
+        )));
+    }
+    Ok(())
+}
+
+/// Hold the update lock for as long as the returned file lives.
+pub(crate) fn lock<E: Exec>(m: &Machine<E>) -> Result<std::fs::File, Error> {
+    let path = m.path(LOCK);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(crate::io_err(dir))?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(crate::io_err(&path))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(Error::Busy("another `simurvan update` is running".into()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(crate::io_err(&path)(e)),
+    }
+}
+
+/// Packages with an upgrade, from `checkupdates` (pacman-contrib), which
+/// syncs into a temporary database and never touches the system's.
+fn pending<E: Exec>(m: &Machine<E>) -> Result<Outcome, Error> {
+    match m.exec.output("checkupdates", &["--nocolor"]) {
+        Ok(out) => {
+            let list: Vec<String> = out
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect();
+            Ok(if list.is_empty() {
+                Outcome::UpToDate
+            } else {
+                Outcome::Pending(list)
+            })
+        }
+        // checkupdates(8): exit 2 means no updates are available.
+        Err(Error::Failed { code: Some(2), .. }) => Ok(Outcome::UpToDate),
+        Err(e) => Err(e),
+    }
+}
+
+/// Programs every simurvan system needs: without them it cannot update,
+/// roll back, or boot. Always checked.
+const CORE: [(&str, &str); 4] = [
+    ("/usr/bin/pacman", "pacman"),
+    ("/usr/bin/snapper", "snapper"),
+    ("/usr/lib/systemd/systemd", "systemd"),
+    ("/usr/bin/simurvan", "simurvan"),
+];
+
+/// The desktop's programs. Checked when they were installed before the
+/// update (recorded in the journal), so an update that removes or breaks
+/// one is caught, while a machine without a desktop (a test VM) can update.
+const DESKTOP: [(&str, &str); 2] = [("/usr/bin/Hyprland", "Hyprland"), ("/usr/bin/qs", "qs")];
+
+/// One thing wrong with the system. `key` names the check, so a problem
+/// that was already there before an update is recognised after it even
+/// when its message changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub key: String,
+    pub text: String,
+}
+
+fn problem(key: impl Into<String>, text: impl Into<String>) -> Problem {
+    Problem {
+        key: key.into(),
+        text: text.into(),
+    }
+}
+
+/// The desktop programs installed now.
+pub fn present_desktop<E: Exec>(m: &Machine<E>) -> Vec<String> {
+    DESKTOP
+        .iter()
+        .filter(|(path, _)| std::fs::symlink_metadata(m.path(path)).is_ok())
+        .map(|(_, name)| (*name).to_owned())
+        .collect()
+}
+
+/// Problems that make the system unsafe to boot or use. Empty means
+/// healthy. `desktop` names the desktop programs that must work (see
+/// [`present_desktop`]).
+///
+/// A program counts as working only when it is an executable file that
+/// starts and loads all its libraries (`--version` exits 0). Beyond
+/// programs: pacman's database must be consistent, every installed kernel
+/// must have its modules index, kernel and a non-empty initramfs in
+/// `/boot`, every boot loader entry's files must exist, and `/etc/fstab`
+/// and `/etc/passwd` must still describe a bootable system.
+pub fn health<E: Exec>(m: &Machine<E>, desktop: &[String]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if let Err(e) = m.exec.output("pacman", &["-Dk"]) {
+        problems.push(problem(
+            "pacman-db",
+            format!("pacman database check failed: {e}"),
+        ));
+    }
+    problems.extend(kernel_problems(m));
+    problems.extend(entry_problems(m));
+    problems.extend(config_problems(m));
+    let wanted = DESKTOP
+        .iter()
+        .filter(|(_, name)| desktop.iter().any(|d| d == name));
+    for (path, name) in CORE.iter().chain(wanted) {
+        if let Some(p) = program_problem(m, path, name) {
+            problems.push(p);
+        }
+    }
+    problems
+}
+
+fn program_problem<E: Exec>(m: &Machine<E>, path: &str, name: &str) -> Option<Problem> {
+    use std::os::unix::fs::PermissionsExt;
+    let key = format!("program:{name}");
+    match std::fs::metadata(m.path(path)) {
+        Err(_) => Some(problem(key, format!("{name} is missing ({path})"))),
+        Ok(meta) if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 => Some(problem(
+            key,
+            format!("{name} is not an executable file ({path})"),
+        )),
+        Ok(_) => m
+            .exec
+            .output(path, &["--version"])
+            .err()
+            .map(|e| problem(key, format!("{name} does not start: {e}"))),
+    }
+}
+
+/// `before`'s problems split out of `after`: (new ones, as reasons to undo;
+/// ones that were already there, as warnings).
+fn split_new(before: &[Problem], after: Vec<Problem>) -> (Vec<String>, Vec<String>) {
+    let (old, new): (Vec<Problem>, Vec<Problem>) = after
+        .into_iter()
+        .partition(|p| before.iter().any(|b| b.key == p.key));
+    (
+        new.into_iter().map(|p| p.text).collect(),
+        old.into_iter().map(|p| p.text).collect(),
+    )
+}
+
+/// Every installed kernel (a `/usr/lib/modules/*/pkgbase`) must have its
+/// modules index, and its kernel and a non-empty initramfs in `/boot`, or
+/// its boot entry cannot start or cannot load modules.
+fn kernel_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
+    let modules = m.path("/usr/lib/modules");
+    let mut found: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&modules)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter_map(|e| {
+                    std::fs::read_to_string(e.path().join("pkgbase"))
+                        .ok()
+                        .map(|s| (s.trim().to_owned(), e.path()))
+                })
+                .filter(|(s, _)| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    let mut problems = Vec::new();
+    if found.is_empty() {
+        problems.push(problem(
+            "kernel",
+            "no kernel is installed (/usr/lib/modules/*/pkgbase)",
+        ));
+        return problems;
+    }
+    for (base, dir) in &found {
+        if !dir.join("modules.dep").is_file() {
+            let ver = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            problems.push(problem(
+                format!("modules:{ver}"),
+                format!("/usr/lib/modules/{ver}/modules.dep is missing: depmod did not run, modules of {base} cannot load"),
+            ));
+        }
+    }
+    let mut bases: Vec<&String> = found.iter().map(|(b, _)| b).collect();
+    bases.dedup();
+    let boot = m.path(boot::BOOT_DIR);
+    for b in bases {
+        for f in [format!("vmlinuz-{b}"), format!("initramfs-{b}.img")] {
+            let size = std::fs::metadata(boot.join(&f))
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|md| md.len());
+            match size {
+                None => problems.push(problem(
+                    format!("boot:{f}"),
+                    format!("/boot/{f} is missing for the installed kernel {b}"),
+                )),
+                Some(0) => {
+                    problems.push(problem(format!("boot:{f}"), format!("/boot/{f} is empty")));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    problems
+}
+
+/// Every file a boot loader entry names must be in `/boot`.
+fn entry_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
+    let boot = m.path(boot::BOOT_DIR);
+    boot::entry_files(&boot)
+        .into_iter()
+        .filter(|(_, f)| {
+            std::fs::metadata(boot.join(f)).map_or(true, |md| !md.is_file() || md.len() == 0)
+        })
+        .map(|(entry, f)| {
+            problem(
+                format!("entry:{entry}:{f}"),
+                format!("the boot entry {entry} needs /boot/{f}, which is missing or empty"),
+            )
+        })
+        .collect()
+}
+
+/// The files the boot itself reads must still make sense.
+fn config_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let fstab = std::fs::read_to_string(m.path("/etc/fstab")).unwrap_or_default();
+    let mounts_root = fstab.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        !l.trim_start().starts_with('#') && f.len() >= 3 && f[1] == "/"
+    });
+    if !mounts_root {
+        problems.push(problem(
+            "fstab",
+            "/etc/fstab is missing or mounts nothing at /",
+        ));
+    }
+    let passwd = std::fs::read_to_string(m.path("/etc/passwd")).unwrap_or_default();
+    if !passwd.lines().any(|l| l.starts_with("root:")) {
+        problems.push(problem(
+            "passwd",
+            "/etc/passwd is missing or has no root user",
+        ));
+    }
+    problems
+}
+
+/// The running kernel's modules are gone (it was upgraded): new modules
+/// cannot load until a reboot.
+fn reboot_needed<E: Exec>(m: &Machine<E>) -> bool {
+    std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease"))
+        .is_ok_and(|r| !m.path("/usr/lib/modules").join(r.trim()).is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::tests::write_boot;
+    use crate::fake::{Reply, Script};
+    use crate::layout::tests::good_root;
+    use std::path::{Path, PathBuf};
+
+    const PRE: &str = "snapper --no-dbus -c root create --type pre --print-number --cleanup-algorithm number --userdata important=yes --description simurvan update";
+    const PACMAN: &str = "env SNAP_PAC_SKIP=y pacman -Su --noconfirm";
+    const SYNC: &str = "pacman -Sy";
+    const DF: &str = "df --output=avail -B1 /";
+    const PRUNE: [&str; 2] = [
+        "snapper --no-dbus -c root set-config NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=10",
+        "snapper --no-dbus -c root cleanup number",
+    ];
+
+    fn post(pre: u32) -> String {
+        post_as(pre, "simurvan update")
+    }
+    fn post_as(pre: u32, description: &str) -> String {
+        format!(
+            "snapper --no-dbus -c root create --type post --pre-number {pre} --print-number --cleanup-algorithm number --userdata important=yes --description {description}"
+        )
+    }
+
+    fn write(r: &Path, rel: &str, s: &str) {
+        let p = r.join(rel);
+        assert!(std::fs::create_dir_all(p.parent().unwrap_or(r)).is_ok());
+        assert!(std::fs::write(&p, s).is_ok());
+    }
+
+    fn executable(r: &Path, rel: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        write(r, rel, "#!/bin/true\n");
+        assert!(
+            std::fs::set_permissions(r.join(rel), std::fs::Permissions::from_mode(0o755)).is_ok()
+        );
+    }
+
+    /// A healthy simurvan machine: the layout, root, kernel 6.17 installed
+    /// and running with its modules index, the core programs, the snapper
+    /// filter, and no desktop programs.
+    fn setup() -> Option<tempfile::TempDir> {
+        let t = tempfile::tempdir().ok()?;
+        let r = t.path();
+        good_root(r);
+        write_boot(r, "k6.17");
+        write(r, "proc/self/status", "Uid:\t0\t0\t0\t0\n");
+        write(r, "proc/sys/kernel/osrelease", "6.17.0-arch1-1\n");
+        write(r, "usr/lib/modules/6.17.0-arch1-1/pkgbase", "linux\n");
+        write(r, "usr/lib/modules/6.17.0-arch1-1/modules.dep", "");
+        write(r, "etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        write(
+            r,
+            "etc/snapper/filters/simurvan.txt",
+            "/var/lib/simurvan/update\n",
+        );
+        for (path, _) in CORE {
+            executable(r, path.trim_start_matches('/'));
+        }
+        Some(t)
+    }
+
+    fn machine(r: &Path, s: Script) -> Machine<Script> {
+        Machine {
+            root: r.to_owned(),
+            exec: s,
+        }
+    }
+
+    /// The calls of a health check that finds nothing wrong.
+    fn healthy(s: Script, desktop: &[&str]) -> Script {
+        let mut s = s.out("pacman -Dk", "");
+        for (path, _) in CORE {
+            s = s.out(&format!("{path} --version"), "ok");
+        }
+        for (path, name) in DESKTOP {
+            if desktop.contains(&name) {
+                s = s.out(&format!("{path} --version"), "ok");
+            }
+        }
+        s
+    }
+
+    /// The calls before pacman: free space, health before, the pre snapshot.
+    fn begin(desktop: &[&str], pre: u32) -> Script {
+        healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .out(SYNC, ""),
+            desktop,
+        )
+        .out(PRE, &format!("{pre}\n"))
+    }
+
+    fn phase(r: &Path) -> String {
+        std::fs::read_to_string(r.join("var/lib/simurvan/update/journal"))
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| l.strip_prefix("phase="))
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn journal_at(r: &Path, text: &str) {
+        write(r, "var/lib/simurvan/update/journal", text);
+    }
+
+    /// pacman databases in snapshots `pre` and `post`: the update took the
+    /// canary from 2-1 to 3-1. Returns the `cp` call undo makes.
+    fn snap_dbs(r: &Path, pre: u32, post: Option<u32>) -> String {
+        let pre_root = r.join(format!(".snapshots/{pre}/snapshot"));
+        let post_root = post.map_or_else(
+            || r.to_owned(),
+            |post| r.join(format!(".snapshots/{post}/snapshot")),
+        );
+        crate::pkgfiles::tests::add_pkg(
+            &pre_root,
+            "canary",
+            "2-1",
+            &["usr/", "usr/bin/", "usr/bin/qs"],
+        );
+        crate::pkgfiles::tests::add_pkg(
+            &post_root,
+            "canary",
+            "3-1",
+            &["usr/", "usr/bin/", "usr/bin/qs"],
+        );
+        let _ = std::fs::create_dir_all(pre_root.join("usr/bin"));
+        let _ = std::fs::write(pre_root.join("usr/bin/qs"), "good");
+        let copy = pre_root.join("var/lib/simurvan/boot");
+        let _ = std::fs::create_dir_all(&copy);
+        for f in [
+            "vmlinuz-linux",
+            "initramfs-linux.img",
+            "initramfs-linux-fallback.img",
+        ] {
+            let _ = std::fs::write(copy.join(f), "k6.17");
+        }
+        format!(
+            "env -C {} cp -a --reflink=auto --remove-destination --parents -t {} -- usr/bin/qs",
+            pre_root.display(),
+            r.display()
+        )
+    }
+
+    fn opts() -> Options {
+        Options {
+            dry_run: false,
+            yes: true,
+            snapshot: true,
+            keep_snapshots: 10,
+        }
+    }
+
+    /// What pacman does to the fake root on a kernel upgrade.
+    fn upgrade_kernel(r: PathBuf) -> impl Fn() {
+        move || {
+            let _ = std::fs::remove_dir_all(r.join("usr/lib/modules/6.17.0-arch1-1"));
+            let d = r.join("usr/lib/modules/6.18.0-arch1-1");
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("pkgbase"), "linux\n");
+            let _ = std::fs::write(d.join("modules.dep"), "");
+            for f in ["vmlinuz-linux", "initramfs-linux.img"] {
+                let _ = std::fs::write(r.join("boot").join(f), "k6.18");
+            }
+        }
+    }
+
+    /// What `snapper undochange` does to the modules after `upgrade_kernel`.
+    fn undo_kernel(r: PathBuf) -> impl Fn() {
+        move || {
+            let _ = std::fs::remove_dir_all(r.join("usr/lib/modules/6.18.0-arch1-1"));
+            let d = r.join("usr/lib/modules/6.17.0-arch1-1");
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("pkgbase"), "linux\n");
+            let _ = std::fs::write(d.join("modules.dep"), "");
+        }
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap_or_default()
+    }
+
+    #[test]
+    fn healthy_upgrade_keeps_changes_and_prunes() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = healthy(
+            begin(&[], 10)
+                .effect(PACMAN, upgrade_kernel(r.to_owned()), Reply::Code(0))
+                .out(&post(10), "11\n")
+                .out(
+                    "snapper --no-dbus -c root status 10..11",
+                    "c..... /usr/lib/modules\n",
+                ),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        assert_eq!(
+            run(&m, opts()).ok(),
+            Some(Outcome::Updated {
+                pre: 10,
+                post: 11,
+                reboot: true,
+                warnings: vec![]
+            })
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(
+            read(&r.join("var/lib/simurvan/boot/vmlinuz-linux")),
+            "k6.18"
+        );
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn the_journal_says_pacman_while_pacman_runs() {
+        // If power is lost while pacman runs, the journal on disk must say
+        // so, with the pre snapshot to go back to.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let (r2, seen2) = (r.clone(), seen.clone());
+        let s = begin(&[], 12)
+            .effect(
+                PACMAN,
+                move || *seen2.borrow_mut() = read(&r2.join(journal::PATH.trim_start_matches('/'))),
+                Reply::Code(1),
+            )
+            .out(&post(12), "13\n")
+            .out("snapper --no-dbus -c root status 12..13", "");
+        let m = machine(&r, s);
+        assert!(matches!(run(&m, opts()), Ok(Outcome::Unchanged { .. })));
+        let at_pacman = Entry::parse(&seen.borrow()).ok().map(|e| e.phase);
+        assert_eq!(at_pacman, Some(Phase::Pacman { pre: 12 }));
+    }
+
+    #[test]
+    fn failed_pacman_is_undone_with_the_old_kernel() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        let cp = snap_dbs(&r, 20, Some(21));
+        let s = healthy(
+            begin(&[], 20)
+                .effect(PACMAN, upgrade_kernel(r.clone()), Reply::Code(1))
+                .out(&post(20), "21\n")
+                .out("snapper --no-dbus -c root status 20..21", "c..... /usr\n")
+                .effect(
+                    "snapper --no-dbus -c root undochange 20..21",
+                    undo_kernel(r.clone()),
+                    Reply::Out(String::new()),
+                )
+                .out(&cp, ""),
+            &[],
+        );
+        let m = machine(&r, s);
+        assert_eq!(
+            run(&m, opts()).ok(),
+            Some(Outcome::Undone {
+                pre: 20,
+                post: Some(21),
+                reasons: vec!["pacman exited with code 1".into()]
+            })
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(read(&r.join("boot/vmlinuz-linux")), "k6.17");
+        assert_eq!(phase(&r), "finished");
+    }
+
+    #[test]
+    fn a_failed_post_snapshot_is_undone_against_the_live_system() {
+        // The bug this guards against: pacman succeeded, then the post
+        // snapshot failed and the update was left in place unverified.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        let cp = snap_dbs(&r, 22, None);
+        let s = healthy(
+            begin(&[], 22)
+                .effect(PACMAN, upgrade_kernel(r.clone()), Reply::Code(0))
+                .fail(&post(22), "No space left on device")
+                .effect(
+                    "snapper --no-dbus -c root undochange 22..0",
+                    undo_kernel(r.clone()),
+                    Reply::Out(String::new()),
+                )
+                .out(&cp, ""),
+            &[],
+        );
+        let m = machine(&r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 22, post: None, reasons })
+                if reasons[0].contains("post-update snapshot")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(read(&r.join("boot/vmlinuz-linux")), "k6.17");
+    }
+
+    #[test]
+    fn a_failed_comparison_does_not_skip_verification() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = healthy(
+            begin(&[], 24)
+                .code(PACMAN, 0)
+                .out(&post(24), "25\n")
+                .fail("snapper --no-dbus -c root status 24..25", "boom"),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Updated { pre: 24, warnings, .. })
+                if warnings[0].contains("could not compare")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn unhealthy_upgrade_is_undone() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        executable(r, "usr/bin/Hyprland");
+        let cp = snap_dbs(r, 30, Some(31));
+        let s = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .out(SYNC, "");
+        let s = healthy(s, &["Hyprland"])
+            .out(PRE, "30\n")
+            .code(PACMAN, 0)
+            .out(&post(30), "31\n")
+            .out(
+                "snapper --no-dbus -c root status 30..31",
+                "c..... /usr/lib/libfoo.so\n",
+            )
+            .out("pacman -Dk", "");
+        let mut s = s;
+        for (path, _) in CORE {
+            s = s.out(&format!("{path} --version"), "ok");
+        }
+        let s = s
+            .fail(
+                "/usr/bin/Hyprland --version",
+                "libfoo.so.3: cannot open shared object file",
+            )
+            .out("snapper --no-dbus -c root undochange 30..31", "")
+            .out(&cp, "");
+        let s = healthy(s, &["Hyprland"]);
+        let m = machine(r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 30, reasons, .. }) if reasons[0].contains("Hyprland does not start")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn an_update_that_removes_a_desktop_program_is_undone() {
+        // The old check skipped a program whose file was gone.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        executable(&r, "usr/bin/qs");
+        let cp = snap_dbs(&r, 32, Some(33));
+        let r2 = r.clone();
+        let s = begin(&["qs"], 32)
+            .effect(
+                PACMAN,
+                move || {
+                    let _ = std::fs::remove_file(r2.join("usr/bin/qs"));
+                },
+                Reply::Code(0),
+            )
+            .out(&post(32), "33\n")
+            .out(
+                "snapper --no-dbus -c root status 32..33",
+                "-..... /usr/bin/qs\n",
+            );
+        // Health after: qs is missing, so its --version is never run.
+        let s = healthy(s, &[]);
+        let s = s
+            .out("snapper --no-dbus -c root undochange 32..33", "")
+            .effect(
+                &cp,
+                {
+                    let r = r.clone();
+                    move || executable(&r, "usr/bin/qs")
+                },
+                Reply::Out(String::new()),
+            );
+        let s = healthy(s, &["qs"]);
+        let m = machine(&r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 32, reasons, .. }) if reasons == &["qs is missing (/usr/bin/qs)"]),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn a_problem_from_before_the_update_is_a_warning_not_a_reason() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        assert!(std::fs::remove_file(r.join("etc/passwd")).is_ok());
+        let s = healthy(
+            begin(&[], 34)
+                .code(PACMAN, 0)
+                .out(&post(34), "35\n")
+                .out("snapper --no-dbus -c root status 34..35", "c..... /usr\n"),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Updated { pre: 34, warnings, .. })
+                if warnings == &["already before the update: /etc/passwd is missing or has no root user"]),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn failed_undo_names_the_snapshot_and_leaves_the_journal_for_the_next_boot() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        snap_dbs(r, 40, Some(41));
+        let s = begin(&[], 40)
+            .code(PACMAN, 1)
+            .out(&post(40), "41\n")
+            .out("snapper --no-dbus -c root status 40..41", "c..... /usr\n")
+            .fail("snapper --no-dbus -c root undochange 40..41", "boom");
+        let m = machine(r, s);
+        let got = run(&m, opts());
+        assert!(
+            matches!(&got, Err(Error::Invalid(msg)) if msg.contains("sudo simurvan rollback 40") && msg.contains("next boot")),
+            "{got:?}"
+        );
+        assert_eq!(phase(r), "undoing");
+        // And a new update refuses until it is recovered.
+        let again = run(&machine(r, Script::default()), opts());
+        assert!(
+            matches!(&again, Err(Error::Busy(msg)) if msg.contains("--recover")),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn declined_upgrade_changes_nothing() {
+        let Some(t) = setup() else { return };
+        let s = begin(&[], 50)
+            .code("env SNAP_PAC_SKIP=y pacman -Su", 1)
+            .out(&post(50), "51\n")
+            .out("snapper --no-dbus -c root status 50..51", "");
+        let m = machine(t.path(), s);
+        let o = Options {
+            yes: false,
+            ..opts()
+        };
+        assert_eq!(
+            run(&m, o).ok(),
+            Some(Outcome::Unchanged {
+                pre: 50,
+                post: 51,
+                pacman_code: 1
+            })
+        );
+        assert_eq!(phase(t.path()), "finished");
+    }
+
+    #[test]
+    fn a_failed_pre_snapshot_changes_nothing() {
+        let Some(t) = setup() else { return };
+        let s = healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .out(SYNC, ""),
+            &[],
+        )
+        .fail(PRE, "No space left on device");
+        let m = machine(t.path(), s);
+        assert!(run(&m, opts()).is_err());
+        assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
+        assert_eq!(phase(t.path()), "finished");
+    }
+
+    #[test]
+    fn refusals_change_nothing() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let refused = |e: fn(&Error) -> bool| {
+            let m = machine(r, Script::default());
+            let got = run(&m, opts());
+            assert!(got.as_ref().is_err_and(e), "{got:?}");
+            assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        };
+        write(r, "proc/self/status", "Uid:\t1000\t1000\t1000\t1000\n");
+        refused(|e| matches!(e, Error::NotRoot));
+        write(r, "proc/self/status", "Uid:\t0\t0\t0\t0\n");
+
+        write(r, "var/lib/pacman/db.lck", "");
+        refused(|e| matches!(e, Error::Busy(_)));
+        assert!(std::fs::remove_file(r.join("var/lib/pacman/db.lck")).is_ok());
+
+        journal_at(r, "version=1\nphase=pacman\npre=9\n");
+        refused(|e| matches!(e, Error::Busy(m) if m.contains("snapshot 9")));
+        journal_at(r, "rubbish");
+        refused(|e| matches!(e, Error::Invalid(m) if m.contains("unreadable")));
+        journal_at(r, "version=1\nphase=finished\nresult=ok\n");
+
+        assert!(std::fs::remove_file(r.join("etc/snapper/filters/simurvan.txt")).is_ok());
+        refused(|e| matches!(e, Error::Layout(m) if m.contains("simurvan.txt")));
+        write(
+            r,
+            "etc/snapper/filters/simurvan.txt",
+            "/var/lib/simurvan/update\n",
+        );
+
+        assert!(std::fs::remove_file(r.join("etc/snapper/configs/root")).is_ok());
+        refused(|e| matches!(e, Error::Layout(_)));
+        write(r, "etc/snapper/configs/root", "SUBVOLUME=\"/\"\n");
+
+        let m = machine(r, Script::default().out(DF, "Avail\n104857600\n"));
+        assert!(matches!(run(&m, opts()), Err(Error::NoSpace(_))));
+        assert!(m.exec.done());
+    }
+
+    #[test]
+    fn an_unreachable_repository_stops_before_anything_changes() {
+        let Some(tmp) = setup() else { return };
+        let root = tmp.path();
+        let script = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .code(SYNC, 1)
+            .code(SYNC, 1)
+            .code(SYNC, 1);
+        let m = machine(root, script);
+        let e = run(&m, opts());
+        assert!(
+            matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
+            "{e:?}"
+        );
+        // three tries, and no snapshot, journal or pacman -Su after them
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(m.exec.seen().len(), 4, "{:?}", m.exec.seen());
+        assert!(!root.join("var/lib/simurvan/update/journal").exists());
+    }
+
+    #[test]
+    fn a_repository_being_published_is_tried_again() {
+        let Some(tmp) = setup() else { return };
+        let root = tmp.path();
+        let script = healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .code(SYNC, 1)
+                .out(SYNC, ""),
+            &[],
+        )
+        .out(PRE, "7\n");
+        let m = machine(root, script);
+        // It got past the sync to the pre snapshot (the script ends there).
+        let _ = run(&m, opts());
+        assert!(
+            m.exec.seen().iter().any(|c| c.starts_with("snapper")),
+            "{:?}",
+            m.exec.seen()
+        );
+        assert_eq!(m.exec.seen().iter().filter(|c| *c == SYNC).count(), 2);
+    }
+
+    #[test]
+    fn a_second_update_waits_for_the_first() {
+        let Some(t) = setup() else { return };
+        let m = machine(t.path(), Script::default());
+        let held = lock(&m);
+        assert!(held.is_ok());
+        assert!(matches!(run(&m, opts()), Err(Error::Busy(_))));
+        assert!(matches!(recover(&m), Err(Error::Busy(_))));
+    }
+
+    #[test]
+    fn dry_run_lists_without_root() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(r, "proc/self/status", "Uid:\t1000\t1000\t1000\t1000\n");
+        let script = Script::default()
+            .out(
+                "checkupdates --nocolor",
+                "linux 6.17.0 -> 6.18.0\nmesa 25.2 -> 25.3\n",
+            )
+            .code("checkupdates --nocolor", 2);
+        let m = machine(r, script);
+        let dry = Options {
+            dry_run: true,
+            ..opts()
+        };
+        assert_eq!(
+            run(&m, dry).ok(),
+            Some(Outcome::Pending(vec![
+                "linux 6.17.0 -> 6.18.0".into(),
+                "mesa 25.2 -> 25.3".into()
+            ]))
+        );
+        assert_eq!(run(&m, dry).ok(), Some(Outcome::UpToDate));
+    }
+
+    // Recovery: one test per journal phase a crash can leave behind.
+
+    #[test]
+    fn recover_with_no_journal_or_a_finished_one_does_nothing() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let m = machine(r, Script::default());
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
+        journal_at(r, "version=1\nphase=finished\nresult=ok\n");
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn recover_closes_an_update_that_stopped_before_pacman() {
+        for text in [
+            "version=1\nphase=started\n",
+            "version=1\nphase=pre-taken\npre=7\n",
+        ] {
+            let Some(t) = setup() else { return };
+            let r = t.path();
+            journal_at(r, text);
+            let m = machine(r, Script::default());
+            assert!(
+                matches!(recover(&m).map(|r| r.action), Ok(Recovered::Closed { .. })),
+                "{text}"
+            );
+            assert!(m.exec.seen().is_empty(), "nothing to undo: {text}");
+            assert_eq!(phase(r), "finished");
+        }
+    }
+
+    #[test]
+    fn recover_keeps_a_verified_update() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        journal_at(r, "version=1\nphase=verified\npre=7\npost=8\n");
+        let m = machine(r, Script::default());
+        assert_eq!(
+            recover(&m).ok().map(|r| r.action),
+            Some(Recovered::Kept { pre: 7, post: 8 })
+        );
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn recover_undoes_an_update_cut_off_during_pacman() {
+        // Power lost mid-transaction: the new kernel is in /boot, pacman's
+        // lock is left behind, no post snapshot exists.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        upgrade_kernel(r.clone())();
+        journal_at(&r, "version=1\nphase=pacman\npre=60\ndesktop=\n");
+        write(&r, "var/lib/pacman/db.lck", "");
+        let cp = snap_dbs(&r, 60, Some(61));
+        let s = Script::default()
+            .out(&post_as(60, "simurvan update (interrupted)"), "61\n")
+            .effect(
+                "snapper --no-dbus -c root undochange 60..61",
+                undo_kernel(r.clone()),
+                Reply::Out(String::new()),
+            )
+            .out(&cp, "");
+        let m = machine(&r, healthy(s, &[]));
+        assert_eq!(
+            recover(&m).ok(),
+            Some(Recovery {
+                action: Recovered::Undone { pre: 60 },
+                reboot: false
+            })
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(read(&r.join("boot/vmlinuz-linux")), "k6.17");
+        assert!(!r.join("var/lib/pacman/db.lck").exists());
+        assert_eq!(phase(&r), "finished");
+        // Running it again is a no-op.
+        assert_eq!(
+            recover(&machine(&r, Script::default()))
+                .ok()
+                .map(|r| r.action),
+            Some(Recovered::Nothing)
+        );
+    }
+
+    #[test]
+    fn recover_without_room_for_a_snapshot_undoes_against_the_live_system() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        journal_at(&r, "version=1\nphase=applied\npre=62\ncode=0\n");
+        let cp = snap_dbs(&r, 62, None);
+        let s = Script::default()
+            .fail(&post_as(62, "simurvan update (interrupted)"), "no space")
+            .out("snapper --no-dbus -c root undochange 62..0", "")
+            .out(&cp, "");
+        let m = machine(&r, healthy(s, &[]));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 62, .. })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn recover_finishes_an_undo_that_was_cut_off() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        journal_at(&r, "version=1\nphase=undoing\npre=64\npost=65\n");
+        let cp = snap_dbs(&r, 64, Some(65));
+        let s = Script::default()
+            .out("snapper --no-dbus -c root undochange 64..65", "")
+            .out(&cp, "");
+        let m = machine(&r, healthy(s, &[]));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 64, .. })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn a_failed_recovery_keeps_the_journal_and_names_the_snapshot() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        journal_at(&r, "version=1\nphase=undoing\npre=66\npost=67\n");
+        snap_dbs(&r, 66, Some(67));
+        let s = Script::default().fail("snapper --no-dbus -c root undochange 66..67", "boom");
+        let m = machine(&r, s);
+        let got = recover(&m);
+        assert!(
+            matches!(&got, Err(Error::Invalid(msg)) if msg.contains("sudo simurvan rollback 66")),
+            "{got:?}"
+        );
+        assert_eq!(phase(&r), "undoing");
+    }
+
+    #[test]
+    fn recover_waits_for_a_running_pacman() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        journal_at(r, "version=1\nphase=pacman\npre=1\n");
+        write(r, "proc/4242/comm", "pacman\n");
+        let m = machine(r, Script::default());
+        assert!(matches!(recover(&m), Err(Error::Busy(_))));
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        assert_eq!(phase(r), "pacman");
+    }
+
+    #[test]
+    fn a_failure_at_any_undo_step_is_recovered_by_running_again() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        journal_at(&r, "version=1\nphase=undoing\npre=68\npost=69\n");
+        let cp = snap_dbs(&r, 68, Some(69));
+        crate::failpoint::arm("undo:undochange");
+        assert!(recover(&machine(&r, Script::default())).is_err());
+        crate::failpoint::disarm_all();
+        assert_eq!(phase(&r), "undoing");
+        let s = Script::default()
+            .out("snapper --no-dbus -c root undochange 68..69", "")
+            .out(&cp, "");
+        let m = machine(&r, healthy(s, &[]));
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 68, .. })
+        ));
+    }
+
+    // Health checks.
+
+    #[test]
+    fn health_catches_broken_kernels_entries_and_programs() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let m = machine(r, healthy(Script::default(), &[]));
+        let none = health(&m, &[]);
+        assert!(none.is_empty(), "{none:?}");
+
+        let texts = |m: &Machine<Script>| -> Vec<String> {
+            health(m, &[]).into_iter().map(|p| p.text).collect()
+        };
+        write(r, "boot/initramfs-linux.img", "");
+        assert!(std::fs::remove_file(r.join("usr/lib/modules/6.17.0-arch1-1/modules.dep")).is_ok());
+        write(
+            r,
+            "boot/loader/entries/arch.conf",
+            "linux /vmlinuz-linux\ninitrd /intel-ucode.img\n",
+        );
+        write(r, "etc/fstab", "# empty\n");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = r.join("usr/bin/simurvan");
+            assert!(std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).is_ok());
+        }
+        let s = Script::default()
+            .out("pacman -Dk", "")
+            .out("/usr/bin/pacman --version", "")
+            .out("/usr/bin/snapper --version", "")
+            .fail("/usr/lib/systemd/systemd --version", "libsystemd-shared.so");
+        let got = texts(&machine(r, s));
+        let want = [
+            "/usr/lib/modules/6.17.0-arch1-1/modules.dep is missing",
+            "/boot/initramfs-linux.img is empty",
+            "arch.conf needs /boot/intel-ucode.img",
+            "/etc/fstab is missing or mounts nothing at /",
+            "systemd does not start",
+            "simurvan is not an executable file",
+        ];
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for w in want {
+            assert!(got.iter().any(|g| g.contains(w)), "{w} not in {got:?}");
+        }
+    }
+
+    #[test]
+    fn missing_initramfs_is_a_health_problem() {
+        let Some(t) = setup() else { return };
+        assert!(std::fs::remove_file(t.path().join("boot/initramfs-linux.img")).is_ok());
+        let m = machine(t.path(), healthy(Script::default(), &[]));
+        let p = health(&m, &[]);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].text.contains("initramfs-linux.img"));
+    }
+
+    // The fallback boot entry.
+
+    const ENTRY: &str = "title Arch Linux\nlinux /vmlinuz-linux\ninitrd /amd-ucode.img\ninitrd /initramfs-linux.img\noptions root=PARTUUID=abc rootflags=subvol=@ rw\n";
+    const ARM: &str = "bootctl set-default simurvan-fallback-*";
+    const DISARM: &str = "bootctl set-default ";
+
+    fn with_entry(r: &Path) {
+        write(r, "boot/loader/entries/arch.conf", ENTRY);
+    }
+
+    #[test]
+    fn the_fallback_is_default_only_while_the_update_runs() {
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        with_entry(&r);
+        let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (r2, armed2) = (r.clone(), armed.clone());
+        let s = healthy(
+            begin(&[], 70)
+                .out(ARM, "")
+                .effect(
+                    PACMAN,
+                    move || armed2.set(r2.join("boot/simurvan-fallback/armed").exists()),
+                    Reply::Code(0),
+                )
+                .out(&post(70), "71\n")
+                .out("snapper --no-dbus -c root status 70..71", "c..... /usr\n"),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "")
+        .out(DISARM, "");
+        let m = machine(&r, s);
+        assert!(matches!(
+            run(&m, opts()),
+            Ok(Outcome::Updated { pre: 70, .. })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(armed.get(), "the fallback must be armed while pacman runs");
+        assert!(!fallback::is_armed(&m));
+        assert_eq!(
+            std::fs::read_dir(r.join("boot/simurvan-fallback"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with("-vmlinuz-linux"))
+                .map(|e| read(&e.path()))
+                .collect::<Vec<_>>(),
+            vec!["k6.17".to_owned()],
+            "the fallback boots the kernel from before the update"
+        );
+    }
+
+    #[test]
+    fn no_fallback_no_update() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        with_entry(r);
+        let s = begin(&[], 72).fail(ARM, "Failed to write EFI variable");
+        let m = machine(r, s);
+        assert!(run(&m, opts()).is_err());
+        assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
+        assert!(!fallback::is_armed(&m));
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn a_failed_undo_keeps_booting_the_fallback() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        with_entry(r);
+        snap_dbs(r, 74, Some(75));
+        let s = begin(&[], 74)
+            .out(ARM, "")
+            .code(PACMAN, 1)
+            .out(&post(74), "75\n")
+            .out("snapper --no-dbus -c root status 74..75", "c..... /usr\n")
+            .fail("snapper --no-dbus -c root undochange 74..75", "boom");
+        let m = machine(r, s);
+        assert!(run(&m, opts()).is_err());
+        assert!(fallback::is_armed(&m));
+        assert_eq!(phase(r), "undoing");
+    }
+
+    #[test]
+    fn recovery_takes_the_fallback_off() {
+        // Booted the fallback after a power cut: undo, then the normal entry
+        // is the default again.
+        let Some(t) = setup() else { return };
+        let r = t.path().to_owned();
+        with_entry(&r);
+        write(&r, "boot/simurvan-fallback/armed", "");
+        journal_at(&r, "version=1\nphase=pacman\npre=76\n");
+        let cp = snap_dbs(&r, 76, Some(77));
+        let s = Script::default()
+            .out(&post_as(76, "simurvan update (interrupted)"), "77\n")
+            .out("snapper --no-dbus -c root undochange 76..77", "")
+            .out(&cp, "");
+        let s = healthy(s, &[]).out(DISARM, "");
+        let m = machine(&r, s);
+        assert!(matches!(
+            recover(&m).map(|r| r.action),
+            Ok(Recovered::Undone { pre: 76 })
+        ));
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(!fallback::is_armed(&m));
+        // A fallback left armed after a finished update is taken off too.
+        write(&r, "boot/simurvan-fallback/armed", "");
+        let m = machine(&r, Script::default().out(DISARM, ""));
+        assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
+        assert!(!fallback::is_armed(&m));
+    }
+}

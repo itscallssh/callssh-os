@@ -2,7 +2,7 @@
 
 ## One sentence
 
-callssh OS is a keyboard-first Linux desktop for developers that remembers your
+Simurvan is a keyboard-first Linux desktop for developers that remembers your
 work and never breaks.
 
 ## Who it is for
@@ -27,13 +27,13 @@ When two principles conflict, the higher one wins.
    `system.toml`, it is not part of the system.
 5. **Fast.** Explicit, measured budgets for memory, startup and latency.
 6. **Beautiful by default.** Screenshots should look good without tweaking.
-7. **Its own system.** callssh OS borrows no other desktop's look, configs
+7. **Its own system.** Simurvan borrows no other desktop's look, configs
    or tools. Arch Linux is only the package base (ADR 0001); everything the
    user sees and touches is designed and built here.
 
 ## How it differs from dotfile-based setups
 
-| | Dotfile setups | callssh OS |
+| | Dotfile setups | Simurvan |
 |---|---|---|
 | Configuration | many files, edited by hand | one validated `system.toml` |
 | Updates | straight from upstream | tested repo + snapshot + auto-rollback |

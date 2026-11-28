@@ -1,26 +1,31 @@
-# Moving to the `callssh` organization
+# The `simurlabs` organization
 
-The repository starts private at `itscallssh/callssh-os`. Every link in the
-project already points to its final home, `https://github.com/callssh/os`
-(`Cargo.toml`, `README.md`, `docs/ISO.md`, `iso/profile/profiledef.sh`).
+Simurvan lives in the GitHub organization **simurlabs** (2026-11-29), which
+will hold more projects later:
 
-## Steps
+| Repository | What |
+|---|---|
+| `simurlabs/os` (private for now) | the source, the installer ISO, CI |
+| `simurlabs/pkgs` (public) | the signed pacman repository: release assets, one release per channel (ADR 0011) |
 
-1. Create the organization `callssh` on GitHub (free plan is enough).
-2. In `itscallssh/callssh-os` → **Settings → General → Transfer ownership**,
-   transfer to `callssh` and rename the repository to `os`.
-   GitHub redirects the old URL, so existing clones keep working.
-3. In the organization: **Settings → Actions → General**, allow GitHub
-   Actions and set workflow permissions to *Read and write* (the ISO job
-   attaches the image to releases on `v*` tags).
-4. Protect `main`: require the `CI` workflow to pass before merging.
-5. Update local clones: `git remote set-url origin https://github.com/callssh/os.git`.
-6. Tick "Create the `callssh` GitHub org and push" in [ROADMAP.md](ROADMAP.md).
+The Hark GitHub App is installed on the organization. Old URLs
+(`itscallssh/callssh-os`, `itscallssh/callssh-pkgs`) redirect.
+
+## Settings that matter
+
+- **Settings → Actions → General:** Actions allowed; workflow permissions
+  *Read and write* (the ISO E2E job publishes its logs to an `e2e/` branch,
+  release jobs attach the ISO).
+- **Personal access tokens:** fine-grained tokens allowed. `PKGS_TOKEN` (a
+  secret of `simurlabs/os`) is a fine-grained token with resource owner
+  `simurlabs`, only `simurlabs/pkgs`, *Contents: read and write*.
+- Protect `main`: require the `CI` workflow before merging.
+- Local clones: `git remote set-url origin https://github.com/simurlabs/os.git`.
 
 ## Building the ISO
 
 - **By hand:** Actions → **ISO** → *Run workflow*. When it finishes (about
-  20–40 min), download the `callssh-iso` artifact: the `.iso` and its `.sha256`.
+  20–40 min), download the `simurvan-iso` artifact: the `.iso` and its `.sha256`.
   Artifacts are kept for 14 days.
 - **For a release:** tag and push (`git tag -s v0.1.0 -m v0.1.0 && git push --tags`).
   The ISO is attached to the GitHub release for that tag.

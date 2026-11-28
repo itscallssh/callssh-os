@@ -23,7 +23,7 @@ PanelWindow {
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     anchors { top: true; bottom: true; left: true; right: true }
-    WlrLayershell.namespace: "callssh-panel"
+    WlrLayershell.namespace: "simurvan-panel"
     WlrLayershell.layer: WlrLayer.Overlay
     // Constant on purpose: the window is unmapped while closed, so it only
     // holds the keyboard while open. Switching the mode on a surface that

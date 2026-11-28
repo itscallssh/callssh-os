@@ -36,7 +36,7 @@ Singleton {
             root.left = Math.max(0, Math.round((root.endsAt - Date.now()) / 1000));
             if (root.left === 0) {
                 root.running = false;
-                Quickshell.execDetached(["notify-send", "-a", "callssh", "Focus session done", root.minutes + " minutes. Take a break."]);
+                Quickshell.execDetached(["notify-send", "-a", "simurvan", "Focus session done", root.minutes + " minutes. Take a break."]);
             }
         }
     }

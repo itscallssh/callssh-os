@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate callssh's Hyprland Lua config against Hyprland's own API.
+"""Validate simurvan's Hyprland Lua config against Hyprland's own API.
 
 Hyprland 0.57 reads only Lua. A wrong option name or dispatcher does not
 fail loudly at build time, so this test runs the real config files under
@@ -8,9 +8,9 @@ generates from its source (tests/fixtures/hyprland-0.57.2-stubs.lua).
 
 It checks: every hl.config key exists, every hl.* and hl.dsp.* function
 exists, bind options and layer/monitor spec fields exist, no chord is
-bound twice, and the theme file `callssh theme render hyprland` writes.
+bound twice, and the theme file `simurvan theme render hyprland` writes.
 
-Usage: python3 tests/hypr_lua_check.py [path/to/callssh]
+Usage: python3 tests/hypr_lua_check.py [path/to/simurvan]
 """
 import json
 import os
@@ -22,8 +22,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUBS = os.path.join(ROOT, "tests/fixtures/hyprland-0.57.2-stubs.lua")
-SYSTEM = os.path.join(ROOT, "system/usr/share/callssh/hypr/callssh.lua")
-USER_SKEL = os.path.join(ROOT, "system/usr/share/callssh/skel/hypr/hyprland.lua")
+SYSTEM = os.path.join(ROOT, "system/usr/share/simurvan/hypr/simurvan.lua")
+USER_SKEL = os.path.join(ROOT, "system/usr/share/simurvan/skel/hypr/hyprland.lua")
 
 
 def parse_stubs(text):
@@ -155,7 +155,7 @@ def main():
     if not lua:
         print("skip: no lua interpreter", file=sys.stderr)
         return 0
-    callssh = sys.argv[1] if len(sys.argv) > 1 else shutil.which("callssh")
+    simurvan = sys.argv[1] if len(sys.argv) > 1 else shutil.which("simurvan")
     with open(STUBS, encoding="utf-8") as f:
         keys, classes = parse_stubs(f.read())
     api = classes.get("HL.API", set())
@@ -185,16 +185,16 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         files = [SYSTEM]
-        if callssh:
+        if simurvan:
             for name in ("chini", "lajvard"):
                 theme = os.path.join(tmp, f"theme-{name}.lua")
                 subprocess.run(
-                    [callssh, "theme", "render", "hyprland", "--theme", name, "--output", theme],
+                    [simurvan, "theme", "render", "hyprland", "--theme", name, "--output", theme],
                     check=True,
                 )
                 files.append(theme)
         else:
-            print("note: no callssh binary; theme file not checked", file=sys.stderr)
+            print("note: no simurvan binary; theme file not checked", file=sys.stderr)
         mock = "local FILES = " + "{" + ",".join(json.dumps(f) for f in files) + "}\n"
         mock += MOCK.replace("SPEC", spec, 1)
         path = os.path.join(tmp, "check.lua")
@@ -210,7 +210,7 @@ def main():
         # tolerant of a missing user.lua.
         with open(USER_SKEL, encoding="utf-8") as f:
             user = f.read()
-        for needle in ('require("/usr/share/callssh/hypr/callssh")', 'pcall(require, "user")'):
+        for needle in ('require("/usr/share/simurvan/hypr/simurvan")', 'pcall(require, "user")'):
             if needle not in user:
                 print(f"error: {USER_SKEL} lacks {needle}", file=sys.stderr)
                 return 1

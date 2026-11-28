@@ -11,17 +11,17 @@ import Quickshell.Services.UPower
 // Reading: Wi-Fi and the power profile come live from D-Bus through
 // Quickshell (Quickshell.Networking, PowerProfiles), so they change the
 // moment the machine does and cost nothing while idle. Battery, brightness
-// and night light come from `callssh status --watch` (Rust), which only
+// and night light come from `simurvan status --watch` (Rust), which only
 // reads files on its fast tick; its Wi-Fi and profile values are a fallback
 // for when the D-Bus services are missing.
 //
-// Acting: every action goes through `callssh`, never through a shell
+// Acting: every action goes through `simurvan`, never through a shell
 // string, so names and passwords cannot be misread as commands.
 Singleton {
     id: root
 
     // { enabled, ssid, signal }: live from NetworkManager when there is a
-    // Wi-Fi device, else what callssh last reported.
+    // Wi-Fi device, else what simurvan last reported.
     readonly property var wifi: liveWifi !== null ? liveWifi : rustWifi
     property var rustWifi: null
     property var battery: null       // { percent, state, minutes, low }
@@ -95,10 +95,10 @@ Singleton {
     }
     property bool restored: false
 
-    // Run `callssh <args>`; `done(ok, stderr)` is called when it exits.
+    // Run `simurvan <args>`; `done(ok, stderr)` is called when it exits.
     function run(args, done, stdinText) {
         const p = runner.createObject(root, {
-            command: ["callssh"].concat(args),
+            command: ["simurvan"].concat(args),
             stdinEnabled: stdinText !== undefined,
             input: stdinText !== undefined ? stdinText : ""
         });
@@ -117,7 +117,7 @@ Singleton {
     function scan(rescan) {
         if (scanList.running) return;
         root.scanning = true;
-        scanList.command = ["callssh", "wifi", "list"].concat(rescan ? ["--rescan"] : []);
+        scanList.command = ["simurvan", "wifi", "list"].concat(rescan ? ["--rescan"] : []);
         scanList.running = true;
     }
 
@@ -148,7 +148,7 @@ Singleton {
             property string input: ""
             stderr: StdioCollector { id: errOut }
             // The password goes over stdin, then stdin is closed so
-            // callssh sees the end of it. It is never kept afterwards.
+            // simurvan sees the end of it. It is never kept afterwards.
             onStarted: {
                 if (stdinEnabled) {
                     write(input);
@@ -162,7 +162,7 @@ Singleton {
 
     Process {
         id: watch
-        command: ["callssh", "status", "--watch"]
+        command: ["simurvan", "status", "--watch"]
         running: true
         stdout: SplitParser { onRead: line => root.apply(line) }
         onExited: {
@@ -180,7 +180,7 @@ Singleton {
 
     Process {
         id: once
-        command: ["callssh", "status"]
+        command: ["simurvan", "status"]
         stdout: SplitParser { onRead: line => root.apply(line) }
     }
 

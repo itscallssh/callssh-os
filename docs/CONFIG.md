@@ -1,8 +1,8 @@
 # system.toml reference (schema_version 1)
 
-Location: `$XDG_CONFIG_HOME/callssh/system.toml`, else
-`~/.config/callssh/system.toml`. Create it with `callssh config init`,
-validate with `callssh config check`. A full example lives in
+Location: `$XDG_CONFIG_HOME/simurvan/system.toml`, else
+`~/.config/simurvan/system.toml`. Create it with `simurvan config init`,
+validate with `simurvan config check`. A full example lives in
 [config/system.example.toml](../config/system.example.toml).
 
 Unknown keys are **errors**. Every section is optional except `schema_version`.

@@ -5,17 +5,17 @@
 
 ## Context
 
-To test callssh OS end to end we need a bootable ISO that installs a full
+To test Simurvan end to end we need a bootable ISO that installs a full
 system to an empty disk. Partitioning, formatting and installing a
 bootloader are the most dangerous things an installer does, and the hardest
 to get right across hardware.
 
 ## Decision
 
-The ISO is the archiso `releng` profile plus a small overlay. `callssh-install`
+The ISO is the archiso `releng` profile plus a small overlay. `simurvan-install`
 asks a few questions, writes an archinstall config (`user_configuration.json`
-format) and runs archinstall `--silent`. callssh only adds what archinstall
-does not do: snapper configs, the callssh binary, fonts, theme files and the
+format) and runs archinstall `--silent`. simurvan only adds what archinstall
+does not do: snapper configs, the simurvan binary, fonts, theme files and the
 first-boot snapshot.
 
 The generated config is tested against the archinstall version on the ISO
@@ -28,6 +28,6 @@ instead of a user's install.
 - We depend on archinstall's config format, which changes between releases;
   the test above is the guard, and the ISO pins the version it ships.
 - archinstall 4.5 skips snapper setup for layouts read from a config file,
-  so callssh-install configures snapper itself.
+  so simurvan-install configures snapper itself.
 - Layout is fixed for now: 1 GiB EFI + one btrfs partition (`@ @home @log
   @pkg`, zstd), zram swap, systemd-boot. No dual boot, no encryption yet.

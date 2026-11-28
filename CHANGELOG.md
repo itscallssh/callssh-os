@@ -5,35 +5,38 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+- The OS is named **Simurvan** (2026-11-29): command `simurvan`, packages `simurvan` and `simurvan-keyring`, repository `[simurvan]`, paths `/usr/lib/simurvan`, `/usr/share/simurvan`, `/var/lib/simurvan`, `/etc/simurvan`, services `simurvan-*.service`, crates `simurvan-*`, environment `SIMURVAN_*`. The project lives in the `simurlabs` organization: `simurlabs/os` and `simurlabs/pkgs`. Nothing was installed under the old name outside test VMs, so there is no migration. The signing key keeps its fingerprint (its user ID still reads "callssh OS packages").
+
 ### Added (phase 1)
-- `callssh update` syncs the databases first (`pacman -Sy`, three tries 20 s apart) and only then snapshots and runs `pacman -Su`: an unreachable repository, or one caught mid-publish, stops the update with nothing changed.
-- `callssh doctor` `repo-key`: warns 90 days before the repository key expires, fails after; weekly CI check `key-expiry.yml`; docs/KEY-ROTATION.md.
-- The `[callssh]` section of pacman.conf is a managed block: rewritten when the channel (`/etc/callssh/repo-channel`) or mirrors (`REPO_MIRRORS`) change, by every callssh package upgrade; older unmarked sections are replaced.
-- `callssh update`: pacman upgrade between a snapper pre/post pair, health check, automatic in-place undo (`snapper undochange`) with the old kernel files put back into `/boot`.
-- `callssh rollback N` and `--list`: make a snapshot the whole system from the next boot; the current root is kept as `@.broken-<UTC>`.
-- Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `callssh doctor` (`rollback`).
-- pacman hook and `callssh boot backup`: every snapshot carries its kernel.
+- `simurvan update` syncs the databases first (`pacman -Sy`, three tries 20 s apart) and only then snapshots and runs `pacman -Su`: an unreachable repository, or one caught mid-publish, stops the update with nothing changed.
+- `simurvan doctor` `repo-key`: warns 90 days before the repository key expires, fails after; weekly CI check `key-expiry.yml`; docs/KEY-ROTATION.md.
+- The `[simurvan]` section of pacman.conf is a managed block: rewritten when the channel (`/etc/simurvan/repo-channel`) or mirrors (`REPO_MIRRORS`) change, by every simurvan package upgrade; older unmarked sections are replaced.
+- `simurvan update`: pacman upgrade between a snapper pre/post pair, health check, automatic in-place undo (`snapper undochange`) with the old kernel files put back into `/boot`.
+- `simurvan rollback N` and `--list`: make a snapshot the whole system from the next boot; the current root is kept as `@.broken-<UTC>`.
+- Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `simurvan doctor` (`rollback`).
+- pacman hook and `simurvan boot backup`: every snapshot carries its kernel.
 - docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
-- callssh is a pacman package (`packaging/`): `/usr/bin/callssh`, `/usr/lib/callssh`, `/usr/share/callssh`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
-- Installed systems use the signed callssh repository: the ISO installer and install.sh install `callssh-keyring` and add `[callssh]` (`testing`, signatures required) in front of the Arch repositories (`packaging/pacman-repo.sh`); the x86_64 ISO E2E checks the key, the section and a real sync of the published database.
-- Fallback boot entry while an update runs (ADR 0010); unattended install (`callssh-install --answers`); x86_64 ISO end-to-end test with a power cut.
+- simurvan is a pacman package (`packaging/`): `/usr/bin/simurvan`, `/usr/lib/simurvan`, `/usr/share/simurvan`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
+- Installed systems use the signed simurvan repository: the ISO installer and install.sh install `simurvan-keyring` and add `[simurvan]` (`testing`, signatures required) in front of the Arch repositories (`packaging/pacman-repo.sh`); the x86_64 ISO E2E checks the key, the section and a real sync of the published database.
+- Fallback boot entry while an update runs (ADR 0010); unattended install (`simurvan-install --answers`); x86_64 ISO end-to-end test with a power cut.
 - tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
 
 ### Added (phase 0)
 - ISO E2E runs `installer/install.sh --dry-run` as the user on the freshly installed system: every preflight check passes, every step is listed, and packages, fstab, snapshots and installer state are unchanged.
 
 ### Docs
-- ADR 0011: three repositories (source with the ISO as release asset, packages, the user's own config). Roadmap: phase 2 checklist; stable channel, aarch64 packages and the `v0.1.0` ISO release in phase 1; moving `callssh-pkgs` with the org in phase 0. README: roadmap section; phases are worked strictly in order.
+- ADR 0011: three repositories (source with the ISO as release asset, packages, the user's own config). Roadmap: phase 2 checklist; stable channel, aarch64 packages and the `v0.1.0` ISO release in phase 1; moving `simurlabs/pkgs` with the org in phase 0. README: roadmap section; phases are worked strictly in order.
 
 ### Fixed (found by tests/e2e)
 - Undo restores package files snapper misses (content changed, mtime kept): they are copied back from the pre snapshot.
-- `callssh update --dry-run` needs fakeroot (checkupdates); it is now in the base packages.
+- `simurvan update --dry-run` needs fakeroot (checkupdates); it is now in the base packages.
 - The island's status pill was empty on machines with nothing to report; it shows a settings icon.
 - No cursor theme was installed; adwaita-cursors added and XCURSOR_THEME set.
 
 ### Fixed
-- Brightness: reads and writes use the same backlight device (firmware > platform > raw); keys and idle dimming go through `callssh brightness` (`+N`, `-N`, `--dim`, `--restore`).
-- Atomic writes in callssh-status sync the directory and never leave temp files.
+- Brightness: reads and writes use the same backlight device (firmware > platform > raw); keys and idle dimming go through `simurvan brightness` (`+N`, `-N`, `--dim`, `--restore`).
+- Atomic writes in simurvan-status sync the directory and never leave temp files.
 - Wi-Fi: nmcli security words classified exactly; WEP refused, OWE treated as open, 64-hex PSK and long WPA3 passwords accepted.
 - Project paths starting with `~/` are expanded before reaching git and the terminal.
 - Background `git status` uses `--no-optional-locks`, so it can never block the user's commits.
@@ -47,17 +50,17 @@ versioning: [SemVer](https://semver.org).
 
 ### Added (shell, work in progress)
 - Quickshell shell: Context Island, Project Rail with switcher (MOD+P), keyboard-first panels for quick settings, Wi-Fi, Bluetooth, sound, display and power.
-- Hyprland config in Lua (0.57+): read-only system part in /usr/share/callssh, user entry file and user.lua.
-- `callssh doctor` system-files check against MANIFEST.sha256.
+- Hyprland config in Lua (0.57+): read-only system part in /usr/share/simurvan, user entry file and user.lua.
+- `simurvan doctor` system-files check against MANIFEST.sha256.
 - Theme render targets: hyprland (Lua), mako, hyprlock, quickshell.
 - tests/hypr_lua_check.py validates the Lua config against Hyprland 0.57.2 stubs.
 
 ### Added
 - Visual language "Chini" (docs/DESIGN.md) and themes chini (light) and lajvard (dark).
-- callssh-theme crate: theme model and WCAG AA contrast checks enforced by tests.
+- simurvan-theme crate: theme model and WCAG AA contrast checks enforced by tests.
 - 16-color terminal palettes for both themes, contrast-tested.
-- `callssh theme list | check | render <hyprland|foot|fuzzel>`.
-- Installer ISO (alpha): archiso profile, `callssh-install` (guided, whole-disk,
+- `simurvan theme list | check | render <hyprland|foot|fuzzel>`.
+- Installer ISO (alpha): archiso profile, `simurvan-install` (guided, whole-disk,
   btrfs + snapper, systemd-boot) driving archinstall; config checked against
   archinstall by `tests/iso_config_check.py`. See docs/ISO.md, ADR 0007.
 - Hyprland, foot and fuzzel defaults with the Chini theme; us/ir keyboard.
@@ -69,8 +72,8 @@ versioning: [SemVer](https://semver.org).
 ### Added
 - `system.toml` schema v1: typed model, strict parser (unknown keys rejected),
   validator reporting all errors at once.
-- `callssh config path | check | init` with atomic writes and backups.
-- `callssh doctor`: read-only checks for OS, UEFI, btrfs root, required tools
+- `simurvan config path | check | init` with atomic writes and backups.
+- `simurvan doctor`: read-only checks for OS, UEFI, btrfs root, required tools
   and config.
 - Installer (alpha): preflight checks, resumable idempotent steps, dry-run.
 - Docs: vision, architecture, ADRs 0001–0006, keybinding spec, config and CLI

@@ -16,7 +16,7 @@ e2e-canary owns /usr/bin/qs (the health check runs `qs --version`) and
      must undo it)
 
 With --no-qs the packages own only /usr/share/e2e/version (for a real
-callssh install, where quickshell owns /usr/bin/qs) and version 3 is not
+simurvan install, where quickshell owns /usr/bin/qs) and version 3 is not
 built.
 
 Usage: make_packages.py [--no-qs] OUT_DIR
@@ -68,10 +68,10 @@ def build(out: Path, ver: int, with_qs: bool) -> Path:
         "pkgname = e2e-canary\n"
         "pkgbase = e2e-canary\n"
         f"pkgver = {ver}-1\n"
-        "pkgdesc = callssh end-to-end test canary\n"
-        "url = https://github.com/callssh/os\n"
+        "pkgdesc = simurvan end-to-end test canary\n"
+        "url = https://github.com/simurlabs/os\n"
         f"builddate = {int(time.time())}\n"
-        "packager = callssh e2e\n"
+        "packager = simurvan e2e\n"
         f"size = {size}\n"
         "arch = any\n"
         "license = GPL-3.0-only\n"

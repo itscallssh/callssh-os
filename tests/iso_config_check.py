@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GEN = ROOT / "iso/profile/airootfs/usr/local/lib/callssh/archinstall-config"
+GEN = ROOT / "iso/profile/airootfs/usr/local/lib/simurvan/archinstall-config"
 PKGS = ROOT / "installer/packages/base.txt"
 
 
@@ -24,7 +24,7 @@ def main() -> int:
     out = Path(tempfile.mkdtemp())
     env = dict(os.environ, USERNAME="saman", PASSWORD_HASH="$6$salt$hash")
     subprocess.run(
-        [sys.executable, str(GEN), disk, "callssh", "Asia/Tehran", str(PKGS), str(out)],
+        [sys.executable, str(GEN), disk, "simurvan", "Asia/Tehran", str(PKGS), str(out)],
         check=True, env=env,
     )
     cfg = json.loads((out / "config.json").read_text())
@@ -46,12 +46,12 @@ def main() -> int:
     assert boot.fs_type == FilesystemType.FAT32 and str(boot.mountpoint) == "/boot"
     assert root.fs_type == FilesystemType.BTRFS
     assert [str(s.name) for s in root.btrfs_subvols] == ["@", "@home", "@snapshots", "@log", "@pkg"]
-    # Snapper is configured by callssh-install itself (post_install):
+    # Snapper is configured by simurvan-install itself (post_install):
     # archinstall 4.5 does not set it up for layouts read from a config file.
     assert conf.bootloader_config.bootloader.value == "Systemd-boot"
     assert conf.network_config.type.value == "nm"
     assert conf.profile_config.profile.name == "Minimal"
-    assert conf.hostname == "callssh" and conf.timezone == "Asia/Tehran"
+    assert conf.hostname == "simurvan" and conf.timezone == "Asia/Tehran"
     assert "hyprland" in conf.packages and "snapper" in conf.packages
     users = conf.auth_config.users
     assert len(users) == 1 and users[0].username == "saman" and users[0].sudo

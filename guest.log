@@ -1,0 +1,324 @@
+boot 1: the fresh install
+PASS installed from the ISO in 150s (< 15 min)
+PASS root is the subvolume @
+PASS /.snapshots is @snapshots
+PASS booted by UEFI with systemd-boot installed
+PASS booted the normal entry 2026-11-28_06-59-45_linux.conf
+[ ok ] os             Arch Linux
+[ ok ] uefi           booted in UEFI mode
+[ ok ] root-fs        / is btrfs
+[ ok ] rollback       @ and @snapshots on /dev/vda2: updates and rollback are safe
+[ ok ] update         no unfinished update; snapper filter in place
+[ ok ] pacman         pacman found
+[ ok ] snapper        snapper found
+[ ok ] hyprland       Hyprland found
+[ ok ] quickshell     quickshell found
+[warn] config         no config location ($HOME unset)
+                      -> set $HOME
+[ ok ] system-files   48 files in /usr/share/callssh match the manifest
+
+Usable, with warnings.
+PASS doctor: no failures, rollback and update ok
+PASS recovery service enabled, snapper filter in place
+PASS callssh is installed as its package, every file intact
+PASS user saman exists
+PASS Hyprland and qs start
+PASS the root holds a copy of the kernel files
+:: Synchronizing package databases...
+ core downloading...
+ extra downloading...
+:: Starting full system upgrade...
+ there is nothing to do
+Nothing was changed.
+exit=0
+PASS real update from the mirrors: Nothing was changed.
+PASS after the update the normal entry is the default again
+:: Synchronizing package databases...
+ e2e downloading...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) e2e-canary-1-1
+
+Total Download Size:   0.00 MiB
+Total Installed Size:  0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ e2e-canary-1-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+:: Running pre-transaction hooks...
+(1/1) Performing snapper pre snapshots for the following configurations...
+==> root: 4
+:: Processing package changes...
+installing e2e-canary...
+:: Running post-transaction hooks...
+(1/2) Arming ConditionNeedsUpdate...
+(2/2) Performing snapper post snapshots for the following configurations...
+==> root: 5
+Copied 2 kernel file(s) to /var/lib/callssh/boot.
+PASS canary 1 installed
+:: Synchronizing package databases...
+ e2e downloading...
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) e2e-canary-2-1
+
+Total Download Size:   0.00 MiB
+Total Installed Size:  0.00 MiB
+Net Upgrade Size:      0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ e2e-canary-2-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+:: Running pre-transaction hooks...
+(1/1) Performing snapper pre snapshots for the following configurations...
+snapper snapshots skipped
+:: Processing package changes...
+upgrading e2e-canary...
+:: Running post-transaction hooks...
+(1/2) Arming ConditionNeedsUpdate...
+(2/2) Performing snapper post snapshots for the following configurations...
+snapper snapshots skipped
+Updated. Snapshots 6 (before) and 7 (after).
+Changed your mind? `sudo callssh rollback 6` and reboot.
+exit=0
+PASS B good update kept (snapshot 6)
+:: Synchronizing package databases...
+ e2e downloading...
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) e2e-canary-4-1
+
+Total Download Size:   0.00 MiB
+Total Installed Size:  0.00 MiB
+Net Upgrade Size:      0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ e2e-canary-4-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+:: Running pre-transaction hooks...
+(1/1) Performing snapper pre snapshots for the following configurations...
+snapper snapshots skipped
+:: Processing package changes...
+upgrading e2e-canary...
+:: Running post-transaction hooks...
+(1/2) Arming ConditionNeedsUpdate...
+(2/2) Performing snapper post snapshots for the following configurations...
+snapper snapshots skipped
+The update was undone; your system is as it was (snapshot 8).
+  because: /boot/initramfs-linux.img is missing for the installed kernel linux
+  because: the boot entry 2026-11-28_06-59-45_linux.conf needs /boot/initramfs-linux.img, which is missing or empty
+exit=1
+PASS D deleted initramfs detected and undone, /boot restored
+Snapshot 6 will be your system from the next boot.
+The current system is kept as the subvolume @.broken-20261128T070217Z.
+Reboot now: `systemctl reboot`.
+exit=0
+PASS H rollback to before B prepared
+E2E-STAGE-DONE 1
+boot 2: after the rollback
+PASS root is the subvolume @
+PASS packages as before B (canary 1-1)
+PASS the snapshot's initramfs booted
+PASS booted the normal entry
+:: Synchronizing package databases...
+ e2e downloading...
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) e2e-canary-2-1
+
+Total Installed Size:  0.00 MiB
+Net Upgrade Size:      0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ e2e-canary-2-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+:: Running pre-transaction hooks...
+(1/1) Performing snapper pre snapshots for the following configurations...
+snapper snapshots skipped
+:: Processing package changes...
+upgrading e2e-canary...
+:: Running post-transaction hooks...
+(1/2) Arming ConditionNeedsUpdate...
+(2/2) Performing snapper post snapshots for the following configurations...
+snapper snapshots skipped
+Updated. Snapshots 10 (before) and 11 (after).
+Changed your mind? `sudo callssh rollback 10` and reboot.
+exit=0
+PASS I update works after the rollback
+:: Synchronizing package databases...
+ e2e downloading...
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) e2e-canary-5-1
+
+Total Download Size:   0.00 MiB
+Total Installed Size:  0.00 MiB
+Net Upgrade Size:      0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ e2e-canary-5-1-any downloading...
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+:: Running pre-transaction hooks...
+(1/1) Performing snapper pre snapshots for the following configurations...
+snapper snapshots skipped
+:: Processing package changes...
+upgrading e2e-canary...
+PASS J the journal says pacman
+PASS J the normal entry cannot boot now (no initramfs)
+PASS J the fallback entry is the default while pacman runs
+--- ESP (J, page cache, just before the power cut)
+/boot:
+total 17052
+drwx------ 5 root root     4096 Jan  1  1970 .
+dr-xr-xr-x 1 root root      142 Nov 28 07:01 ..
+drwx------ 2 root root     4096 Nov 28 07:02 callssh-fallback
+drwx------ 5 root root     4096 Nov 28 07:00 EFI
+drwx------ 4 root root     4096 Nov 28 07:02 loader
+-rw------- 1 root root 17441280 Nov 28 07:02 vmlinuz-linux
+
+/boot/callssh-fallback:
+total 29376
+drwx------ 2 root root     4096 Nov 28 07:02 .
+drwx------ 5 root root     4096 Jan  1  1970 ..
+-rw------- 1 root root 12622684 Nov 28 07:02 7bf6816ea2aafa61-initramfs-linux.img
+-rw------- 1 root root 17441280 Nov 28 07:02 8c327a96df1fbb68-vmlinuz-linux
+-rw------- 1 root root       38 Nov 28 07:02 armed
+
+/boot/loader/entries:
+total 16
+drwx------ 2 root root 4096 Nov 28 07:02 .
+drwx------ 4 root root 4096 Nov 28 07:02 ..
+-rw------- 1 root root  248 Nov 28 07:01 2026-11-28_06-59-45_linux.conf
+-rw------- 1 root root  428 Nov 28 07:02 callssh-fallback-ed167b4b409aae7b.conf
+## /boot/loader/entries/callssh-fallback-ed167b4b409aae7b.conf
+# Written by callssh update: the kernel from before an update (copied
+# from 2026-11-28_06-59-45_linux.conf). The default entry only while an update runs.
+title   callssh OS (before the update)
+linux   /callssh-fallback/8c327a96df1fbb68-vmlinuz-linux
+initrd  /callssh-fallback/7bf6816ea2aafa61-initramfs-linux.img
+options root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+         type: Boot Loader Specification Type #1 (.conf)
+        title: Arch Linux (linux) (selected)
+           id: 2026-11-28_06-59-45_linux.conf
+       source: /boot//loader/entries/2026-11-28_06-59-45_linux.conf (on the EFI System Partition)
+        linux: /boot//vmlinuz-linux
+       initrd: /boot//initramfs-linux.img (No such file or directory)
+      options: root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+
+         type: Boot Loader Specification Type #1 (.conf)
+        title: callssh OS (before the update) (default)
+           id: callssh-fallback-ed167b4b409aae7b.conf
+       source: /boot//loader/entries/callssh-fallback-ed167b4b409aae7b.conf (on the EFI System Partition)
+        linux: /boot//callssh-fallback/8c327a96df1fbb68-vmlinuz-linux
+       initrd: /boot//callssh-fallback/7bf6816ea2aafa61-initramfs-linux.img
+      options: root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+
+         type: Automatic
+        title: Reboot Into Firmware Interface
+           id: auto-reboot-to-firmware-setup
+       source: /sys/firmware/efi/efivars/LoaderEntries-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f (on the EFI System Partition)
+boot 3: after the power cut
+--- ESP (boot 3, as it came back from the disk)
+/boot:
+total 29380
+drwx------ 5 root root     4096 Jan  1  1970 .
+dr-xr-xr-x 1 root root      142 Nov 28 07:01 ..
+drwx------ 2 root root     4096 Nov 28 07:02 callssh-fallback
+drwx------ 5 root root     4096 Nov 28 07:00 EFI
+-rw------- 1 root root 12622684 Nov 28 07:02 initramfs-linux.img
+drwx------ 4 root root     4096 Nov 28 07:02 loader
+-rw------- 1 root root 17441280 Nov 28 07:02 vmlinuz-linux
+
+/boot/callssh-fallback:
+total 29372
+drwx------ 2 root root     4096 Nov 28 07:02 .
+drwx------ 5 root root     4096 Jan  1  1970 ..
+-rw------- 1 root root 12622684 Nov 28 07:02 7bf6816ea2aafa61-initramfs-linux.img
+-rw------- 1 root root 17441280 Nov 28 07:02 8c327a96df1fbb68-vmlinuz-linux
+
+/boot/loader/entries:
+total 16
+drwx------ 2 root root 4096 Nov 28 07:02 .
+drwx------ 4 root root 4096 Nov 28 07:02 ..
+-rw------- 1 root root  248 Nov 28 07:01 2026-11-28_06-59-45_linux.conf
+-rw------- 1 root root  428 Nov 28 07:02 callssh-fallback-ed167b4b409aae7b.conf
+## /boot/loader/entries/callssh-fallback-ed167b4b409aae7b.conf
+# Written by callssh update: the kernel from before an update (copied
+# from 2026-11-28_06-59-45_linux.conf). The default entry only while an update runs.
+title   callssh OS (before the update)
+linux   /callssh-fallback/8c327a96df1fbb68-vmlinuz-linux
+initrd  /callssh-fallback/7bf6816ea2aafa61-initramfs-linux.img
+options root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+         type: Boot Loader Specification Type #1 (.conf)
+        title: Arch Linux (linux) (default)
+           id: 2026-11-28_06-59-45_linux.conf
+       source: /boot//loader/entries/2026-11-28_06-59-45_linux.conf (on the EFI System Partition)
+        linux: /boot//vmlinuz-linux
+       initrd: /boot//initramfs-linux.img
+      options: root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+
+         type: Boot Loader Specification Type #1 (.conf)
+        title: callssh OS (before the update) (selected)
+           id: callssh-fallback-ed167b4b409aae7b.conf
+       source: /boot//loader/entries/callssh-fallback-ed167b4b409aae7b.conf (on the EFI System Partition)
+        linux: /boot//callssh-fallback/8c327a96df1fbb68-vmlinuz-linux
+       initrd: /boot//callssh-fallback/7bf6816ea2aafa61-initramfs-linux.img
+      options: root=PARTUUID=6d65170a-26ac-42fe-b54f-62118d73717f zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs
+
+         type: Automatic
+        title: Reboot Into Firmware Interface
+           id: auto-reboot-to-firmware-setup
+       source: /sys/firmware/efi/efivars/LoaderEntries-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f (on the EFI System Partition)
+PASS K the machine booted the fallback entry
+version=1
+started=1795849355
+phase=finished
+result=undone after the update was interrupted
+desktop=Hyprland,qs
+known=
+Nov 28 07:02:49 callssh-e2e systemd[1]: Starting callssh OS: recover an interrupted update...
+Nov 28 07:02:50 callssh-e2e callssh[400]: An interrupted update was undone; your system is as it was (snapshot 12).
+Nov 28 07:02:50 callssh-e2e systemd[1]: callssh-update-recover.service: Deactivated successfully.
+Nov 28 07:02:50 callssh-e2e systemd[1]: Finished callssh OS: recover an interrupted update.
+Nov 28 07:02:50 callssh-e2e systemd[1]: callssh-update-recover.service: Consumed 540ms CPU time over 850ms wall clock time, 144.3M memory peak.
+PASS K the boot service undid the update
+PASS K packages as before the cut
+PASS K the normal initramfs is back
+PASS K pacman's stale lock is gone
+PASS K the normal entry is the default again
+PASS K doctor: no unfinished update
+E2E-STAGE-DONE 3
+boot 4: a normal boot after the recovery
+PASS L the normal entry boots
+PASS L with the restored initramfs
+PASS L nothing left to recover
+E2E-RESULT PASS

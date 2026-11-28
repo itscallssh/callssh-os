@@ -1,7 +1,8 @@
 # Roadmap
 
-A phase is done only when its **exit criterion** is met. Dates are estimates
-for one part-time developer.
+A phase is done only when its **exit criterion** is met and every item on its
+checklist is ticked. Phases are worked in order: the next one starts only when
+the current one is done. Dates are estimates for one part-time developer.
 
 | Phase | Weeks | Scope | Exit criterion | Release |
 |---|---|---|---|---|
@@ -12,6 +13,15 @@ for one part-time developer.
 | 4 Projects | 23–30 | project workspaces, session save/restore | exact restore after reboot | 0.5 public beta |
 | 5 Experience | 31–38 | settings app, live themes, focus modes, shortcut hints | no common task needs a text editor | 0.8 |
 | 6 Launch | 39+ | ISO, docs site, plugin SDK, launch | two releases with no critical bugs | 1.0 |
+
+## Phase 2 checklist
+
+- [ ] `callsshd` on D-Bus
+- [ ] Planner: what `system.toml` changes on this machine
+- [ ] `callssh apply --dry-run` and `callssh apply`, inside a snapshot pair
+- [ ] Hyprland and app configs generated from `system.toml` (ADR 0003)
+- [ ] The user's `system.toml` in a git repository of their own; install, clone, `apply` gives the same machine (ADR 0011)
+- [ ] VM test in CI: the whole machine rebuilt from one file (exit criterion)
 
 ## Phase 1 checklist
 
@@ -29,7 +39,10 @@ for one part-time developer.
 - [x] Fallback boot entry while an update runs: a half-written `/boot` still boots (ADR 0010)
 - [x] Unattended install (`callssh-install --answers`)
 - [x] Same test in CI on x86_64 from the ISO (iso-e2e.yml: unattended install in about 2 minutes, 4 boots, power cut)
+- [ ] `stable` channel, promoted from `testing` after CI and a week of use (ADR 0004)
+- [ ] aarch64 packages in the repository
 - [ ] 30 days of daily use with zero breakage (exit criterion)
+- [ ] Tag `v0.1.0`: the ISO attached to its GitHub release (ADR 0011)
 
 ## Phase 0 checklist
 
@@ -41,6 +54,7 @@ for one part-time developer.
 - [x] Installer preflight + resumable step runner + tests
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
 - [ ] Create the `callssh` GitHub org and push
+- [ ] Move `callssh-pkgs` to `callssh/pkgs`; update `REPO_URL` in `packaging/repo.conf` and the `PKGS_TOKEN` secret (ADR 0011)
 - [x] First real run of `install.sh --dry-run` on an Arch VM (iso-e2e.yml, on the installed x86_64 system)
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)

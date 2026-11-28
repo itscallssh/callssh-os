@@ -1,6 +1,6 @@
 # Building and testing the ISO
 
-The ISO boots a live system with `simurvan-install`, which installs simurvan
+The ISO boots a live system with `simurvan-install`, which installs Simurvan
 OS to a disk you choose. Alpha: use it in a virtual machine.
 
 ## Build (on any Arch Linux machine, or in GitHub Actions)
@@ -13,10 +13,10 @@ ls out/                      # simurvan-YYYY.MM.DD-x86_64.iso and .sha256
 ```
 
 `build.sh` copies archiso's `releng` profile, adds the overlay in
-`iso/profile`, builds the simurvan package (`packaging/build-packages.sh`;
+`iso/profile`, builds the `simurvan` package (`packaging/build-packages.sh`;
 what it installs and where: `packaging/stage.sh`, from `system/`) and adds
 Vazirmatn (checksum-pinned), then runs `mkarchiso`. The installer puts
-simurvan and `simurvan-keyring` into the new system with `pacman -U`, so
+`simurvan` and `simurvan-keyring` into the new system with `pacman -U`, so
 pacman owns every file, and adds the signed `[simurvan]` repository to its
 `pacman.conf` (`packaging/pacman-repo.sh`): later updates come from there.
 

@@ -11,14 +11,14 @@ versioning: [SemVer](https://semver.org).
 ### Added (phase 1)
 - `simurvan update` syncs the databases first (`pacman -Sy`, three tries 20 s apart) and only then snapshots and runs `pacman -Su`: an unreachable repository, or one caught mid-publish, stops the update with nothing changed.
 - `simurvan doctor` `repo-key`: warns 90 days before the repository key expires, fails after; weekly CI check `key-expiry.yml`; docs/KEY-ROTATION.md.
-- The `[simurvan]` section of pacman.conf is a managed block: rewritten when the channel (`/etc/simurvan/repo-channel`) or mirrors (`REPO_MIRRORS`) change, by every simurvan package upgrade; older unmarked sections are replaced.
+- The `[simurvan]` section of pacman.conf is a managed block: rewritten when the channel (`/etc/simurvan/repo.conf`) or mirrors (`REPO_MIRRORS`) change, by every simurvan package upgrade; older unmarked sections are replaced.
 - `simurvan update`: pacman upgrade between a snapper pre/post pair, health check, automatic in-place undo (`snapper undochange`) with the old kernel files put back into `/boot`.
 - `simurvan rollback N` and `--list`: make a snapshot the whole system from the next boot; the current root is kept as `@.broken-<UTC>`.
 - Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `simurvan doctor` (`rollback`).
 - pacman hook and `simurvan boot backup`: every snapshot carries its kernel.
 - docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
-- simurvan is a pacman package (`packaging/`): `/usr/bin/simurvan`, `/usr/lib/simurvan`, `/usr/share/simurvan`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
-- Installed systems use the signed simurvan repository: the ISO installer and install.sh install `simurvan-keyring` and add `[simurvan]` (`testing`, signatures required) in front of the Arch repositories (`packaging/pacman-repo.sh`); the x86_64 ISO E2E checks the key, the section and a real sync of the published database.
+- `simurvan` is a pacman package (`packaging/`): `/usr/bin/simurvan`, `/usr/lib/simurvan`, `/usr/share/simurvan`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
+- Installed systems use the signed Simurvan repository: the ISO installer and install.sh install `simurvan-keyring` and add `[simurvan]` (`testing`, signatures required) in front of the Arch repositories (`packaging/pacman-repo.sh`); the x86_64 ISO E2E checks the key, the section and a real sync of the published database.
 - Fallback boot entry while an update runs (ADR 0010); unattended install (`simurvan-install --answers`); x86_64 ISO end-to-end test with a power cut.
 - tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
 

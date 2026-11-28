@@ -1,7 +1,7 @@
 # End-to-end tests in a real VM
 
 Both scripts boot a disposable Arch Linux ARM VM in QEMU (no KVM needed) on
-a real btrfs disk with the simurvan layout (`@`, `@snapshots`, `@home`,
+a real btrfs disk with the Simurvan layout (`@`, `@snapshots`, `@home`,
 `@log`, `@pkg`, mounted by name) and a separate FAT `/boot`.
 
 ## `run-aarch64.sh`: update, undo and rollback

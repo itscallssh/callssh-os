@@ -329,7 +329,7 @@ fn check_update(host: &Host) -> CheckResult {
         return fail(
             "update",
             format!("{} is missing", journal::FILTER),
-            "simurvan update refuses to run without it: reinstall the simurvan system files (installer/install.sh)",
+            "simurvan update refuses to run without it: reinstall the package (sudo pacman -S simurvan)",
         );
     }
     pass("update", "no unfinished update; snapper filter in place")

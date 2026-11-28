@@ -11,10 +11,10 @@ The layout is a grammar, not a list, so it can be learned once:
 | `MOD + key` | go to / open / toggle |
 | `MOD + SHIFT + key` | move / send / the stronger variant |
 | `MOD + CTRL + key` | system: session, power, displays |
-| `MOD + ALT + key` | **reserved for the user**; simurvan never binds it |
+| `MOD + ALT + key` | **reserved for the user**; Simurvan never binds it |
 
 Rules:
-1. No simurvan binding uses `CTRL` or `ALT` without `MOD`, so app shortcuts
+1. No Simurvan binding uses `CTRL` or `ALT` without `MOD`, so app shortcuts
    are never stolen.
 2. Directions are always `H J K L` (with arrow keys as aliases).
 3. Every binding is an *action id*; users remap actions, not keys.

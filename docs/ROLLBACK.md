@@ -70,7 +70,7 @@ normal entry the default again. Design:
 
 ### Kernel files in `/boot`
 
-`/boot` is FAT, outside every snapshot, so simurvan keeps a copy of the
+`/boot` is FAT, outside every snapshot, so Simurvan keeps a copy of the
 kernel files in `/var/lib/simurvan/boot`. A new copy is built and checked
 beside the old one and swapped in; the old one goes only once the new one
 is in place, and a crash between the two renames is healed on the next run
@@ -98,12 +98,12 @@ cache) from the next boot. The current system is kept as the subvolume
 @pkg         /var/cache/pacman/pkg
 ```
 
-All mounted by `subvol=`, never `subvolid=`. The simurvan ISO sets this up;
+All mounted by `subvol=`, never `subvolid=`. The Simurvan ISO sets this up;
 `simurvan doctor` checks it (`rollback`).
 
 ## If the machine does not boot
 
-From the simurvan ISO (or any Arch ISO):
+From the Simurvan ISO (or any Arch ISO):
 
 ```sh
 mount -o subvolid=5 /dev/<root-partition> /mnt

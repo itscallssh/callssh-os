@@ -7,7 +7,7 @@
  4  simurvan-shell   Quickshell/QML: bar, notifications, OSD, palette (phase 3)
  3  simurvand        Rust core daemon, D-Bus API                      (phase 2)
  2  simurvan CLI     doctor, config, update, rollback, apply          (phase 0–2)
- 1  simurvan repo    signed pacman repo with pinned, tested versions  (phase 1)
+ 1  Simurvan repo    signed pacman repo with pinned, tested versions  (phase 1)
  0  Arch Linux      btrfs root + snapper, UEFI                       (phase 1)
 ```
 
@@ -80,7 +80,7 @@ system.toml --parse--> SystemConfig --validate--> Diagnostics
 
 The planner is a pure function from config to actions, so it is fully unit
 tested without touching a machine. Generated files carry a header saying they
-are managed by simurvan; hand edits are detected and reported, never silently
+are managed by Simurvan; hand edits are detected and reported, never silently
 overwritten.
 
 ## Error handling rules

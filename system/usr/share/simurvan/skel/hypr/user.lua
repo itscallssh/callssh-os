@@ -1,6 +1,6 @@
--- Your Hyprland changes. Loaded after the simurvan defaults, so these win.
+-- Your Hyprland changes. Loaded after the Simurvan defaults, so these win.
 -- Reference: https://wiki.hypr.land/  (Lua config, Hyprland 0.57+)
--- MOD+ALT is yours: simurvan never binds it. Examples:
+-- MOD+ALT is yours: Simurvan never binds it. Examples:
 --
 -- hl.bind("SUPER + ALT + B", hl.dsp.exec_cmd("firefox"))
 -- hl.config({ general = { gaps_out = 20 } })

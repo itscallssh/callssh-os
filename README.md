@@ -34,7 +34,7 @@ is a system with a core:
   on a new laptop with one command.
 - **Updates you can't be afraid of.** Every update is preceded by a btrfs
   snapshot, checked after it lands, and rolled back automatically if it fails.
-  Packages come from a tested simurvan repository, not straight from upstream.
+  Packages come from a tested Simurvan repository, not straight from upstream.
 
 ## What works today
 
@@ -45,7 +45,7 @@ is a system with a core:
 | Installer preflight checks and resumable step runner | ✅ working, tested |
 | Installer base steps (packages, snapper) | 🧪 alpha, VM only; `--dry-run` proven on a real install in CI |
 | `simurvan update` / `rollback` (snapshot, health check, automatic undo, power-cut recovery) | 🧪 alpha, proven in VM tests, see [ROLLBACK.md](docs/ROLLBACK.md) |
-| simurvan as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
+| `simurvan` as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
 | `simurvan apply` | ⏳ phase 2 |
 | Shell, palette, project workspaces | ⏳ phases 3–4 |
 | Chini / Lajvard themes with contrast tests, `simurvan theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |

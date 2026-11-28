@@ -150,7 +150,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     layout::check(m)?;
     if !journal::filter_installed(m) {
         return Err(Error::Layout(format!(
-            "{} must contain the line {}: without it snapper would undo the update journal along with the update. Reinstall the simurvan system files (installer/install.sh)",
+            "{} must contain the line {}: without it snapper would undo the update journal along with the update. Reinstall the package: sudo pacman -S simurvan",
             journal::FILTER,
             journal::FILTER_LINE
         )));

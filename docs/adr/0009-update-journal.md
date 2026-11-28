@@ -38,7 +38,7 @@ The journal lives in `@`. The snapper filter
 `/etc/snapper/filters/simurvan.txt` keeps snapper from comparing or undoing
 it (update refuses to run without the filter), and `simurvan rollback`
 deletes the copy a restored snapshot carried. The pre snapshot is taken
-before its number is written, so a simurvan snapshot only ever holds the
+before its number is written, so a Simurvan snapshot only ever holds the
 harmless `started` state.
 
 Health is judged against the system before the update: problems that

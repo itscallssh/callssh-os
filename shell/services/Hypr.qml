@@ -4,7 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 
-// Hyprland dispatches. simurvan targets Hyprland 0.57+, whose config is Lua
+// Hyprland dispatches. Simurvan targets Hyprland 0.57+, whose config is Lua
 // only, so every dispatch is a Lua dispatcher expression (hl.dsp...).
 // Do not branch on Hyprland.usingLua: Quickshell reports it as false until
 // its Hyprland module has initialized, and a legacy-syntax dispatch sent in

@@ -7,7 +7,7 @@
 --
 -- Keys follow /usr/share/doc/simurvan/KEYBINDINGS.md:
 --   MOD = go/open, MOD+SHIFT = move/stronger, MOD+CTRL = system.
---   MOD+ALT is yours: simurvan never binds it.
+--   MOD+ALT is yours: Simurvan never binds it.
 
 local MOD = "SUPER"
 local shell = "qs -p /usr/share/simurvan/shell"

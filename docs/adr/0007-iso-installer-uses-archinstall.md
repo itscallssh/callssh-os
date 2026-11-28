@@ -14,8 +14,8 @@ to get right across hardware.
 
 The ISO is the archiso `releng` profile plus a small overlay. `simurvan-install`
 asks a few questions, writes an archinstall config (`user_configuration.json`
-format) and runs archinstall `--silent`. simurvan only adds what archinstall
-does not do: snapper configs, the simurvan binary, fonts, theme files and the
+format) and runs archinstall `--silent`. Simurvan only adds what archinstall
+does not do: snapper configs, the `simurvan` binary, fonts, theme files and the
 first-boot snapshot.
 
 The generated config is tested against the archinstall version on the ISO

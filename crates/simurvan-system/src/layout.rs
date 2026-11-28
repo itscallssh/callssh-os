@@ -98,7 +98,7 @@ pub fn check<E: Exec>(m: &Machine<E>) -> Result<Layout, Error> {
         mounted_at(&mounts, "/").ok_or_else(|| Error::Layout("nothing is mounted at /".into()))?;
     if root.fs_type != "btrfs" {
         return Err(Error::Layout(format!(
-            "/ is {}, not btrfs: snapshots and rollback need a btrfs root (reinstall from the simurvan ISO)",
+            "/ is {}, not btrfs: snapshots and rollback need a btrfs root (reinstall from the Simurvan ISO)",
             root.fs_type
         )));
     }

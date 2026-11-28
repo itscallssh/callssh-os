@@ -1,6 +1,6 @@
 # Packaging
 
-simurvan is installed as a pacman package, so pacman owns every file and
+`simurvan` is installed as a pacman package, so pacman owns every file and
 `pacman -Qkk simurvan` can tell whether one changed.
 
 | Path | What |
@@ -23,5 +23,5 @@ Installed systems get this package from the signed repository
 `simurlabs/pkgs` (`packaging/repo.conf`): the ISO installer and
 `install.sh` install `simurvan-keyring` and add the `[simurvan]` section in
 front of the Arch repositories with `packaging/pacman-repo.sh`, so the next
-`simurvan update` takes simurvan from it. Next (ADR 0004): the pinned desktop
+`simurvan update` takes `simurvan` from it. Next (ADR 0004): the pinned desktop
 packages in the same repository.

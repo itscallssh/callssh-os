@@ -1,6 +1,6 @@
 # The repository signing key
 
-pacman trusts the simurvan repository only with `SigLevel = Required
+pacman trusts the Simurvan repository only with `SigLevel = Required
 DatabaseRequired`: every package and the database must carry a valid
 signature from the key in `simurvan-keyring`. When that key expires, pacman
 refuses the repository and **no update installs on any machine**, Arch's

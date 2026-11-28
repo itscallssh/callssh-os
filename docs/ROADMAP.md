@@ -7,7 +7,7 @@ the current one is done. Dates are estimates for one part-time developer.
 | Phase | Weeks | Scope | Exit criterion | Release |
 |---|---|---|---|---|
 | 0 Foundation | 1–2 | repo, docs, ADRs, keybinding spec, CI, config + doctor | CI green; specs reviewed | 0.0.1 |
-| 1 Stable base | 3–8 | installer, snapper, simurvan repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
+| 1 Stable base | 3–8 | installer, snapper, Simurvan repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
 | 2 Core + config | 9–14 | `simurvand` (D-Bus), planner, `apply --dry-run`, `apply` | whole machine rebuilt from one file in a VM | 0.2 |
 | 3 Shell + palette | 15–22 | QML bar, notifications, OSD, palette + plugin API | palette < 50 ms; shell idle < 150 MB | 0.3 |
 | 4 Projects | 23–30 | project workspaces, session save/restore | exact restore after reboot | 0.5 public beta |
@@ -29,7 +29,7 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] `simurvan rollback N` / `--list`: root subvolume swap, kernel files restored
 - [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
-- [ ] simurvan pacman repository with pinned, tested versions and signing (ADR 0004)
+- [ ] Simurvan pacman repository with pinned, tested versions and signing (ADR 0004)
 - [x] Installed systems use the signed repository: keyring + `[simurvan]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)
 - [x] VM test: break updates on purpose, prove undo and rollback (tests/e2e, aarch64 QEMU)
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman

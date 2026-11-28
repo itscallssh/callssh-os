@@ -6,7 +6,7 @@ import Quickshell
 import Quickshell.Io
 import qs.services
 
-// simurvan shell: the Project Rail, the Context Island and the panels.
+// Simurvan shell: the Project Rail, the Context Island and the panels.
 // Installed read-only at /usr/share/simurvan/shell and started by Hyprland:
 //   exec-once = qs -p /usr/share/simurvan/shell
 // Keyboard entry points are IPC calls bound in Hyprland:

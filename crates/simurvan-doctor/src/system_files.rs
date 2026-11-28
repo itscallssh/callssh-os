@@ -112,7 +112,7 @@ pub(crate) fn check(host: &Host, check_owner: bool) -> CheckResult {
         fail(
             ID,
             summary,
-            "put your changes in ~/.config (they override the system part); reinstall the simurvan package to restore it",
+            "put your changes in ~/.config (they override the system part); reinstall the package to restore it (sudo pacman -S simurvan)",
         )
     }
 }

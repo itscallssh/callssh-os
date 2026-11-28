@@ -35,6 +35,8 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed archiso base-devel rust git file libarchive
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # pkgver counts commits: the ISO's callssh must not look older than the published one
       - run: bash iso/build.sh --out out
       - uses: actions/upload-artifact@v4
         with:

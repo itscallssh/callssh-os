@@ -15,6 +15,9 @@ versioning: [SemVer](https://semver.org).
 - Fallback boot entry while an update runs (ADR 0010); unattended install (`callssh-install --answers`); x86_64 ISO end-to-end test with a power cut.
 - tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
 
+### Added (phase 0)
+- ISO E2E runs `installer/install.sh --dry-run` as the user on the freshly installed system: every preflight check passes, every step is listed, and packages, fstab, snapshots and installer state are unchanged.
+
 ### Fixed (found by tests/e2e)
 - Undo restores package files snapper misses (content changed, mtime kept): they are copied back from the pre snapshot.
 - `callssh update --dry-run` needs fakeroot (checkupdates); it is now in the base packages.

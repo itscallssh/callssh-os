@@ -16,7 +16,9 @@ ls out/                      # callssh-YYYY.MM.DD-x86_64.iso and .sha256
 `iso/profile`, builds the callssh package (`packaging/build-packages.sh`;
 what it installs and where: `packaging/stage.sh`, from `system/`) and adds
 Vazirmatn (checksum-pinned), then runs `mkarchiso`. The installer puts
-callssh into the new system with `pacman -U`, so pacman owns every file.
+callssh and `callssh-keyring` into the new system with `pacman -U`, so
+pacman owns every file, and adds the signed `[callssh]` repository to its
+`pacman.conf` (`packaging/pacman-repo.sh`): later updates come from there.
 
 ## Test in a VM (QEMU / virt-manager)
 

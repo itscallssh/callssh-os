@@ -51,8 +51,8 @@ source "$ROOT/packaging/repo.conf"
 kr=$(compgen -G "$out/callssh-keyring-*.pkg.tar.*" | head -n1)
 check "the keyring package was built" test -n "$kr"
 check "it installs" pacman -U --noconfirm "$kr"
-check "pacman trusts the repository key" bash -c "pacman-key --list-keys $KEY_FPR | grep -q '\\[ *full *\\]\\|\\[ultimate\\]\\|full'"
-check "the key on disk is the one repo.conf names" bash -c "gpg --show-keys --with-colons /usr/share/pacman/keyrings/callssh.gpg | grep -qx 'fpr:::::::::$KEY_FPR:'"
+check "pacman trusts the repository key" bash -c "gpg --homedir /etc/pacman.d/gnupg --with-colons --list-keys $REPO_KEY_FPR | awk -F: '\$1 == \"pub\" { exit !(\$2 == \"f\" || \$2 == \"u\") }'"
+check "the key on disk is the one repo.conf names" bash -c "gpg --show-keys --with-colons /usr/share/pacman/keyrings/callssh.gpg | grep -qx 'fpr:::::::::$REPO_KEY_FPR:'"
 check "it removes cleanly" pacman -R --noconfirm callssh
 check "the service link went with it" test ! -e /etc/systemd/system/multi-user.target.wants/callssh-update-recover.service
 rm -rf -- "$out"

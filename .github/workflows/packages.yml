@@ -38,8 +38,8 @@ jobs:
           [ -n "$KEY" ] || { echo "::error::the PKG_SIGNING_KEY secret is missing"; exit 1; }
           printf '%s\n' "$KEY" | gpg --batch --import
           . packaging/repo.conf
-          gpg --batch --list-secret-keys "$KEY_FPR" >/dev/null ||
-            { echo "::error::PKG_SIGNING_KEY is not the key $KEY_FPR named in packaging/repo.conf"; exit 1; }
+          gpg --batch --list-secret-keys "$REPO_KEY_FPR" >/dev/null ||
+            { echo "::error::PKG_SIGNING_KEY is not the key $REPO_KEY_FPR named in packaging/repo.conf"; exit 1; }
       - run: bash packaging/build-packages.sh out
       - name: Publish
         env:
@@ -48,4 +48,4 @@ jobs:
           set -eu
           [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
           . packaging/repo.conf
-          KEY_FPR=$KEY_FPR bash packaging/publish-github.sh testing out/*.pkg.tar.zst
+          KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh testing out/*.pkg.tar.zst

@@ -16,8 +16,8 @@ install=callssh-keyring.install
 package() {
     local here fpr
     here=$(cd "$startdir" && pwd)
-    fpr=$(sed -nE 's/^KEY_FPR=([0-9A-F]{40})$/\1/p' "$here/../repo.conf")
-    [[ -n $fpr ]] || { echo "no KEY_FPR in repo.conf" >&2; return 1; }
+    fpr=$(sed -nE 's/^REPO_KEY_FPR=([0-9A-F]{40})$/\1/p' "$here/../repo.conf")
+    [[ -n $fpr ]] || { echo "no REPO_KEY_FPR in repo.conf" >&2; return 1; }
     local home
     home=$(mktemp -d)
     GNUPGHOME=$home gpg --batch --quiet --import "$here/callssh.asc"

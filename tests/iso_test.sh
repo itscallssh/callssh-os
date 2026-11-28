@@ -56,6 +56,7 @@ PY
 # packaging/pacman-repo.sh: the [callssh] section the ISO installer and
 # install.sh add to the new system's pacman.conf.
 REPOSH="$ROOT/packaging/pacman-repo.sh"
+export CALLSSH_REPO_LOCAL_CONF=/nonexistent  # this machine's own choices must not leak into the test
 pc="$tmp/pacman.conf"
 printf '[options]\nArchitecture = auto\n\n#[core-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n' >"$pc"
 chmod 640 "$pc"

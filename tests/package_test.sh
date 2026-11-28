@@ -63,10 +63,10 @@ sed -i 's|^\[core\]$|# callssh OS packages, signed (key: callssh-keyring). Added
 check "reinstall (post_upgrade)" pacman -U --noconfirm "$pkg"
 check "the section is now the managed one" grep -q '^# BEGIN callssh repository' /etc/pacman.conf
 check "pointing at repo.conf's server" bash -c "! grep -q example.invalid /etc/pacman.conf"
-mkdir -p /etc/callssh && echo stable >/etc/callssh/repo-channel
+mkdir -p /etc/callssh && echo 'REPO_CHANNEL=stable' >/etc/callssh/repo.conf
 check "reinstall with a chosen channel" pacman -U --noconfirm "$pkg"
 check "the chosen channel is kept" grep -q '^Server = .*/stable$' /etc/pacman.conf
-rm -f /etc/callssh/repo-channel
+rm -f /etc/callssh/repo.conf
 cp "$out/pacman.conf.orig" /etc/pacman.conf
 check "it removes cleanly" pacman -R --noconfirm callssh
 check "the service link went with it" test ! -e /etc/systemd/system/multi-user.target.wants/callssh-update-recover.service

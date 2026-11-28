@@ -9,18 +9,14 @@ post_install() {
 }
 
 # A system that uses the callssh repository gets its [callssh] section
-# rewritten to what this package's repo.conf says (channel, mirrors). The
-# channel the user picked, if any, is in /etc/callssh/repo-channel. A system
+# rewritten to what this package's repo.conf says (channel, mirrors), with
+# the machine's own choices from /etc/callssh/repo.conf on top. A system
 # without the section is left alone: the installer adds it.
 repo_section() {
     [ -f /etc/pacman.conf ] || return 0
     grep -q '^\[callssh\]' /etc/pacman.conf || return 0
-    ch=$(cat /etc/callssh/repo-channel 2>/dev/null || true)
-    if [ -n "$ch" ]; then
-        bash /usr/lib/callssh/pacman-repo.sh --channel "$ch" /etc/pacman.conf
-    else
-        bash /usr/lib/callssh/pacman-repo.sh /etc/pacman.conf
-    fi || echo "callssh: could not update the [callssh] section of /etc/pacman.conf"
+    bash /usr/lib/callssh/pacman-repo.sh /etc/pacman.conf ||
+        echo "callssh: could not update the [callssh] section of /etc/pacman.conf"
 }
 
 post_upgrade() {

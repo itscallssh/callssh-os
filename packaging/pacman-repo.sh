@@ -8,7 +8,9 @@
 # The section lives between "# BEGIN callssh repository" and "# END callssh
 # repository" lines and is rewritten whenever it differs from repo.conf
 # (another channel, a new mirror), so a promotion to stable or a new host
-# reaches systems already installed. An older unmarked [callssh] section is
+# reaches systems already installed. The machine's own choices live in
+# /etc/callssh/repo.conf (same keys, e.g. REPO_CHANNEL=stable or a local
+# REPO_URL) and win over the packaged ones. An older unmarked [callssh] section is
 # replaced by the marked one. Nothing outside the block changes, and an
 # up-to-date file is not written at all. Used by the ISO installer and
 # install.sh. The repository and its database must be signed by the key the
@@ -20,6 +22,11 @@ shopt -s inherit_errexit
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=repo.conf
 source "$HERE/repo.conf"
+LOCAL_CONF=${CALLSSH_REPO_LOCAL_CONF:-/etc/callssh/repo.conf}
+if [[ -f $LOCAL_CONF ]]; then
+    # shellcheck source=/dev/null
+    source "$LOCAL_CONF"
+fi
 die() { printf 'pacman-repo: %s\n' "$*" >&2; exit 1; }
 
 [[ $REPO_NAME =~ ^[a-z0-9_-]+$ ]] || die "bad REPO_NAME in repo.conf: $REPO_NAME"
@@ -30,7 +37,7 @@ if [[ ${1:-} == --channel ]]; then
 fi
 [[ $CHANNEL =~ ^[a-z0-9_-]+$ ]] || die "bad channel: $CHANNEL"
 for u in "$REPO_URL" ${REPO_MIRRORS:-}; do
-    [[ $u == https://* ]] || die "repository URL in repo.conf is not https: $u"
+    [[ $u == https://* || $u == file:///* ]] || die "repository URL is not https:// (or file:///): $u"
 done
 
 BEGIN_MARK="# BEGIN callssh repository (written by callssh; edits inside are replaced)"

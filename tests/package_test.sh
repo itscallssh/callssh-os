@@ -22,7 +22,9 @@ pkg=$(compgen -G "$out/callssh-*.pkg.tar.*" | head -n1)
 check "a package was built" test -n "$pkg"
 check "it installs" pacman -U --noconfirm "$pkg"
 check "pacman owns /usr/bin/callssh" bash -c 'pacman -Qqo /usr/bin/callssh | grep -qx callssh'
-check "every file is as packaged" pacman -Qkk callssh
+qkk=$(pacman -Qkk callssh 2>&1)
+check "every file is as packaged" pacman -Qkk callssh || true
+grep -q 'callssh: [0-9]* total files, 0 altered files' <<<"$qkk" || printf '%s\n' "$qkk"
 for f in /usr/lib/systemd/system/callssh-update-recover.service \
     /usr/lib/systemd/system/callssh-firstboot.service \
     /usr/share/libalpm/hooks/95-callssh-boot-backup.hook \

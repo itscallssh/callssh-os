@@ -209,7 +209,11 @@ post_install() {
     install -Dm644 -- "$pkg" "$MNT/var/tmp/$(basename -- "$pkg")"
     arch-chroot "$MNT" pacman -U --noconfirm --needed "/var/tmp/$(basename -- "$pkg")"
     rm -f -- "$MNT/var/tmp/$(basename -- "$pkg")"
-    arch-chroot "$MNT" pacman -Qkk callssh >/dev/null || die "the callssh package did not install cleanly"
+    local qkk
+    if ! qkk=$(arch-chroot "$MNT" pacman -Qkk callssh 2>&1); then
+        printf '%s\n' "$qkk" >&2
+        die "the callssh package did not install cleanly"
+    fi
     # Fonts that are not in the Arch repos (Vazirmatn).
     cp -rT -- "$SHARE/rootfs" "$MNT"
     # Snapper. archinstall skips this when it reads the layout from a config

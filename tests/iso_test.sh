@@ -53,6 +53,32 @@ end = max(p["start"]["value"] + p["size"]["value"] for p in parts)
 sys.exit(0 if end <= 40 * 1024**3 - 1024**2 else 1)
 PY
 
+# packaging/pacman-repo.sh: the [callssh] section the ISO installer and
+# install.sh add to the new system's pacman.conf.
+REPOSH="$ROOT/packaging/pacman-repo.sh"
+pc="$tmp/pacman.conf"
+printf '[options]\nArchitecture = auto\n\n#[core-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n' >"$pc"
+chmod 640 "$pc"
+expect 0 "pacman-repo adds the section" bash "$REPOSH" "$pc"
+first_repo() { awk '/^[[:space:]]*\[[^]]+\][[:space:]]*$/ && !/^[[:space:]]*\[options\]/ { print; exit }' "$1"; }
+expect 0 "it is the first repository" test "$(first_repo "$pc")" = "[callssh]"
+expect 0 "signatures required" grep -qx 'SigLevel = Required DatabaseRequired' "$pc"
+expect 0 "it points at the channel in repo.conf" grep -qx "Server = $(. "$ROOT/packaging/repo.conf"; printf '%s/%s' "$REPO_URL" "$REPO_CHANNEL")" "$pc"
+expect 0 "Arch repositories kept" grep -qx '\[extra\]' "$pc"
+expect 0 "the file mode is kept" test "$(stat -c %a "$pc")" = 640
+cp "$pc" "$tmp/pacman.conf.once"
+expect 0 "a second run succeeds" bash "$REPOSH" "$pc"
+expect 0 "and changes nothing" cmp -s "$pc" "$tmp/pacman.conf.once"
+expect 0 "no temp file left" test -z "$(find "$tmp" -maxdepth 1 -name 'pacman.conf.callssh.*')"
+printf '[options]\n\n[core-testing]\nInclude = x\n\n[core]\nInclude = x\n' >"$tmp/pt.conf"
+bash "$REPOSH" "$tmp/pt.conf" >/dev/null 2>&1
+expect 0 "in front of enabled testing repositories too" test "$(first_repo "$tmp/pt.conf")" = "[callssh]"
+printf '[options]\n' >"$tmp/nocore.conf"
+expect 1 "refuses a pacman.conf without [core]" bash "$REPOSH" "$tmp/nocore.conf"
+expect 0 "and leaves it alone" test "$(cat "$tmp/nocore.conf")" = "[options]"
+expect 1 "needs a file" bash "$REPOSH"
+expect 0 "--print" bash "$REPOSH" --print
+
 # setup-user: needs a callssh binary (CALLSSH_BIN, or callssh on PATH).
 SETUP="$ROOT/system/usr/lib/callssh/setup-user"
 BIN=${CALLSSH_BIN:-$(command -v callssh || true)}

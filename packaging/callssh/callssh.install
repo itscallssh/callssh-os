@@ -1,0 +1,16 @@
+# shellcheck shell=bash
+# The recovery service finishes or undoes an update cut off by a crash; a
+# callssh system without it is not safe to update, so the package enables
+# it (offline-safe: `systemctl enable` only writes symlinks).
+post_install() {
+    systemctl enable --quiet callssh-update-recover.service 2>/dev/null ||
+        echo "callssh: enable callssh-update-recover.service by hand"
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    systemctl disable --quiet callssh-update-recover.service 2>/dev/null || true
+}

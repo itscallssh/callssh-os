@@ -198,17 +198,20 @@ run_archinstall() {
     ok "base system installed"
 }
 
-# Copy callssh into the new system and set up the user. Every step here is
-# safe to run twice.
+# Install callssh into the new system (its package: binary, system files,
+# recovery service) and set up the user. Every step here is safe to run
+# twice.
 post_install() {
     say "Adding callssh..."
-    install -Dm755 /usr/local/bin/callssh "$MNT/usr/local/bin/callssh"
-    install -d -- "$MNT/usr/local/share/callssh"
-    cp -rT -- "$SHARE" "$MNT/usr/local/share/callssh"
-    rm -rf -- "$MNT/usr/local/share/callssh/rootfs"
+    local pkg
+    pkg=$(compgen -G "$SHARE/pkgs/callssh-*.pkg.tar.*" | head -n1)
+    [[ -n $pkg ]] || die "the callssh package is missing from this ISO"
+    install -Dm644 -- "$pkg" "$MNT/var/tmp/$(basename -- "$pkg")"
+    arch-chroot "$MNT" pacman -U --noconfirm --needed "/var/tmp/$(basename -- "$pkg")"
+    rm -f -- "$MNT/var/tmp/$(basename -- "$pkg")"
+    arch-chroot "$MNT" pacman -Qkk callssh >/dev/null || die "the callssh package did not install cleanly"
+    # Fonts that are not in the Arch repos (Vazirmatn).
     cp -rT -- "$SHARE/rootfs" "$MNT"
-    chmod 755 "$MNT/usr/local/lib/callssh/setup-user" "$MNT/usr/local/lib/callssh/firstboot"
-    seal_system_files
     # Snapper. archinstall skips this when it reads the layout from a config
     # file (4.5), so do it here; skip configs that exist.
     setup_snapper_root
@@ -217,12 +220,14 @@ post_install() {
     fi
     unpin_subvolumes
     # The first copy of the kernel files; the pacman hook keeps it current.
-    arch-chroot "$MNT" /usr/local/bin/callssh boot backup >/dev/null
+    arch-chroot "$MNT" callssh boot backup >/dev/null
     arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
     arch-chroot "$MNT" fc-cache -f >/dev/null
-    arch-chroot "$MNT" systemctl enable callssh-firstboot.service callssh-update-recover.service
+    arch-chroot "$MNT" systemctl enable callssh-firstboot.service
+    arch-chroot "$MNT" systemctl is-enabled --quiet callssh-update-recover.service ||
+        die "the recovery service is not enabled"
     arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
-    arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/local/lib/callssh/setup-user
+    arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/lib/callssh/setup-user
     ok "callssh installed for $USERNAME"
 }
 
@@ -266,36 +271,6 @@ unpin_subvolumes() {
     grep -q '[[:space:]]/\.snapshots[[:space:]]' -- "$MNT/etc/fstab" ||
         die "$MNT/etc/fstab has no /.snapshots line; rollback would lose the snapshots"
     ok "fstab and boot entries mount subvolumes by name"
-}
-
-# The system part of the desktop (Hyprland, hypridle, the shell, theme
-# JSON) lives in /usr/share/callssh: owned by root, not writable by the
-# user, and listed with checksums in MANIFEST.sha256 so `callssh doctor`
-# notices any change. Users override in ~/.config, never here.
-seal_system_files() {
-    local d=$MNT/usr/share/callssh
-    install -d -- "$d/themes" "$MNT/usr/share/doc/callssh"
-    install -m644 -- "$SHARE/docs/KEYBINDINGS.md" "$MNT/usr/share/doc/callssh/KEYBINDINGS.md"
-    local t
-    for t in chini lajvard; do
-        arch-chroot "$MNT" callssh theme render quickshell --theme "$t" \
-            --output "/usr/share/callssh/themes/$t.json"
-    done
-    chown -R root:root -- "$d"
-    find "$d" -type d -exec chmod 755 {} +
-    find "$d" -type f -exec chmod 644 {} +
-    # The temp file is outside $d: inside, find would list it in the
-    # manifest it is building (and doctor would then report it missing).
-    local tmp=$MNT/usr/share/.callssh-MANIFEST.sha256.tmp
-    (cd "$d" && find . -type f ! -name MANIFEST.sha256 -print0 | LC_ALL=C sort -z |
-        xargs -0 sha256sum) >"$tmp"
-    if grep -q 'MANIFEST' -- "$tmp"; then
-        rm -f -- "$tmp"
-        die "the manifest lists itself"
-    fi
-    mv -- "$tmp" "$d/MANIFEST.sha256"
-    chmod 644 -- "$d/MANIFEST.sha256"
-    ok "system files sealed ($(wc -l <"$d/MANIFEST.sha256") files)"
 }
 
 finish() {

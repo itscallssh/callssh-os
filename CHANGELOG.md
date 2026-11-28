@@ -11,6 +11,8 @@ versioning: [SemVer](https://semver.org).
 - Btrfs layout with `@snapshots` at `/.snapshots` and mounts by name; set up by the ISO installer and install.sh, checked by `callssh doctor` (`rollback`).
 - pacman hook and `callssh boot backup`: every snapshot carries its kernel.
 - docs/ROLLBACK.md, ADR 0008. MSRV is now 1.89.
+- callssh is a pacman package (`packaging/`): `/usr/bin/callssh`, `/usr/lib/callssh`, `/usr/share/callssh`, services in `/usr/lib/systemd/system`, the hook in `/usr/share/libalpm/hooks`; nothing under `/usr/local`. The ISO installs it with `pacman -U`; the package enables the recovery service.
+- Fallback boot entry while an update runs (ADR 0010); unattended install (`callssh-install --answers`); x86_64 ISO end-to-end test with a power cut.
 - tests/e2e: the whole update/undo/rollback flow in a real Arch Linux VM on btrfs (23 checks, two boots), and real desktop screenshots (Hyprland 0.57.2 + Quickshell 0.3.2).
 
 ### Fixed (found by tests/e2e)

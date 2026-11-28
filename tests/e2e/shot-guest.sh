@@ -31,15 +31,9 @@ if [[ ! -f /var/lib/callssh-shot/installed ]]; then
     passwd -d "$USER_NAME" >/dev/null
     # What callssh-install does after archinstall.
     cp -rT /root/shot/rootfs /
-    chmod 755 /usr/local/lib/callssh/setup-user
-    install -d /usr/share/callssh/themes /usr/share/doc/callssh
-    for t in chini lajvard; do
-        callssh theme render quickshell --theme "$t" --output "/usr/share/callssh/themes/$t.json"
-    done
-    install -m644 /root/shot/KEYBINDINGS.md /usr/share/doc/callssh/KEYBINDINGS.md
     fc-cache -f >/dev/null
     systemctl enable --now power-profiles-daemon >/dev/null 2>&1
-    runuser -l "$USER_NAME" -c 'CALLSSH_THEME=chini /usr/local/lib/callssh/setup-user' >>"$OUT/guest.log" 2>&1
+    runuser -l "$USER_NAME" -c 'CALLSSH_THEME=chini /usr/lib/callssh/setup-user' >>"$OUT/guest.log" 2>&1
     # The example system.toml has the project ~/code/callssh-os: give it a
     # repository with a change, so the island shows a branch and a count.
     runuser -l "$USER_NAME" -c 'mkdir -p ~/code/callssh-os && cd ~/code/callssh-os && git init -q -b main &&

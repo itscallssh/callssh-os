@@ -116,23 +116,24 @@ append_fstab() {
     printf '%s\n' "$1" | sudo tee -a /etc/fstab >/dev/null
 }
 
-# Every snapshot must carry the kernel that matches its modules: install the
-# pacman hook that copies /boot into @, and take the first copy. Then the
-# update journal's two companions: the snapper filter that keeps undochange
-# away from the journal (callssh update refuses to run without it), and the
-# boot service that finishes an update cut off by a crash.
-step_boot_copy() {
-    local files="$INSTALLER_DIR/../iso/rootfs/etc"
-    run sudo install -Dm644 "$files/snapper/filters/callssh.txt" /etc/snapper/filters/callssh.txt
-    run sudo install -Dm644 "$files/systemd/system/callssh-update-recover.service" \
-        /etc/systemd/system/callssh-update-recover.service
-    run sudo systemctl enable callssh-update-recover.service
-    if ! command -v callssh >/dev/null 2>&1; then
-        log_warn "callssh is not installed yet; the /boot copy starts once it is"
-        return 0
+# callssh itself, as its package: the binary, the pacman hook that keeps a
+# copy of /boot in every snapshot, the snapper filter that keeps undochange
+# away from the update journal, and the boot service that finishes an
+# update cut off by a crash (enabled by the package). Built from this
+# checkout until the signed callssh repository serves it.
+step_callssh() {
+    if ! pacman -Q callssh >/dev/null 2>&1; then
+        local out
+        out=$(mktemp -d)
+        run sudo pacman -S --needed --noconfirm base-devel rust git
+        run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out"
+        if ((DRY_RUN)); then
+            log_dim "\$ sudo pacman -U $out/callssh-*.pkg.tar.zst"
+        else
+            run sudo pacman -U --noconfirm "$out"/callssh-*.pkg.tar.*
+        fi
     fi
-    run sudo install -Dm644 "$files/pacman.d/hooks/95-callssh-boot-backup.hook" \
-        /etc/pacman.d/hooks/95-callssh-boot-backup.hook
+    run sudo systemctl enable callssh-update-recover.service
     run sudo callssh boot backup
 }
 
@@ -155,7 +156,7 @@ main() {
     run_step pre-snapshot step_pre_snapshot "snapshot / before changing anything"
     run_step packages step_packages "install base packages"
     run_step snapper-config step_snapper_config "configure snapper for / (@snapshots)"
-    run_step boot-copy step_boot_copy "keep a copy of the kernel files in every snapshot"
+    run_step callssh step_callssh "install callssh (update with undo, rollback, boot copy)"
     run_step post-snapshot step_post_snapshot "snapshot the freshly installed base"
 
     log_ok "done. Next: callssh doctor"

@@ -29,9 +29,8 @@ prepare() {
     rm -rf -- "${s:?}/root/shot"
     r=$s/root/shot/rootfs
     install -d "$r"
-    cp -rT "$ROOT/iso/rootfs" "$r"
-    install -d "$r/usr/share/callssh"
-    cp -r "$ROOT/shell" "$r/usr/share/callssh/shell"
+    # callssh's files as its package installs them.
+    "$ROOT/packaging/stage.sh" "$r" "$BIN"
     local zip=$WORK/vazirmatn.zip
     [[ -f $zip ]] || curl -fsSL --retry 3 -o "$zip" "$VAZIRMATN_URL"
     echo "$VAZIRMATN_SHA256  $zip" | sha256sum -c --quiet -
@@ -39,8 +38,6 @@ prepare() {
     (cd "$WORK/vz" && python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n) for n in z.namelist() if n.startswith('fonts/ttf/') and n.endswith('.ttf')]" "$zip")
     install -m644 "$WORK"/vz/fonts/ttf/*.ttf "$r/usr/local/share/fonts/vazirmatn/"
     install -m755 "$HERE/shot-guest.sh" "$HERE/shots.sh" "$s/root/shot/"
-    install -m644 "$ROOT/docs/KEYBINDINGS.md" "$s/root/shot/"
-    install -Dm755 "$BIN" "$s/usr/local/bin/callssh"
     install -m644 "$HERE/shot.service" "$s/etc/systemd/system/shot.service"
     ln -sf ../shot.service "$s/etc/systemd/system/multi-user.target.wants/shot.service"
 }

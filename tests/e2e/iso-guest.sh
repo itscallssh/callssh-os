@@ -108,6 +108,8 @@ stage1() {
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
     systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
+    [[ $(pacman -Qqo /usr/bin/callssh 2>&1) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
+        pass "callssh is installed as its package, every file intact" || fail "callssh package" "$(pacman -Qkk callssh 2>&1 | tail -n3)"
     id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"
     Hyprland --version >/dev/null 2>&1 && qs --version >/dev/null 2>&1 &&
         pass "Hyprland and qs start" || fail "desktop programs" "$(Hyprland --version 2>&1 | head -n1); $(qs --version 2>&1 | head -n1)"

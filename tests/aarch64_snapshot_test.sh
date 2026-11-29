@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# The aarch64 base copy (ADR 0016, packaging/aarch64-snapshot.sh) against a
+# local stand-in for upstream, with throwaway keys: pacman resolves the
+# dependencies, every file is checked against upstream's database and key,
+# the copy is signed with our key only and pacman accepts it with
+# SigLevel = Required; a changed file, a foreign or missing signature, a
+# set over the asset limit and a version-gate failure all stop it. Runs as
+# root on Arch Linux (CI container); touches nothing outside a temporary
+# directory.
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+TOOL=(bash "$ROOT/packaging/aarch64-snapshot.sh")
+PASS=0 FAIL=0
+check() { # check <name> <cmd...>
+    local name=$1 out
+    shift
+    if out=$("$@" 2>&1); then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
+    fi
+}
+refuse() { # refuse <name> <pattern> <cmd...>: must fail, with pattern in its output
+    local name=$1 pat=$2 out
+    shift 2
+    if out=$("$@" 2>&1) || ! grep -qE -- "$pat" <<<"$out"; then
+        FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
+    else PASS=$((PASS + 1)); fi
+}
+
+((EUID == 0)) || { echo "run as root" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+chmod 755 "$work"
+export GNUPGHOME=$work/gnupg
+install -d -m700 "$GNUPGHOME"
+newkey() { # newkey EMAIL -> fingerprint
+    gpg --batch --quick-gen-key --passphrase '' "$1 <$1>" ed25519 sign never 2>/dev/null
+    gpg --with-colons --list-keys "$1" 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }'
+}
+UP_FPR=$(newkey upstream@simurvan.invalid)
+KEY_FPR=$(newkey ours@simurvan.invalid)
+OTHER_FPR=$(newkey stranger@simurvan.invalid)
+export KEY_FPR
+gpg --armor --export "$UP_FPR" >"$work/upstream.asc"
+
+# The names resolve starts from: the installer's set and our packages'
+# dependencies, never our own packages.
+roots=$("${TOOL[@]}" roots)
+for n in base linux hyprland greetd snapper cpptrace qt6-declarative; do
+    check "roots include $n" grep -qx -- "$n" <<<"$roots"
+done
+for n in simurvan simurvan-snapshot simurvan-keyring quickshell; do
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    check "roots leave out our own $n" bash -c '! grep -qx -- "$1" <<<"$2"' _ "$n" "$roots"
+done
+
+# A tiny aarch64 package: mkpkg OUT NAME VERSION [DEPENDS] [PROVIDES]
+mkpkg() {
+    python3 - "$@" <<'PY'
+import io, sys, tarfile, time
+out, name, ver = sys.argv[1:4]
+deps = sys.argv[4].split() if len(sys.argv) > 4 else []
+prov = sys.argv[5].split() if len(sys.argv) > 5 else []
+info = [f"pkgname = {name}", f"pkgbase = {name}", f"pkgver = {ver}",
+        "pkgdesc = test", "arch = aarch64", f"builddate = {int(time.time())}", "size = 10"]
+info += [f"depend = {d}" for d in deps] + [f"provides = {p}" for p in prov]
+path = f"{out}/{name}-{ver}-aarch64.pkg.tar.gz"
+with tarfile.open(path, "w:gz") as t:
+    for n, data in ((".PKGINFO", ("\n".join(info) + "\n").encode()),
+                    (f"usr/share/{name}/v", ver.encode())):
+        ti = tarfile.TarInfo(n); ti.size = len(data); ti.mtime = int(time.time())
+        t.addfile(ti, io.BytesIO(data))
+print(path)
+PY
+}
+up=$work/up
+upstream_repo() { # upstream_repo REPO PACKAGE... (signed by the upstream key)
+    local d=$up/$1/os/aarch64 p
+    mkdir -p -- "$d"
+    for p in "${@:2}"; do
+        gpg --batch --yes --local-user "$UP_FPR" --detach-sign --no-armor --output "$p.sig" "$p"
+    done
+    repo-add -q "$d/$1.db.tar.gz" "${@:2}" >/dev/null
+}
+mkdir -p "$work/build"
+a=$(mkpkg "$work/build" app 1.0-1 "libwidget.so tool")
+b=$(mkpkg "$work/build" widget 2.0-1 "" "libwidget.so")
+c=$(mkpkg "$work/build" tool 3.0-1)
+u=$(mkpkg "$work/build" unrelated 1.0-1)
+mkdir -p "$up/core/os/aarch64" "$up/extra/os/aarch64"
+cp "$c" "$up/core/os/aarch64/" && c=$up/core/os/aarch64/$(basename "$c")
+cp "$a" "$b" "$u" "$up/extra/os/aarch64/"
+a=$up/extra/os/aarch64/$(basename "$a") b=$up/extra/os/aarch64/$(basename "$b") u=$up/extra/os/aarch64/$(basename "$u")
+upstream_repo core "$c"
+upstream_repo extra "$a" "$b" "$u"
+chmod -R a+rX "$up"
+
+# The x86_64 side of the gate: the same versions, one non-gated difference.
+x86=$work/x86
+x86repo() { # x86repo REPO NAME=VERSION...
+    local d=$x86/$1/os/x86_64 nv
+    mkdir -p -- "$d" "$work/x86build"
+    for nv in "${@:2}"; do
+        p=$(mkpkg "$work/x86build" "${nv%%=*}" "${nv#*=}")
+        repo-add -q "$d/$1.db.tar.gz" "$p" >/dev/null
+    done
+}
+x86repo core tool=3.0-1
+x86repo extra app=1.0-1 widget=2.0-2
+
+conf() { # conf FILE [VAR=VALUE...]
+    {
+        printf 'AARCH64_UPSTREAM=file://%s\nAARCH64_REPOS="core extra"\n' "$up"
+        printf 'AARCH64_UPSTREAM_KEY=%s\nAARCH64_UPSTREAM_KEYFILE=%s\n' "$UP_FPR" "$work/upstream.asc"
+        printf 'AARCH64_BASE=""\nAARCH64_ASSET_LIMIT=900\nAARCH64_GATE="app tool"\n'
+        printf '%s\n' "${@:2}"
+    } >"$1"
+}
+conf "$work/ok.conf"
+run() { # run CONF WORK CMD
+    AARCH64_CONF=$1 AARCH64_ROOTS=app X86_DB_URL=file://$x86 "${TOOL[@]}" "$3" "$2"
+}
+
+w=$work/w
+check "the whole copy" run "$work/ok.conf" "$w" all
+check "pacman pulled in the dependency and the provider" \
+    bash -c "[[ \$(cut -f2 '$w/list.tsv' | tr '\n' ' ') == 'tool app widget ' ]]"
+check "nothing unrelated is copied" bash -c "! grep -q unrelated '$w/list.tsv'"
+check "widget's version difference is listed" grep -q '^differs widget: aarch64 2.0-1, x86_64 2.0-2' "$w/differences"
+for r in core extra; do
+    check "simurvan-$r database signed by our key" \
+        bash -c "gpg --batch --status-fd 1 --verify '$w/repo/$r/simurvan-$r.db.tar.gz.sig' '$w/repo/$r/simurvan-$r.db.tar.gz' 2>/dev/null | grep -q 'VALIDSIG .* $KEY_FPR\$'"
+done
+check "a copied package is signed by our key, not upstream's" \
+    bash -c "gpg --batch --status-fd 1 --verify '$w/repo/extra/$(basename "$a").sig' '$w/repo/extra/$(basename "$a")' 2>/dev/null | grep -q 'VALIDSIG .* $KEY_FPR\$'"
+check "the copied bytes are upstream's" cmp "$a" "$w/repo/extra/$(basename "$a")"
+
+# pacman, trusting only our key, with signatures required, installs the
+# whole set from the copy into an empty root (pacman -Sw would not check
+# package signatures).
+pg=$work/pacman-gnupg
+pacman-key --gpgdir "$pg" --init >/dev/null 2>&1
+gpg --armor --export "$KEY_FPR" >"$work/ours.asc"
+pacman-key --gpgdir "$pg" --add "$work/ours.asc" >/dev/null 2>&1
+pacman-key --gpgdir "$pg" --lsign-key "$KEY_FPR" >/dev/null 2>&1
+chmod -R a+rX "$w/repo"
+{
+    printf '[options]\nArchitecture = aarch64\nSigLevel = Required\n'
+    printf '[simurvan-core]\nServer = file://%s/repo/core\n' "$w"
+    printf '[simurvan-extra]\nServer = file://%s/repo/extra\n' "$w"
+} >"$work/client.conf"
+client() { # client NAME pacman-args...: in an empty root of its own
+    local r=$work/client-$1
+    shift
+    mkdir -p -- "$r/root" "$r/db" "$r/cache"
+    pacman --config "$work/client.conf" --gpgdir "$pg" --root "$r/root" --dbpath "$r/db" \
+        --cachedir "$r/cache" --noconfirm --disable-sandbox "$@"
+}
+check "pacman (signatures required) installs from the copy" client good -Sy app
+check "with the dependency and the provider" test -f "$work/client-good/root/usr/share/widget/v"
+printf 'x' | dd of="$w/repo/extra/$(basename "$a")" bs=1 seek=100 conv=notrunc status=none
+refuse "pacman refuses a changed copied package" 'signature|corrupted|invalid' client changed -Sy app
+
+# Upstream problems stop the copy.
+cp "$a" "$work/a.good"
+printf 'x' | dd of="$a" bs=1 seek=100 conv=notrunc status=none
+refuse "a file that differs from upstream's database" 'SHA-256 does not match' run "$work/ok.conf" "$work/w2" all
+cp "$work/a.good" "$a"
+mv "$a.sig" "$work/a.sig.good"
+refuse "a file without a signature" 'download failed|no valid signature' run "$work/ok.conf" "$work/w3" all
+gpg --batch --yes --local-user "$OTHER_FPR" --detach-sign --no-armor --output "$a.sig" "$a"
+refuse "a file signed by another key" 'no valid signature' run "$work/ok.conf" "$work/w4" all
+mv "$work/a.sig.good" "$a.sig"
+check "the good upstream copies again" run "$work/ok.conf" "$work/w5" all
+
+conf "$work/small.conf" AARCH64_ASSET_LIMIT=5
+refuse "a repository over the asset limit" 'over 5' run "$work/small.conf" "$work/w6" all
+conf "$work/gate.conf" 'AARCH64_GATE="app widget"'
+refuse "a gated package with another version on x86_64" 'GATE widget' run "$work/gate.conf" "$work/w7" all
+refuse "a name upstream does not have" 'cannot resolve' \
+    env AARCH64_CONF="$work/ok.conf" AARCH64_ROOTS=nosuchpackage X86_DB_URL="file://$x86" "${TOOL[@]}" resolve "$work/w8"
+
+echo "$PASS passed, $FAIL failed"
+((FAIL == 0))

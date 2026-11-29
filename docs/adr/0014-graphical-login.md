@@ -21,7 +21,11 @@ session before anyone has authenticated.
   Quickshell with the shell's own components and theme tokens, talking to
   greetd through `Quickshell.Services.Greetd`. It runs in a minimal
   Hyprland (`/usr/share/simurvan/hypr/greeter.lua`: no binds, no
-  animations), as the `greeter` user. After a good password it asks greetd
+  animations), as the `greeter` user. It shows the name Simurvan set in
+  Libron (OFL, shipped unmodified from its upstream release, checksum
+  pinned in iso/build.sh), the time in the machine's time zone (chosen in
+  the installer) and its locale's format, no date, and two slow drifting
+  lights in the theme's accent and turquoise. After a good password it asks greetd
   to start `/usr/lib/simurvan/session` (Hyprland), and the greeter's
   compositor exits.
 - **Never locked out.** `/usr/lib/simurvan/greeter` runs the graphical

@@ -49,7 +49,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /etc/snapper/filters/simurvan.txt \
     /usr/lib/simurvan/greeter /usr/lib/simurvan/session \
     /usr/share/simurvan/greetd.toml /usr/share/simurvan/hypr/greeter.lua \
-    /usr/share/simurvan/shell/greeter.qml /usr/share/simurvan/shell/components/Girih.qml \
+    /usr/share/simurvan/shell/greeter.qml /usr/share/simurvan/shell/components/Light.qml \
     /usr/lib/systemd/system/greetd.service.d/simurvan.conf \
     /usr/lib/simurvan/setup-user /usr/lib/simurvan/firstboot \
     /usr/share/simurvan/hypr/simurvan.lua /usr/share/simurvan/shell/shell.qml \

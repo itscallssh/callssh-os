@@ -11,9 +11,10 @@ import qs.components
 // Simurvan's login screen (ADR 0014). greetd runs it as the user `greeter`
 // inside a minimal Hyprland (/usr/share/simurvan/hypr/greeter.lua):
 //   qs -p /usr/share/simurvan/shell/greeter.qml
-// A girih (Persian star-and-cross lattice) breathes behind a large clock;
-// the password goes in one pill. A good password opens the lattice and
-// greetd starts the desktop (/usr/lib/simurvan/session).
+// Two slow lights drift behind the name, set in Libron, and the time of
+// the machine's region; the password goes in one pill. A good password
+// lets the lights open and greetd starts the desktop
+// (/usr/lib/simurvan/session).
 ShellRoot {
     id: root
 
@@ -28,6 +29,14 @@ ShellRoot {
     property int failures: 0
     property string hostname: "simurvan"
     readonly property int motion: Theme.motion
+
+    // The machine's own time: its time zone (/etc/localtime, chosen in the
+    // installer) and its locale's way of writing it (12 or 24 hours).
+    SystemClock {
+        id: clock
+        precision: SystemClock.Minutes
+    }
+    readonly property string time: Qt.formatTime(clock.date, Qt.locale().timeFormat(Locale.ShortFormat))
 
     signal rejected
 
@@ -139,43 +148,38 @@ ShellRoot {
             WlrLayershell.keyboardFocus: primary ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
             color: Theme.base
 
-            // The lattice, drawn once per size; it only moves as a whole.
+            // Two soft lights, the theme's accent and turquoise, drifting
+            // slowly; they only move, so any GPU (or none) keeps up.
             Item {
                 id: backdrop
                 anchors.fill: parent
                 opacity: 0
-                scale: 1.06
-                Component.onCompleted: {
-                    opacity = 1;
-                    scale = 1;
-                }
+                Component.onCompleted: opacity = 1
                 Behavior on opacity { NumberAnimation { duration: root.motion * 5; easing.type: Easing.OutCubic } }
-                Behavior on scale { NumberAnimation { duration: root.motion * 6; easing.type: Easing.OutCubic } }
+                states: State {
+                    when: root.phase === "launching"
+                    PropertyChanges { backdrop.scale: 1.25; backdrop.opacity: 0 }
+                }
+                transitions: Transition {
+                    NumberAnimation { properties: "scale,opacity"; duration: root.motion * 2; easing.type: Easing.InCubic }
+                }
 
-                Girih {
-                    id: girih
-                    anchors.centerIn: parent
-                    width: parent.width * 1.2
-                    height: parent.height * 1.2
-                    ink: Theme.accent
-                    glow: Theme.turquoise
-                    base: Theme.base
-                    transformOrigin: Item.Center
-
-                    // Breathing: a slow, small swell, never a distraction.
-                    SequentialAnimation on scale {
-                        running: root.motion > 0 && root.phase !== "launching"
-                        loops: Animation.Infinite
-                        NumberAnimation { from: 1.0; to: 1.025; duration: 7000; easing.type: Easing.InOutSine }
-                        NumberAnimation { from: 1.025; to: 1.0; duration: 7000; easing.type: Easing.InOutSine }
-                    }
-                    states: State {
-                        when: root.phase === "launching"
-                        PropertyChanges { girih.scale: 1.35; girih.opacity: 0 }
-                    }
-                    transitions: Transition {
-                        NumberAnimation { properties: "scale,opacity"; duration: root.motion * 2; easing.type: Easing.InCubic }
-                    }
+                Light {
+                    tint: Theme.accent
+                    size: Math.max(win.width, win.height) * 0.9
+                    cx: win.width * 0.32
+                    cy: win.height * 0.38
+                    drift: win.width * 0.06
+                    period: root.motion > 0 ? 26000 : 0
+                }
+                Light {
+                    tint: Theme.turquoise
+                    size: Math.max(win.width, win.height) * 0.8
+                    cx: win.width * 0.70
+                    cy: win.height * 0.66
+                    drift: win.width * 0.05
+                    period: root.motion > 0 ? 31000 : 0
+                    phase: 0.5
                 }
             }
 
@@ -192,36 +196,25 @@ ShellRoot {
 
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: Clock.time
+                        text: "Simurvan"
                         color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: Math.round(Math.min(win.width, 1920) / 14)
-                        font.weight: Font.Light
-                        font.letterSpacing: -2
+                        font.family: "Libron H"
+                        font.pixelSize: Math.round(Math.min(win.width, 1920) / 17)
+                        font.letterSpacing: 1
                     }
-                    Row {
+                    Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        spacing: 12
-                        Text {
-                            text: Clock.dateFa
-                            color: Theme.subtext
-                            font.family: Theme.fontFa
-                            font.pixelSize: 18
-                        }
-                        Text {
-                            text: "·"
-                            color: Theme.muted
-                            font.pixelSize: 18
-                        }
-                        Text {
-                            text: Qt.formatDate(Clock.now, "dddd d MMMM")
-                            color: Theme.subtext
-                            font.family: Theme.font
-                            font.pixelSize: 18
-                        }
+                        topPadding: 4
+                        text: root.time
+                        color: Theme.subtext
+                        font.family: Theme.font
+                        font.pixelSize: Math.round(Math.min(win.width, 1920) / 40)
+                        font.weight: Font.Light
+                        font.letterSpacing: 2
+                        font.features: { "tnum": 1 }
                     }
 
-                    Item { width: 1; height: 56 }
+                    Item { width: 1; height: 64 }
 
                     // Avatar: the initial in a ring that turns while checking.
                     Item {
@@ -428,17 +421,6 @@ ShellRoot {
                     color: Theme.muted
                     font.family: Theme.fontMono
                     font.pixelSize: 13
-                }
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 28
-                    text: "S I M U R V A N"
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    opacity: 0.8
                 }
                 Row {
                     anchors.right: parent.right

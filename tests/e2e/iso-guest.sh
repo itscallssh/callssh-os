@@ -182,6 +182,8 @@ login_screen() {
     entry=/boot/loader/entries/$(efivar LoaderEntrySelected)
     grep -qx 'timeout 0' /boot/loader/loader.conf && grep -q '^options.* quiet loglevel=3' "$entry" &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/loader/loader.conf; grep options "$entry")"
+    fc-list ':family=Libron H' family | grep -q 'Libron H' &&
+        pass "Libron is installed (the name on the login screen)" || fail "Libron font" "$(fc-list | grep -i libron)"
     systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&
         pass "greetd enabled with Simurvan's configuration" || fail "greetd" "$(systemctl status greetd 2>&1 | head -n5)"
     gid=$(id -u greeter 2>/dev/null)

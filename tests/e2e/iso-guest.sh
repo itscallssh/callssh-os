@@ -233,6 +233,12 @@ login_screen() {
     else
         fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
     fi
+    # ADR 0015: Simurvan's Quickshell, built against this Qt.
+    local qslog
+    qslog=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1)
+    pacman -Qi quickshell 2>/dev/null | grep -q 'Simurvan build' && ! grep -q 'was built against Qt' <<<"$qslog" &&
+        pass "Simurvan's Quickshell, built for this Qt ($(pacman -Q quickshell | cut -d' ' -f2), Qt $(pacman -Q qt6-base | cut -d' ' -f2))" ||
+        fail "quickshell build" "$(pacman -Qi quickshell | grep -E '^(Version|Description|Depends)'); $(grep 'built against' <<<"$qslog")"
     {
         echo "--- hyprctl layers"; printf '%s\n' "$layers"
         echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80

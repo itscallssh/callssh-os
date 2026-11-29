@@ -33,10 +33,14 @@ jobs:
       image: archlinux:latest
       options: --privileged
     steps:
-      - run: pacman -Syu --noconfirm --needed archiso base-devel rust git file libarchive
+      - run: pacman -Sy --noconfirm --needed git
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # pkgver counts commits: the ISO's simurvan must not look older than the published one
+      # The ISO is built from Simurvan's Arch snapshot (ADR 0012), so the
+      # Quickshell built here links the Qt installed systems have (ADR 0015).
+      - run: bash packaging/use-snapshot.sh
+      - run: pacman -S --noconfirm --needed archiso base-devel rust git file libarchive
       - run: bash iso/build.sh --out out
       - uses: actions/upload-artifact@v4
         with:

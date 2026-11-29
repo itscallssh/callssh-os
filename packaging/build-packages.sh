@@ -3,7 +3,11 @@
 # (or an Arch container) as root: makepkg itself runs as the unprivileged
 # user `builder`, created if missing.
 #
-#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN]
+#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--quickshell]
+#
+# --quickshell also builds Simurvan's Quickshell (ADR 0015) against the Qt
+# installed here: run it on a system that follows the Arch snapshot
+# (packaging/use-snapshot.sh), or it links whatever Qt this machine has.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -13,9 +17,11 @@ readonly ROOT
 OUT=${1:?OUT_DIR}
 shift
 BIN=''
+QUICKSHELL=0
 while (($#)); do
     case $1 in
         --bin) BIN=$(realpath -- "$2"); shift ;;
+        --quickshell) QUICKSHELL=1 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -39,8 +45,16 @@ if [[ -n $BIN ]]; then
     install -m755 -o builder -- "$BIN" "$work/simurvan"
     env_bin+=(SIMURVAN_BIN="$work/simurvan")
 fi
+pkgs=(simurvan simurvan-keyring simurvan-snapshot)
+if ((QUICKSHELL)); then
+    # makepkg runs with --nodeps as builder: install what it needs first.
+    # shellcheck disable=SC2016
+    mapfile -t qdeps < <(bash -c 'source "$1"; printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$ROOT/packaging/quickshell/PKGBUILD" | grep -v '\.so$')
+    pacman -S --needed --noconfirm "${qdeps[@]}" >/dev/null || die "cannot install Quickshell's build dependencies"
+    pkgs+=(quickshell)
+fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash
-for pkg in simurvan simurvan-keyring simurvan-snapshot; do
+for pkg in "${pkgs[@]}"; do
     runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \
         bash -c 'cd "$1/src/packaging/$2" && makepkg --noconfirm --nodeps --cleanbuild' _ "$work" "$pkg"
 done

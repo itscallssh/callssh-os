@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0015)
+- Simurvan's Quickshell (0.3.2-1.1): Arch's PKGBUILD built against the snapshot's Qt and served from `[simurvan]`; depends on that exact Qt. Arch's 0.3.2-1 was built against Qt 6.12.0 while the snapshot has 6.12.1. Builds run on a machine following the snapshot (`packaging/use-snapshot.sh`). The login screen draws its icons on a canvas.
+
 ### Added (phase 1, ADR 0014)
 - Graphical login: Simurvan's own login screen (`shell/greeter.qml`: the name set in Libron, the machine's local time in its locale's format, two slow drifting lights, one password pill) on greetd, in a minimal Hyprland (`hypr/greeter.lua`); after the password greetd starts the desktop. Falls back to greetd's text login when graphics fail. systemd-boot menu hidden (hold Space), quiet kernel and systemd output. ISO E2E types the install password on the login screen and checks the desktop starts.
 

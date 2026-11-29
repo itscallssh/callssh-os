@@ -366,7 +366,7 @@ ShellRoot {
                                 radius: 20
                                 color: password.text !== "" ? Theme.accent : Theme.raised
                                 Behavior on color { ColorAnimation { duration: root.motion } }
-                                Icon {
+                                Glyph {
                                     anchors.centerIn: parent
                                     name: "chevron-right"
                                     size: 20
@@ -438,7 +438,7 @@ ShellRoot {
                             height: 40
                             radius: 20
                             color: hover.containsMouse ? Theme.raised : "transparent"
-                            Icon { anchors.centerIn: parent; name: modelData.icon; size: 18; color: Theme.subtext }
+                            Glyph { anchors.centerIn: parent; name: modelData.icon; size: 18; color: Theme.subtext }
                             MouseArea {
                                 id: hover
                                 anchors.fill: parent

@@ -220,15 +220,18 @@ run_archinstall() {
 # twice.
 post_install() {
     say "Adding simurvan..."
-    local pkg kr snap
+    local pkg kr snap qs
     pkg=$(compgen -G "$SHARE/pkgs/simurvan-[0-9]*.pkg.tar.*" | head -n1)
     [[ -n $pkg ]] || die "the simurvan package is missing from this ISO"
     kr=$(compgen -G "$SHARE/pkgs/simurvan-keyring-*.pkg.tar.*" | head -n1)
     [[ -n $kr ]] || die "the simurvan-keyring package is missing from this ISO"
     snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
     [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
+    # Simurvan's Quickshell, built against the snapshot's Qt (ADR 0015).
+    qs=$(compgen -G "$SHARE/pkgs/quickshell-*.pkg.tar.*" | head -n1)
+    [[ -n $qs ]] || die "the quickshell package is missing from this ISO"
     local f files=()
-    for f in "$kr" "$snap" "$pkg"; do
+    for f in "$kr" "$snap" "$qs" "$pkg"; do
         install -Dm644 -- "$f" "$MNT/var/tmp/$(basename -- "$f")"
         files+=("/var/tmp/$(basename -- "$f")")
     done
@@ -238,7 +241,7 @@ post_install() {
     arch-chroot "$MNT" pacman -U --noconfirm --needed "${files[@]}"
     for f in "${files[@]}"; do rm -f -- "$MNT$f"; done
     local qkk p
-    for p in simurvan simurvan-keyring simurvan-snapshot; do
+    for p in simurvan simurvan-keyring simurvan-snapshot quickshell; do
         if ! qkk=$(arch-chroot "$MNT" pacman -Qkk "$p" 2>&1); then
             printf '%s\n' "$qkk" >&2
             die "the $p package did not install cleanly"

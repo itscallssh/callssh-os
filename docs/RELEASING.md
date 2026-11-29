@@ -17,7 +17,9 @@
    (yesterday, UTC).
 2. Change `SNAPSHOT` in `packaging/snapshot.conf`, and `pkgver` (the same
    date with dots) with `pkgrel=1` in `packaging/simurvan-snapshot/PKGBUILD`,
-   in a pull request; the build refuses the two disagreeing. CI and
+   in a pull request; the build refuses the two disagreeing. If the new
+   day has another Qt (`qt6-base`), raise `pkgrel` in
+   `packaging/quickshell/PKGBUILD` too (ADR 0015). CI and
    the ISO end-to-end test install and update from that day; only a green
    run is merged.
 3. After the merge the Packages workflow publishes `simurvan-snapshot` with

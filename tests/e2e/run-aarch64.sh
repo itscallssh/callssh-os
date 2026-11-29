@@ -9,10 +9,13 @@
 # Needs root (to build the disk images), and on a Debian host:
 #   qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
 #
-#   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR SIMURVAN_BIN WORK_DIR
+#   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR SIMURVAN_BIN|--installed WORK_DIR
 #
 # ROOTFS_DIR is made by packaging/aarch64-rootfs.sh (base, snapper,
-# btrfs-progs, pacman-contrib, fakeroot); it is modified in place. The VM boots the host's Debian arm64 kernel, whose
+# btrfs-progs, pacman-contrib, fakeroot); it is modified in place.
+# --installed: the simurvan package is in it already (built for aarch64
+# and installed from [simurvan], ADR 0018 step 5), so nothing is copied in;
+# SIMURVAN_BIN instead stages that binary where the package would put it. The VM boots the host's Debian arm64 kernel, whose
 # modules are copied into the guest and registered as the kernel "linux".
 
 set -Eeuo pipefail
@@ -44,12 +47,19 @@ prepare() {
     install -m644 "$INITRD" "$s/root/e2e/boot/initramfs-linux.img"
     python3 "$HERE/make_packages.py" "$s/root/e2e/pool" >/dev/null
     install -m755 "${E2E_GUEST:-$HERE/guest.sh}" "$s/root/e2e/guest.sh"
-    # simurvan's files where its package puts them (packaging/stage.sh), and
-    # its recovery service enabled as the package's install script does.
-    "$ROOT/packaging/stage.sh" "$s" "$BIN"
     install -d "$s/etc/systemd/system/multi-user.target.wants"
-    ln -sf /usr/lib/systemd/system/simurvan-update-recover.service \
-        "$s/etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service"
+    if [[ $BIN == --installed ]]; then
+        # The package and its install script did both; check, never patch.
+        [[ -x $s/usr/bin/simurvan ]] || { echo "--installed, but no /usr/bin/simurvan in $s" >&2; exit 1; }
+        [[ -L $s/etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service ]] ||
+            { echo "--installed, but the package did not enable simurvan-update-recover.service" >&2; exit 1; }
+    else
+        # simurvan's files where its package puts them (packaging/stage.sh),
+        # and its recovery service enabled as the package's install script does.
+        "$ROOT/packaging/stage.sh" "$s" "$BIN"
+        ln -sf /usr/lib/systemd/system/simurvan-update-recover.service \
+            "$s/etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service"
+    fi
     install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"
     ln -sf ../e2e.service "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
     # The test writes to the serial console; a login prompt there would hang

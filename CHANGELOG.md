@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+- Quickshell 0.3.2-1.2: no debug split package (`options=(!debug)`); `packaging/retired.txt` names packages no longer built, which publishing removes from a channel's database (and so their files), starting with quickshell-debug.
+
 ### Added (ADR 0019, accepted)
 - `/usr/lib/simurvan/pacman-fetch` ships in the simurvan package. `simurvan update` downloads every package with it after syncing and before the snapshot: a failed download stops the update with nothing changed and no snapshot to clean up.
 - The installer downloads the new system's packages with it before archinstall (into the live cache, read through a `file://` cache server), when the machine has the memory; the ISO end-to-end test checks it did.

@@ -16,7 +16,7 @@
 
 pkgname=quickshell
 pkgver=0.3.2
-pkgrel=1.1
+pkgrel=1.2
 # The exact Qt this build links against: "qt6-base=6.12.1" (any pkgrel),
 # read when makepkg reads this file, after the build dependencies are in.
 _qt() {
@@ -26,6 +26,9 @@ _qt() {
 }
 pkgdesc='Flexible toolkit for making desktop shells with QtQuick (Simurvan build)'
 arch=(x86_64 aarch64)
+# No debug split: nobody installs it, and it doubled what each release
+# carries (pkgrel 1.1 had one; packaging/retired.txt removes it).
+options=(!debug)
 url="https://git.outfoxxed.me/$pkgname/$pkgname"
 license=(LGPL-3.0-only)
 depends=(cpptrace libcpptrace.so

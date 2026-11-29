@@ -136,11 +136,25 @@ if [[ -f $repo/$REPO_NAME.db.tar.gz ]]; then
     done
     set -- "${new[@]}"
 fi
-if (($# == 0)); then
+# Packages no longer built (packaging/retired.txt) leave the database; the
+# clean-up below then removes their files.
+retired=0
+if [[ -f $repo/$REPO_NAME.db.tar.gz ]]; then
+    names=$(tar -xzOf "$repo/$REPO_NAME.db.tar.gz" --wildcards '*/desc' | awk '/^%NAME%$/ { getline; print }')
+    while read -r r; do
+        [[ -z $r || $r == \#* ]] && continue
+        grep -qxF -- "$r" <<<"$names" || continue
+        GPGKEY=$KEY_FPR repo-remove --sign --key "$KEY_FPR" "$repo/$REPO_NAME.db.tar.gz" "$r" >/dev/null ||
+            die "cannot remove the retired $r from the $CHANNEL database"
+        say "retired $r"
+        retired=1
+    done < <(sed 's/[[:space:]]*$//' "$HERE/retired.txt")
+fi
+if (($# == 0 && retired == 0)); then
     say "$CHANNEL: nothing new to publish"
     exit 0
 fi
-"$HERE/make-repo.sh" "$repo" "$@" >/dev/null
+(($# == 0)) || "$HERE/make-repo.sh" "$repo" "$@" >/dev/null
 
 assets=$(all_assets)
 for p in "$@"; do

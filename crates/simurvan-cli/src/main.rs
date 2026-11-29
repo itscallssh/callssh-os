@@ -124,6 +124,10 @@ enum BootCmd {
     /// Copy the kernel files of /boot into /var/lib/simurvan/boot, so every
     /// snapshot carries the kernel that matches its modules.
     Backup,
+    /// After a boot: confirm a new kernel whose trial boot came up, or
+    /// record that it did not (Limine, ADR 0021; run by
+    /// simurvan-boot-check.service).
+    Check,
 }
 
 #[derive(Debug, Subcommand)]
@@ -220,6 +224,7 @@ fn main() -> ExitCode {
         } => sys_cmds::update(dry_run, yes, file),
         Command::Rollback { number, list } => sys_cmds::rollback(number, list),
         Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
+        Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
     }
 }
 

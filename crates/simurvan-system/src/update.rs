@@ -898,7 +898,9 @@ fn kernel_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
 /// Every file a boot loader entry names must be in `/boot`.
 fn entry_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
     let boot = m.path(boot::BOOT_DIR);
-    boot::entry_files(&boot)
+    let mut files = boot::entry_files(&boot);
+    files.extend(crate::limine::entry_files(&boot));
+    files
         .into_iter()
         .filter(|(_, f)| {
             std::fs::metadata(boot.join(f)).map_or(true, |md| !md.is_file() || md.len() == 0)

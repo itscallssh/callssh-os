@@ -9,7 +9,8 @@
 # client with `SigLevel = Required` rejects anything changed on the way.
 # The secret key must be in the gpg keyring already. KEEP_SIGS=1 keeps a
 # PACKAGE.sig found next to a package instead of signing it again (it is
-# still verified).
+# still verified). DB_NAME names the database instead of REPO_NAME (the
+# aarch64 base repositories, ADR 0016).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -17,6 +18,7 @@ shopt -s inherit_errexit
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=repo.conf
 source "$HERE/repo.conf"
+REPO_NAME=${DB_NAME:-$REPO_NAME}
 die() { printf 'make-repo: %s\n' "$*" >&2; exit 1; }
 
 REPO=${1:?REPO_DIR}

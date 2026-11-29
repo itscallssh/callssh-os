@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
 # End-to-end test of `simurvan update` and `simurvan rollback`, run inside a
-# disposable Arch Linux VM on real btrfs, snapper and pacman. Started at boot
+# disposable aarch64 VM (the pinned Arch Linux Ports copy, ADR 0016) on real
+# btrfs, snapper and pacman. Started at boot
 # by e2e.service; state lives in /var/log/e2e (the @log subvolume), which a
 # rollback of @ does not touch. Prints "E2E: PASS|FAIL <name>" lines to the
 # console and ends with "E2E-RESULT PASS|FAIL" or "E2E-STAGE-DONE <n>".
 #
-# Never run this on a real machine: it removes the kernel package and
-# rewrites pacman.conf.
+# Never run this on a real machine: it rewrites pacman.conf and /boot, and
+# installs and removes test packages.
 
 set -uo pipefail
 

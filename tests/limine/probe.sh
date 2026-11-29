@@ -129,25 +129,25 @@ serial: yes
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 probe.entry=probe-a
+    cmdline: console=ttyS0 panic=10 probe.entry=probe-a
 
 /probe-b
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 probe.entry=probe-b
+    cmdline: console=ttyS0 panic=10 probe.entry=probe-b
 
 /probe-c
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 probe.entry=probe-c
+    cmdline: console=ttyS0 panic=10 probe.entry=probe-c
 
 /probe-broken
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/broken.img
-    cmdline: console=ttyS0 probe.entry=probe-broken panic=5 rd.shell=0 rd.emergency=reboot
+    cmdline: console=ttyS0 panic=10 probe.entry=probe-broken panic=5 rd.shell=0 rd.emergency=reboot
 CONF
 esp=$W/esp.img
 rm -f "$esp"
@@ -168,12 +168,15 @@ cp "$vars" "$W/vars.fd"
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
 boot() { # boot N -> $W/boot-N.log
-    timeout 300 qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
+    timeout 120 qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
         -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
         -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
         -drive file="$disk",format=raw,if=virtio \
         -display none -serial file:"$W/boot-$1.log" -monitor none -net none || true
     tr -d '\r' <"$W/boot-$1.log" >"$W/boot-$1.txt"
+    # What the firmware, Limine and the kernel said, for the CI log.
+    echo "--- boot $1: $(wc -l <"$W/boot-$1.txt") lines"
+    grep -avE '^\s*$' "$W/boot-$1.txt" | tail -n 25 | cut -c1-200
 }
 line() { grep -m1 '^PROBE step=' "$W/boot-$1.txt" || true; }
 field() { sed -n "s/.* $2=\([^ ]*\).*/\1/p" <<<"$(line "$1")"; }

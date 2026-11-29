@@ -62,6 +62,13 @@ without `%PGPSIG%` install unsigned packages, so it is not an option.
    fails, `pacman-fetch` succeeds and the files verify; a broken archive
    still fails. The ISO end-to-end test runs on the change.
 
+6. **Order.** First the build side, which is what breaks today: CI's
+   `use-snapshot.sh` and the ISO build (`iso/build.sh` fills the package
+   cache mkarchiso's pacstrap reads). Then, in a second pull request, the
+   installer (before archinstall, for its package list) and
+   `simurvan update`, together with shipping `/usr/lib/simurvan/pacman-fetch`
+   in the `simurvan` package.
+
 ## Consequences
 - One missing signature on a live mirror costs one more download from the
   archive, not a failed build, install or update.

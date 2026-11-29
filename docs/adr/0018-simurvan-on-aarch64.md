@@ -1,6 +1,6 @@
 # 0018. `[simurvan]` on aarch64: build, channels and pacman.conf
 
-- Status: proposed
+- Status: accepted (2026-11-29)
 - Date: 2026-11-29
 - Extends: [0016](0016-aarch64-packages.md) (decisions 5, 6, 8),
   [0017](0017-aarch64-lock-and-publication.md)

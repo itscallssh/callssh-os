@@ -1,0 +1,100 @@
+name: Packages (aarch64)
+
+# Build the simurvan packages for aarch64 against the pinned copy
+# (packaging/aarch64.lock) in an Arch root made only from it (ADR 0018). On
+# pull requests that touch the build: build only. After CI passed on main,
+# or by hand: build, sign with the repository key and publish to the
+# testing-aarch64 channel. stable-aarch64 only ever comes by promotion.
+on:
+  pull_request:
+    paths:
+      - packaging/simurvan/**
+      - packaging/simurvan-keyring/**
+      - packaging/simurvan-snapshot/**
+      - packaging/quickshell/**
+      - packaging/build-packages.sh
+      - packaging/build-aarch64.sh
+      - packaging/aarch64*
+      - packaging/aarch64/**
+      - packaging/make-repo.sh
+      - packaging/publish-github.sh
+      - packaging/snapshot.conf
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/packages-aarch64.yml
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-aarch64-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build for aarch64 against the pinned copy
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - name: Host tools
+        # makepkg: repo-add sources its util scripts; --no-install-recommends drops it.
+        run: |
+          apt-get -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            pacman-package-manager makepkg arch-install-scripts gnupg curl jq git ca-certificates \
+            libarchive-tools zstd
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0   # pkgver counts commits, so versions only go up
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: The copy, from the lock (throwaway key for the build root)
+        run: |
+          export GNUPGHOME=/tmp/gnupg-build
+          mkdir -m700 -p "$GNUPGHOME"
+          gpg --batch --quick-gen-key --passphrase '' 'throwaway <build@simurvan.invalid>' ed25519 sign never
+          KEY_FPR=$(gpg --with-colons --list-keys build@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
+          echo "BUILD_KEY_FPR=$KEY_FPR" >>"$GITHUB_ENV"
+          KEY_FPR=$KEY_FPR bash packaging/aarch64-snapshot.sh all /tmp/a64
+      # Quickshell takes long to build and a rebuild is never the same
+      # bytes: build it only when its version is not in testing-aarch64.
+      - name: Build
+        run: |
+          set -eu
+          . packaging/repo.conf
+          v=$(bash -c '. packaging/quickshell/PKGBUILD; echo "$pkgver-$pkgrel"')
+          extra=--quickshell
+          if curl -fsSL -o testing.db "$REPO_URL/testing-aarch64/$REPO_NAME.db" &&
+             tar -xzOf testing.db --wildcards '*/desc' | grep -qx "quickshell-$v-aarch64.pkg.tar.zst"; then
+            echo "quickshell $v is published for aarch64; not rebuilt"
+            extra=
+          fi
+          GNUPGHOME=/tmp/gnupg-build KEY_FPR=$BUILD_KEY_FPR bash packaging/build-aarch64.sh /tmp/a64 out $extra
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-aarch64
+          path: out/*.pkg.tar.zst
+      - name: Import the signing key
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_run' || github.ref == 'refs/heads/main')
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: bash packaging/import-signing-key.sh
+      - name: Publish to testing-aarch64
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_run' || github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
+          . packaging/repo.conf
+          KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh testing-aarch64 out/*.pkg.tar.zst

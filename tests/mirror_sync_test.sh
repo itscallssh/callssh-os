@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# packaging/mirror-sync.sh (ADR 0020) against a local stand-in for Forgejo
+# (tests/fixtures/forgejo_releases_mock.py), copying from a file:// source
+# laid out like the GitHub releases and signed with a throwaway key.
+# Needs python3, curl, jq, gpg, tar; no root, no network.
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+PASS=0 FAIL=0
+check() { # check <name> <cmd...>
+    local name=$1 out
+    shift
+    if out=$("$@" 2>&1); then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
+    fi
+}
+fails() { ! "$@"; }
+
+export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+work=$(mktemp -d)
+srv=''
+trap '[[ -n $srv ]] && kill "$srv" 2>/dev/null; rm -rf -- "$work"' EXIT
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p "$work/fj"
+python3 "$ROOT/tests/fixtures/forgejo_releases_mock.py" "$port" "$work/fj" &
+srv=$!
+for _ in $(seq 50); do curl -fs -o /dev/null -H 'Authorization: token test-token' "http://127.0.0.1:$port/api/v1/repos/o/r" && break; sleep 0.1; done
+
+export GNUPGHOME=$work/gnupg
+mkdir -m700 "$GNUPGHOME"
+gpg --batch --quiet --quick-gen-key --passphrase '' 'throwaway <test@simurvan.invalid>' ed25519 sign never 2>/dev/null
+gpg --batch --armor --export >"$work/key.asc"
+
+src=$work/src/testing
+mkdir -p "$src"
+sign() { rm -f "$1.sig"; gpg --batch --quiet --detach-sign -o "$1.sig" "$1"; }
+# make_channel PKG...: package files (random bytes) and a database naming them.
+make_channel() {
+    local p f d=$work/db
+    rm -rf "$d" "${src:?}"/*
+    mkdir -p "$d"
+    for p in "$@"; do
+        f=$src/$p-x86_64.pkg.tar.zst
+        head -c $((1000 + RANDOM)) /dev/urandom >"$f"
+        sign "$f"
+        mkdir -p "$d/$p"
+        printf '%%FILENAME%%\n%s\n\n%%CSIZE%%\n%s\n\n%%SHA256SUM%%\n%s\n\n' \
+            "$(basename "$f")" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >"$d/$p/desc"
+    done
+    tar -czf "$src/simurvan.db" -C "$d" .
+    cp "$src/simurvan.db" "$src/simurvan.files"
+    sign "$src/simurvan.db"
+    sign "$src/simurvan.files"
+}
+state() { jq -r --arg t "${1:-testing}" '.releases[] | select(.tag_name == $t) | [.assets[].name] | sort | join(" ")' "$work/fj/state.json"; }
+
+export MIRROR_TOKEN=test-token SYNC_API=http://127.0.0.1:$port/api/v1 SYNC_REPO=o/r
+export MIRROR_SOURCE_URL=file://$work/src MIRROR_DOWNLOAD_URL=http://127.0.0.1:$port/o/r/releases/download
+export MIRROR_KEYFILE=$work/key.asc
+sync() { bash "$ROOT/packaging/mirror-sync.sh" "$@"; }
+
+make_channel tool-1.0-1 lib-2.0-1
+# Releases switched off (the unit Codeberg starts some repositories without):
+# refused with the setting to change, nothing written.
+printf '{"next": 1, "empty": true, "files": [], "releases": [], "has_releases": false}' >"$work/fj/state.json"
+out=$(sync testing 2>&1)
+check "releases switched off are named" grep -q 'Enable repository releases' <<<"$out"
+check "and nothing is written" bash -c "[[ \$(jq -r '.files | length' '$work/fj/state.json') == 0 ]]"
+rm "$work/fj/state.json"
+check "first copy into an empty repository" sync testing
+check "a README was added so a release can be tagged" bash -c "[[ \$(jq -r '.files | join(\" \")' '$work/fj/state.json') == README.md ]]"
+check "the channel release has exactly the source's files" bash -c "[[ '$(cd "$src" && find . -type f -printf "%f\\n" | sort | tr '\n' ' ' | sed 's/ $//')' == \"\$(jq -r '.releases[0] | [.assets[].name] | sort | join(\" \")' '$work/fj/state.json')\" ]]"
+check "the mirror serves the same database bytes" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | cmp -s - '$src/simurvan.db'"
+check "the mirror serves the same package bytes" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/tool-1.0-1-x86_64.pkg.tar.zst | cmp -s - '$src/tool-1.0-1-x86_64.pkg.tar.zst'"
+
+out=$(sync testing 2>&1)
+check "a second run uploads nothing" bash -c "! grep -q uploaded <<<'$out' && grep -q 'mirror in step (2 packages)' <<<'$out'"
+
+# An upgrade: tool 1.1 replaces 1.0; the old file goes, lib stays.
+make_channel tool-1.1-1
+check "an upgrade is copied" sync testing
+check "the old version is removed, the new one is there" bash -c "[[ \"\$(jq -r '.releases[0] | [.assets[].name] | sort | join(\" \")' '$work/fj/state.json')\" == 'simurvan.db simurvan.db.sig simurvan.files simurvan.files.sig tool-1.1-1-x86_64.pkg.tar.zst tool-1.1-1-x86_64.pkg.tar.zst.sig' ]]"
+
+# A source database that does not match its signature: refused, nothing changes.
+before=$(cat "$work/fj/state.json")
+cp "$src/simurvan.db" "$work/good.db"
+printf 'x' >>"$src/simurvan.db"
+check "a database that fails its signature is refused" fails sync testing
+check "and the mirror is untouched" bash -c "[[ \"\$(cat '$work/fj/state.json')\" == '$before' ]]"
+cp "$work/good.db" "$src/simurvan.db"
+
+# A package that does not match the database's SHA-256: refused before the
+# database moves, so the mirror keeps serving the old, consistent channel.
+make_channel tool-1.2-1
+printf 'x' >>"$src/tool-1.2-1-x86_64.pkg.tar.zst"
+check "a package that fails the database's SHA-256 is refused" fails sync testing
+check "and the mirror's database is still the old one" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | tar -xzO --wildcards '*/desc' | grep -qx 'tool-1.1-1-x86_64.pkg.tar.zst'"
+
+# An upload the mirror stores wrongly is caught by the final comparison.
+make_channel tool-1.3-1
+echo "corrupt-upload simurvan.db" >"$work/fj/faults"
+check "a database the mirror stores wrongly fails the run" fails sync testing
+check "the next run repairs it" sync testing
+check "now the same bytes" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | cmp -s - '$src/simurvan.db'"
+
+# A package file left short (an interrupted upload) is uploaded again.
+python3 - "$work/fj/state.json" <<'EOF'
+import json, sys
+s = json.load(open(sys.argv[1]))
+for a in s["releases"][0]["assets"]:
+    if a["name"] == "tool-1.3-1-x86_64.pkg.tar.zst":
+        a["size"] = 1
+json.dump(s, open(sys.argv[1], "w"))
+EOF
+out=$(sync testing 2>&1)
+check "a package of the wrong size is uploaded again" grep -q 'uploaded tool-1.3-1-x86_64.pkg.tar.zst' <<<"$out"
+
+check "channels the mirror does not carry are refused" fails sync candidates
+check "a missing token is refused" fails env -u MIRROR_TOKEN bash "$ROOT/packaging/mirror-sync.sh" testing
+
+printf '%d passed, %d failed\n' "$PASS" "$FAIL"
+((FAIL == 0))

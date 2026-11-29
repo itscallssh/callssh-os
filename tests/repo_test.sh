@@ -58,7 +58,7 @@ cp /etc/pacman.conf "$work/pacman.conf.orig"
 # pacman-repo.sh writes the section, and the package's own install script
 # keeps it pointing here.
 install -d /etc/simurvan
-printf 'REPO_URL=file://%s\nREPO_MIRRORS=""\nREPO_CHANNEL=%s\n' "$work" "$(basename "$repo")" >/etc/simurvan/repo.conf
+printf 'REPO_URL=file://%s\nREPO_MIRRORS=""\nCHANNEL_MIRRORS=""\nREPO_CHANNEL=%s\n' "$work" "$(basename "$repo")" >/etc/simurvan/repo.conf
 check "pacman-repo.sh adds the local repository" bash "$ROOT/packaging/pacman-repo.sh" /etc/pacman.conf
 check "pacman syncs the signed database" pacman -Sy
 check "and installs simurvan from it" pacman -S --noconfirm "$REPO_NAME/simurvan"

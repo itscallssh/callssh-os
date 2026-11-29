@@ -59,6 +59,7 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
 - [x] Create the GitHub org (`simurlabs`, 2026-11-29) and move the repositories (`simurlabs/os`, `simurlabs/pkgs`); the OS is named Simurvan
 - [x] Package repository at `simurlabs/pkgs` (`REPO_URL` in `packaging/repo.conf`, the `PKGS_TOKEN` secret; ADR 0011)
+- [x] Second host for the simurvan channels: codeberg.org/simurlabs/pkgs (ADR 0020)
 - [x] First real run of `install.sh --dry-run` on an Arch VM (iso-e2e.yml, on the installed x86_64 system)
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)

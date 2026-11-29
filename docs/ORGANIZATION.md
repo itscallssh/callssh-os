@@ -5,7 +5,7 @@ will hold more projects later:
 
 | Repository | What |
 |---|---|
-| `simurlabs/os` (private for now) | the source, the installer ISO, CI |
+| `simurlabs/os` (public) | the source, the installer ISO, CI |
 | `simurlabs/pkgs` (public) | the signed pacman repository: release assets, one release per channel (ADR 0011) |
 
 The Hark GitHub App is installed on the organization. Old URLs
@@ -31,5 +31,5 @@ The Hark GitHub App is installed on the organization. Old URLs
   The ISO is attached to the GitHub release for that tag.
 
 The job runs in an `archlinux:latest` container with `--privileged`, which
-`mkarchiso` needs. Private repositories spend Actions minutes from the
-account's quota; public ones build for free.
+`mkarchiso` needs. Both repositories are public, so Actions minutes are
+free (standard runners).

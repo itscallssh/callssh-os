@@ -6,6 +6,7 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Changed
+- installer/install.sh builds only simurvan-keyring (`build-packages.sh --only`) to trust the repository, without installing Rust or compiling simurvan.
 - Quickshell 0.3.2-1.2: no debug split package (`options=(!debug)`); `packaging/retired.txt` names packages no longer built, which publishing removes from a channel's database (and so their files), starting with quickshell-debug.
 
 ### Added (ADR 0019, accepted)

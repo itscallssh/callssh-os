@@ -145,8 +145,9 @@ step_repo() {
     if ! pacman -Q simurvan-keyring >/dev/null 2>&1; then
         local out
         out=$(mktemp -d)
-        run sudo pacman -S --needed --noconfirm base-devel rust git
-        run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out"
+        # Only the keyring: it is a key file, no Rust build needed.
+        run sudo pacman -S --needed --noconfirm base-devel git
+        run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out" --only simurvan-keyring
         run sudo pacman -U --noconfirm "$out"/simurvan-keyring-*.pkg.tar.*
     fi
     run sudo bash "$INSTALLER_DIR/../packaging/pacman-repo.sh" /etc/pacman.conf

@@ -20,7 +20,7 @@ _date() {
 
 pkgname=simurvan-snapshot
 pkgver=0
-pkgrel=2
+pkgrel=3
 pkgdesc="Simurvan: the dated Arch Linux snapshot this machine installs and updates from"
 arch=(any)
 url="https://github.com/simurlabs/os"
@@ -45,6 +45,13 @@ package() {
     {
         printf '# Written by the simurvan-snapshot package: Arch Linux as it was on %s.\n' "$d"
         printf '# Changes come with a newer snapshot (sudo simurvan update), not by hand.\n'
+        printf '# CacheServer: package files only, by exact version, signature-checked;\n'
+        printf '# never a database, so the snapshot decides every version.\n'
+        for u in $PACKAGE_CACHES; do
+            [[ $u == https://* ]] || { echo "cache URL is not https: $u" >&2; return 1; }
+            # shellcheck disable=SC2016  # $repo and $arch are pacman's
+            printf 'CacheServer = %s/$repo/os/$arch\n' "$u"
+        done
         for u in "$ARCHIVE_URL" $ARCHIVE_MIRRORS; do
             [[ $u == https://* ]] || { echo "archive URL is not https: $u" >&2; return 1; }
             # shellcheck disable=SC2016  # $repo and $arch are pacman's

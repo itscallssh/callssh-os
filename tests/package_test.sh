@@ -36,6 +36,7 @@ check "the snapshot package was built" test -n "$snap"
 check "its version is the testing date" bash -c "[[ \$(basename '$snap') == simurvan-snapshot-${SNAPSHOT_testing//\//.}-[0-9]*-any.pkg.tar.* ]]"
 check "it installs (simurvan depends on it)" pacman -U --noconfirm "$snap"
 check "its list names the archive for that day" grep -qxF "Server = $ARCHIVE_URL/$SNAPSHOT_testing/\$repo/os/\$arch" /etc/pacman.d/simurvan-archive
+check "the live mirrors serve package files only" bash -c "[[ \$(grep -c '^CacheServer = https://.*/\\\$repo/os/\\\$arch\$' /etc/pacman.d/simurvan-archive) == $(wc -w <<<"$PACKAGE_CACHES") ]] && ! grep -E '^Server' /etc/pacman.d/simurvan-archive | grep -v '/$SNAPSHOT_testing/'"
 check "and nothing else" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-archive) == $((1 + $(wc -w <<<"$ARCHIVE_MIRRORS"))) ]]"
 check "it installs" pacman -U --noconfirm "$pkg"
 check "pacman owns /usr/bin/simurvan" bash -c 'pacman -Qqo /usr/bin/simurvan | grep -qx simurvan'

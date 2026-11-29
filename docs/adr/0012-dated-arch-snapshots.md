@@ -35,6 +35,14 @@ comes from one consistent moment, and that moment is the one the tests ran.
   and [multilib] at that file, and back at the mirrorlist if the file is
   missing, so pacman always has servers. Live mirrors and the archive are
   never mixed in one repository (the archive's documented warning).
+- Downloads: the archive alone is too slow for a whole install (single
+  files stalled below 1 byte/s in the ISO end-to-end test). The list also
+  names live Arch mirrors as pacman `CacheServer`s: pacman asks them for a
+  package file by its exact name and version before the archive, never for
+  a database, and checks each file against the signature in the snapshot's
+  database. A version a mirror no longer carries comes from the archive.
+  The snapshot still decides every version; only where the bytes come from
+  changes.
 - The installer sets the live system's mirrorlist to the same day before
   archinstall runs: a new machine is exactly the tested snapshot.
 - `simurvan update` syncs, installs a newer `simurvan-snapshot` alone if the
@@ -52,9 +60,9 @@ comes from one consistent moment, and that moment is the one the tests ran.
   early (same pull request, same tests).
 - The Arch Linux Archive is one host and not meant as a mass mirror; one
   stalled file fails a whole install (seen in the ISO end-to-end test,
-  2026-11-29). `ARCHIVE_MIRRORS` lists Arch's official archive mirror
-  (umea.archive.pkgbuild.com), which pacman uses for any file the first
-  host fails on. Before many users, we run our own copy of the days we ship.
+  2026-11-29). Package caches on live mirrors carry most of the bytes;
+  `ARCHIVE_MIRRORS` adds Arch's official archive mirror
+  (umea.archive.pkgbuild.com) for databases and older files. Before many users, we run our own copy of the days we ship.
 - `simurvan doctor` (`arch-snapshot`) fails if pacman.conf names the list
   and the list is gone, warns on live mirrors or a snapshot older than 45
   days.

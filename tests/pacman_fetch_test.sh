@@ -81,11 +81,11 @@ B=beta-2.0-1-any.pkg.tar.zst
 mkdir -p "$w/www/archive/t" "$w/www/mirror/t"
 mkpkg alpha 1.0-1 "$w/www/archive/t"
 mkpkg beta 2.0-1 "$w/www/archive/t"
-# pacman 7 leaves signatures out of the database unless asked; Arch's has them.
-sigs=()
-repo-add --help 2>&1 | grep -q -- --include-sigs && sigs=(--include-sigs)
-repo-add -q "${sigs[@]}" "$w/www/archive/t/t.db.tar.gz" "$w/www/archive/t/$A" "$w/www/archive/t/$B" >/dev/null 2>&1
-check "the test database carries the signatures" bash -c "tar -xzOf '$w/www/archive/t/t.db.tar.gz' --wildcards '*/desc' | grep -c '^%PGPSIG%$' | grep -qx 2"
+# pacman downloads <file>.sig for every package when SigLevel requires
+# package signatures, whether or not the database also carries them
+# (dload.c), so the database here needs only the packages.
+repo-add -q "$w/www/archive/t/t.db.tar.gz" "$w/www/archive/t/$A" "$w/www/archive/t/$B" >/dev/null 2>&1
+check "the test database lists both packages" bash -c "bsdtar -tf '$w/www/archive/t/t.db.tar.gz' | grep -c '/desc\$' | grep -qx 2"
 
 # The live mirror: both packages, alpha's signature, beta's missing.
 mirror_state() { # mirror_state with-sig|without-sig

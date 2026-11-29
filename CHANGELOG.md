@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0016)
+- aarch64 base copy, step 1 (nothing is uploaded yet): `packaging/aarch64-snapshot.sh` resolves, with pacman's own resolver, the packages an installed system needs against Arch Linux Ports (drzee.net); checks every file against the SHA-256 in upstream's database and its signature by the pinned upstream key (`packaging/aarch64.conf`, `packaging/aarch64/drzee.asc`); signs the files and two databases, `simurvan-core` and `simurvan-extra`, with our key; stops past 900 assets per repository; and gates glibc, linux-api-headers, systemd, pacman, mesa, qt6-base, hyprland and quickshell on the x86_64 snapshot's versions. `packaging/aarch64-extra.txt` adds packages. `make-repo.sh` takes `DB_NAME`. Tested by `tests/aarch64_snapshot_test.sh` (CI) and, against the real upstream with a throwaway key, by the aarch64 base workflow on pull requests.
+
 ### Added (phase 1, ADR 0015)
 - Simurvan's Quickshell (0.3.2-1.1): Arch's PKGBUILD built against the snapshot's Qt and served from `[simurvan]`; depends on that exact Qt. Arch's 0.3.2-1 was built against Qt 6.12.0 while the snapshot has 6.12.1. Builds run on a machine following the snapshot (`packaging/use-snapshot.sh`). The login screen draws its icons on a canvas.
 

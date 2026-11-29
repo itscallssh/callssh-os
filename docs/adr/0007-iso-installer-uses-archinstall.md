@@ -1,6 +1,6 @@
 # 0007. The ISO installer drives archinstall
 
-- Status: accepted
+- Status: accepted; to be superseded by [0022](0022-native-installer.md) (own installer) when ROADMAP phase 1B is done
 - Date: 2026-11-27
 
 ## Context

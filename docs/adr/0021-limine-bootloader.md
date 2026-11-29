@@ -1,0 +1,137 @@
+# 0021. Limine is Simurvan's boot loader
+
+- Status: accepted (2026-11-30, Saman); implementation pending (ROADMAP phase 1A). Until every phase 1A item is ticked, installed systems keep systemd-boot and ADR 0010.
+- Date: 2026-11-30
+- Supersedes: [0010](0010-fallback-boot-entry.md) (fallback boot entry), once phase 1A is done
+- Amends: [0009](0009-update-journal.md) (recovery), [0012](0012-dated-arch-snapshots.md) (the pinned version comes from the snapshot)
+
+## Context
+Saman asked (2026-11-30) for Limine as the official boot loader of
+Simurvan, with an update and recovery design that is proven on real UEFI
+boots rather than assumed.
+
+What Simurvan has today (read from the code, not the docs):
+- archinstall installs **systemd-boot** (`bootloader_config` in
+  `iso/profile/airootfs/usr/local/lib/simurvan/archinstall-config`). The ESP
+  is the first partition, 1 GiB FAT32 at 1 MiB, mounted at `/boot`; the
+  kernel, microcode and initramfs live on it. Root is btrfs with `@`,
+  `@home`, `@snapshots`, `@log`, `@pkg`, mounted by name.
+- `crates/simurvan-system/src/fallback.rs` (ADR 0010) copies the normal
+  entry's files to content-named copies in `/boot/simurvan-fallback/`,
+  writes `loader/entries/simurvan-fallback-<hash>.conf` and makes it the
+  default with `bootctl set-default` (the `LoaderEntryDefault` EFI
+  variable) for the length of an update; `disarm` clears it.
+- `boot.rs` keeps a copy of `/boot` in every snapshot and restores it on
+  rollback; `layout.rs` and `update.rs` read `/boot/loader/entries/*.conf`
+  (subvolume pins, health check "every file an entry names exists").
+- The ISO boots with archiso's `uefi.systemd-boot` / `bios.syslinux`; the
+  ISO end-to-end test boots the ISO with QEMU `-kernel` (not its EFI
+  loader) and the installed disk through OVMF.
+- Nothing today recovers from a kernel that installs fine but **fails to
+  boot**: ADR 0010 covers an update cut off half way, not a bad new kernel.
+
+What Limine offers, from its own documentation (v12.x `CONFIG.md`,
+`USAGE.md`, `ChangeLog`, read 2026-11-30):
+- Reads its config from the ESP: first `<EFI app dir>/limine.conf`, then
+  `/boot/limine/limine.conf`, `/boot/limine.conf`, `/limine/limine.conf`,
+  `/limine.conf`; the first found wins.
+- Linux entries: `protocol: linux`, `path:` (kernel), `module_path:`
+  (initramfs, repeatable), `cmdline:`. Paths like `boot():/vmlinuz-linux`,
+  optionally suffixed `#<blake2b>`; a mismatch panics unless
+  `hash_mismatch_panic: no`. Limine reads FAT and ISO 9660, not btrfs: the
+  kernels stay on the ESP.
+- Boot Loader Interface on UEFI: `LoaderEntryOneShot` (one boot),
+  `LoaderEntryDefault` (persistent; **only consulted when `default_entry`
+  is not set** in the config), `LoaderConfigTimeout(OneShot)`,
+  `LoaderEntries` / `LoaderEntrySelected` (12.7.0). `remember_last_entry`
+  outranks both.
+- **No boot counting**: nothing like systemd-boot's `+tries` names. A
+  default that changes by itself after a failed boot does not exist.
+- Pinned version: the snapshot's `limine` package, **12.11.1-1** on
+  `2026/11/28` (extra.db of that day). It moves only with the snapshot.
+
+## Decision
+1. **Limine, UEFI x86_64 first.** BIOS, aarch64 and Secure Boot are out of
+   scope for phase 1 and not claimed. The package is Arch's `limine` from
+   the dated snapshot (ADR 0012), not a build of our own; a Limine change
+   arrives only with a snapshot move whose tests pass.
+2. **Layout on the ESP** (unchanged partition: 1 GiB FAT32, `/boot`):
+   - `/EFI/simurvan/BOOTX64.EFI` with a firmware boot entry (efibootmgr),
+     and `/EFI/BOOT/BOOTX64.EFI` (the removable path, for firmware that
+     loses its entries). Neither directory holds a `limine.conf`.
+   - One config, `/limine/limine.conf`, which both binaries find.
+   - `/vmlinuz-linux`, `/initramfs-linux.img`, microcode: where pacman and
+     mkinitcpio put them.
+   - Two fixed fallback slots, `/simurvan/slot-a/` and `/simurvan/slot-b/`,
+     each a kernel, microcode and initramfs.
+3. **The config is static.** It always lists, in this order: *Simurvan*
+   (the current kernel), *Simurvan, previous kernel A*, *… B*, *Simurvan,
+   fallback initramfs*. It has no `default_entry` and no
+   `remember_last_entry`, so `LoaderEntryDefault` decides. The config is
+   written at install, at migration and when the kernel command line
+   changes, never during an update; each write goes to a new name, is
+   synced, read back and parsed by our own validator, and is then moved
+   into place with the FAT rename sequence ADR 0010 proved (sync the file
+   under its new name, then its directory). The previous config is kept
+   as `/limine/limine.conf.prev`.
+4. **One module owns it all**: `simurvan-system::limine` (new). It writes
+   and validates the config, fills the slots, reads and writes the Loader*
+   EFI variables directly in efivarfs (no `bootctl`, whose `set-default`
+   expects systemd-boot), installs and updates the EFI binary, and checks
+   ESP space and mount. The installer, `simurvan update`, recovery,
+   rollback and doctor call it; nothing else runs `limine` or edits the
+   ESP.
+5. **Before an update** (replaces ADR 0010's arm): the slot that is not
+   the default gets a copy of the running kernel's files (content checked,
+   synced, an identical copy reused, never a file overwritten in place),
+   then `LoaderEntryDefault` points at that slot. A cut-off update boots
+   the pre-update kernel, exactly as ADR 0010 does today. Not enough ESP
+   space for a slot: the update does not start.
+6. **First boot of a new kernel is a trial.** When an update changed the
+   kernel or initramfs and verified, the default **stays** on the previous
+   kernel's slot and `LoaderEntryOneShot` names *Simurvan* for one boot.
+   The trial entry's command line adds `panic=10 rd.shell=0
+   rd.emergency=reboot`, so a kernel panic or a failed initramfs reboots
+   instead of waiting. When the new kernel boots and `simurvan-boot-check`
+   (a new unit after `multi-user.target`) passes the health check,
+   `LoaderEntryDefault` is cleared (the current kernel is entry 1) and the
+   new kernel is "blessed". A trial that never reaches the check boots the
+   previous kernel next time; recovery records the failed trial in the
+   update journal, and `simurvan status` and doctor report it. A hang with
+   no reboot still needs a hand on the power button; the hardware watchdog
+   (`RuntimeWatchdogSec`) is evaluated in phase 1A, not assumed.
+7. **The Limine binary itself** is updated in two steps: the primary
+   `/EFI/simurvan/BOOTX64.EFI` from the new package (written beside, synced,
+   hash-checked, renamed), and the removable copy only after a boot through
+   the new binary was blessed. One known-good binary always remains.
+8. **Doctor** checks: Limine installed, binary hashes match the package,
+   firmware entry present, config parses and names existing files, slots
+   complete, `LoaderEntryDefault` names a real entry, ESP mounted, FAT
+   clean (`fsck.fat -n`), free space for one more slot, no pending failed
+   trial.
+9. **Migration** from systemd-boot is part of phase 1A and tested from an
+   installed systemd-boot system; ADR 0010 stays in force for it until
+   then.
+
+## Consequences
+- The one thing Limine lacks, boot counting, is replaced by our trial
+  boot, which depends on Limine consuming `LoaderEntryOneShot` once. That
+  is verified on OVMF before anything else in phase 1A is built on it; if
+  it does not hold, this ADR goes back to proposed.
+- Two slots instead of content-named copies: about 2 × (kernel + initramfs)
+  on the ESP, ~250 MiB today, inside the 1 GiB.
+- `layout.rs` and `update.rs` read Limine's config instead of
+  `loader/entries/*.conf`; the boot copy in snapshots (boot.rs) still covers
+  the whole ESP, now including the config and slots.
+- The ISO boots through Limine too (phase 1A); archiso has no Limine boot
+  mode, so `iso/build.sh` adds Limine's EFI image itself. Risk: hybrid USB
+  boot must be checked on real hardware as well as OVMF.
+- Tests boot the real chain (OVMF → Limine → kernel); QEMU `-kernel` is
+  never a stand-in for a Limine test.
+
+## Rollback
+Until migration ships, nothing changes on installed systems. After it, a
+machine can be moved back by reinstalling systemd-boot (`bootctl install`)
+and restoring the snapshot's `/boot` copy, which still contains the
+systemd-boot entries from before the migration; a documented procedure is
+part of phase 1A.

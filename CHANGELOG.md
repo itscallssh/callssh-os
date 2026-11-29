@@ -111,6 +111,9 @@ versioning: [SemVer](https://semver.org).
 - Theme render targets: hyprland (Lua), mako, hyprlock, quickshell.
 - tests/hypr_lua_check.py validates the Lua config against Hyprland 0.57.2 stubs.
 
+### Planned (ADR 0021, 0022)
+- ROADMAP phase 1A: Limine as the boot loader (UEFI x86_64), with a static config, two fallback slots, a trial boot for new kernels and doctor checks; phase 1B: Simurvan's own installer on the ISO (Rust core, terminal interface). Nothing implemented yet; systemd-boot (ADR 0010) and archinstall (ADR 0007) stay until both lists are done.
+
 ### Added
 - Visual language "Chini" (docs/DESIGN.md) and themes chini (light) and lajvard (dark).
 - simurvan-theme crate: theme model and WCAG AA contrast checks enforced by tests.

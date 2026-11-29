@@ -189,6 +189,23 @@ write_config() {
     ok "archinstall config written to $WORK/config.json"
 }
 
+# Install Arch as it was on the snapshot date (ADR 0012): the live system's
+# mirrorlist becomes the archive's servers for that day, taken from the
+# simurvan-snapshot package on this ISO, so the new system starts on the
+# same packages the tests ran. reflector must not rewrite it meanwhile.
+use_snapshot() {
+    local snap list
+    snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
+    [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
+    list=$(bsdtar -xOf "$snap" etc/pacman.d/simurvan-archive) ||
+        die "cannot read the snapshot server list from $snap"
+    grep -qE '^Server = https://' <<<"$list" || die "the snapshot server list names no server"
+    systemctl stop reflector.service reflector.timer 2>/dev/null || true
+    printf '%s\n' "$list" >/etc/pacman.d/mirrorlist
+    pacman -Syy >/dev/null || die "cannot reach the Arch snapshot ($(grep -m1 '^Server' <<<"$list"))"
+    ok "installing Arch as of $(sed -nE 's|^Server = .*/([0-9]{4}/[0-9]{2}/[0-9]{2})/.*|\1|p' <<<"$list" | head -n1)"
+}
+
 run_archinstall() {
     say "Installing with archinstall (10-20 minutes, depends on mirrors)..."
     archinstall --config "$WORK/config.json" --creds "$WORK/creds.json" \
@@ -203,27 +220,33 @@ run_archinstall() {
 # twice.
 post_install() {
     say "Adding simurvan..."
-    local pkg kr
+    local pkg kr snap
     pkg=$(compgen -G "$SHARE/pkgs/simurvan-[0-9]*.pkg.tar.*" | head -n1)
     [[ -n $pkg ]] || die "the simurvan package is missing from this ISO"
     kr=$(compgen -G "$SHARE/pkgs/simurvan-keyring-*.pkg.tar.*" | head -n1)
     [[ -n $kr ]] || die "the simurvan-keyring package is missing from this ISO"
-    install -Dm644 -- "$pkg" "$MNT/var/tmp/$(basename -- "$pkg")"
-    install -Dm644 -- "$kr" "$MNT/var/tmp/$(basename -- "$kr")"
+    snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
+    [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
+    local f files=()
+    for f in "$kr" "$snap" "$pkg"; do
+        install -Dm644 -- "$f" "$MNT/var/tmp/$(basename -- "$f")"
+        files+=("/var/tmp/$(basename -- "$f")")
+    done
     # The keyring makes pacman trust the key that signs the simurvan
-    # repository (its install script runs pacman-key --populate simurvan).
-    arch-chroot "$MNT" pacman -U --noconfirm --needed \
-        "/var/tmp/$(basename -- "$kr")" "/var/tmp/$(basename -- "$pkg")"
-    rm -f -- "$MNT/var/tmp/$(basename -- "$pkg")" "$MNT/var/tmp/$(basename -- "$kr")"
+    # repository (its install script runs pacman-key --populate simurvan);
+    # the snapshot package names the day of Arch the system follows.
+    arch-chroot "$MNT" pacman -U --noconfirm --needed "${files[@]}"
+    for f in "${files[@]}"; do rm -f -- "$MNT$f"; done
     local qkk p
-    for p in simurvan simurvan-keyring; do
+    for p in simurvan simurvan-keyring simurvan-snapshot; do
         if ! qkk=$(arch-chroot "$MNT" pacman -Qkk "$p" 2>&1); then
             printf '%s\n' "$qkk" >&2
             die "the $p package did not install cleanly"
         fi
     done
     # From now on the system gets simurvan from the signed repository
-    # (packaging/repo.conf): the next `simurvan update` syncs it.
+    # (packaging/repo.conf), and Arch from the dated snapshot: the next
+    # `simurvan update` syncs both.
     bash "$SHARE/packaging/pacman-repo.sh" "$MNT/etc/pacman.conf"
     # Fonts that are not in the Arch repos (Vazirmatn).
     cp -rT -- "$SHARE/rootfs" "$MNT"
@@ -313,6 +336,7 @@ main() {
         rm -f -- "$WORK/creds.json"
         return 0
     fi
+    use_snapshot
     run_archinstall
     post_install
     finish

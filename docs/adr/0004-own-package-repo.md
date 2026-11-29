@@ -1,6 +1,6 @@
 # 0004. Our own pacman repo with release channels
 
-- Status: accepted
+- Status: accepted; the pinning is done by date, see [0012](0012-dated-arch-snapshots.md)
 - Date: 2026-11-27
 
 ## Context

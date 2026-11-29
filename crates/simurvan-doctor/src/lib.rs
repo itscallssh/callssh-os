@@ -9,6 +9,7 @@ use simurvan_config::Severity as ConfigSeverity;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod arch_snapshot;
 mod repo_key;
 mod system_files;
 
@@ -162,6 +163,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         check_config(host),
         system_files::check(host, host.root == Path::new("/")),
         repo_key::check(host, now_unix()),
+        arch_snapshot::check(host, i64::try_from(now_unix() / 86_400).unwrap_or(0)),
     ]
 }
 

@@ -22,7 +22,17 @@ sed -i -E 's/^[[:space:]]*NoExtract/#&/' /etc/pacman.conf
 pacman -S --needed --noconfirm snapper btrfs-progs pacman-contrib fakeroot >/dev/null
 "$ROOT/packaging/build-packages.sh" "$out" || { echo "FAIL build"; exit 1; }
 pkg=$(compgen -G "$out/simurvan-[0-9]*.pkg.tar.*" | head -n1)
+snap=$(compgen -G "$out/simurvan-snapshot-*.pkg.tar.*" | head -n1)
 check "a package was built" test -n "$pkg"
+# The snapshot package: the testing date from snapshot.conf, as its version
+# and in its server list.
+# shellcheck source=../packaging/snapshot.conf
+source "$ROOT/packaging/snapshot.conf"
+check "the snapshot package was built" test -n "$snap"
+check "its version is the testing date" bash -c "[[ \$(basename '$snap') == simurvan-snapshot-${SNAPSHOT_testing//\//.}-1-any.pkg.tar.* ]]"
+check "it installs (simurvan depends on it)" pacman -U --noconfirm "$snap"
+check "its list names the archive for that day" grep -qxF "Server = $ARCHIVE_URL/$SNAPSHOT_testing/\$repo/os/\$arch" /etc/pacman.d/simurvan-archive
+check "and nothing else" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-archive) == $((1 + $(wc -w <<<"$ARCHIVE_MIRRORS"))) ]]"
 check "it installs" pacman -U --noconfirm "$pkg"
 check "pacman owns /usr/bin/simurvan" bash -c 'pacman -Qqo /usr/bin/simurvan | grep -qx simurvan'
 qkk=$(pacman -Qkk simurvan 2>&1)
@@ -63,12 +73,14 @@ sed -i 's|^\[core\]$|[simurvan]\nSigLevel = Required DatabaseRequired\nServer = 
 check "reinstall (post_upgrade)" pacman -U --noconfirm "$pkg"
 check "the section is now the managed one" grep -q '^# BEGIN simurvan repository' /etc/pacman.conf
 check "pointing at repo.conf's server" bash -c "! grep -q example.invalid /etc/pacman.conf"
+check "and Arch's repositories at the snapshot" bash -c "[[ \$(sed -n '/^\[core\]/,/^\[/p' /etc/pacman.conf | grep -c '^Include = /etc/pacman.d/simurvan-archive') == 1 ]]"
+check "pacman syncs Arch from the snapshot" pacman -Sy
 mkdir -p /etc/simurvan && echo 'REPO_CHANNEL=stable' >/etc/simurvan/repo.conf
 check "reinstall with a chosen channel" pacman -U --noconfirm "$pkg"
 check "the chosen channel is kept" grep -q '^Server = .*/stable$' /etc/pacman.conf
 rm -f /etc/simurvan/repo.conf
 cp "$out/pacman.conf.orig" /etc/pacman.conf
-check "it removes cleanly" pacman -R --noconfirm simurvan
+check "it removes cleanly" pacman -R --noconfirm simurvan simurvan-snapshot
 check "the service link went with it" test ! -e /etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service
 rm -rf -- "$out"
 echo "$PASS passed, $FAIL failed"

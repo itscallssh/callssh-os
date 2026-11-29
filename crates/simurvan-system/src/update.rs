@@ -242,7 +242,7 @@ fn pause(secs: u64) {
 /// # Errors
 ///
 /// Fails when every try fails; nothing has been changed then.
-fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+fn sync_once<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     let mut code = 0;
     for attempt in 1..=SYNC_ATTEMPTS {
         code = m.exec.live("pacman", &["-Sy"])?;
@@ -261,6 +261,53 @@ fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
         code: Some(code),
         stderr: "could not download the package databases: a repository is unreachable, or is being published right now and its database and signature do not match yet. Nothing was changed; try again in a few minutes".into(),
     })
+}
+
+/// The package that names the day of Arch this machine follows (ADR 0012).
+const SNAPSHOT_PKG: &str = "simurvan-snapshot";
+
+fn snapshot_version<E: Exec>(m: &Machine<E>) -> Option<String> {
+    m.exec
+        .output("pacman", &["-Q", SNAPSHOT_PKG])
+        .ok()
+        .map(|v| v.trim().to_owned())
+}
+
+/// Sync the databases, and move to a newer Arch snapshot first when the
+/// channel has one: install the newer `simurvan-snapshot` alone (it only
+/// carries the archive's server list), then sync again, so the upgrade
+/// that follows reads Arch's databases for the new day. Without that, the
+/// new snapshot would only take effect one update later.
+///
+/// # Errors
+///
+/// Fails when the databases cannot be synced, or the snapshot package
+/// cannot be installed; the system's packages are unchanged then.
+fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    sync_once(m)?;
+    let Some(before) = snapshot_version(m) else {
+        return Ok(());
+    };
+    // A repository that does not offer the package (an older publish) is
+    // not a reason to stop: the machine stays on its snapshot.
+    if m.exec.output("pacman", &["-Si", SNAPSHOT_PKG]).is_err() {
+        eprintln!("simurvan: the repository offers no {SNAPSHOT_PKG}; staying on {before}");
+        return Ok(());
+    }
+    let code = m
+        .exec
+        .live("pacman", &["-S", "--needed", "--noconfirm", SNAPSHOT_PKG])?;
+    if code != 0 {
+        return Err(Error::Failed {
+            program: "pacman".into(),
+            code: Some(code),
+            stderr: format!("could not install the newer {SNAPSHOT_PKG}; nothing else was changed"),
+        });
+    }
+    if snapshot_version(m).as_deref() != Some(before.as_str()) {
+        sync_once(m)?;
+    }
+    Ok(())
 }
 
 /// The update the user asked to run without snapshots: pacman, then a
@@ -879,6 +926,7 @@ mod tests {
     const PRE: &str = "snapper --no-dbus -c root create --type pre --print-number --cleanup-algorithm number --userdata important=yes --description simurvan update";
     const PACMAN: &str = "env SNAP_PAC_SKIP=y pacman -Su --noconfirm";
     const SYNC: &str = "pacman -Sy";
+    const QSNAP: &str = "pacman -Q simurvan-snapshot";
     const DF: &str = "df --output=avail -B1 /";
     const PRUNE: [&str; 2] = [
         "snapper --no-dbus -c root set-config NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=10",
@@ -958,7 +1006,8 @@ mod tests {
         healthy(
             Script::default()
                 .out(DF, "Avail\n53687091200\n")
-                .out(SYNC, ""),
+                .out(SYNC, "")
+                .fail(QSNAP, "error: package 'simurvan-snapshot' was not found"),
             desktop,
         )
         .out(PRE, &format!("{pre}\n"))
@@ -1202,7 +1251,8 @@ mod tests {
         let cp = snap_dbs(r, 30, Some(31));
         let s = Script::default()
             .out(DF, "Avail\n53687091200\n")
-            .out(SYNC, "");
+            .out(SYNC, "")
+            .fail(QSNAP, "error: package 'simurvan-snapshot' was not found");
         let s = healthy(s, &["Hyprland"])
             .out(PRE, "30\n")
             .code(PACMAN, 0)
@@ -1353,7 +1403,8 @@ mod tests {
         let s = healthy(
             Script::default()
                 .out(DF, "Avail\n53687091200\n")
-                .out(SYNC, ""),
+                .out(SYNC, "")
+                .fail(QSNAP, "error: package 'simurvan-snapshot' was not found"),
             &[],
         )
         .fail(PRE, "No space left on device");
@@ -1425,6 +1476,68 @@ mod tests {
         assert!(!root.join("var/lib/simurvan/update/journal").exists());
     }
 
+    const SNAP_S: &str = "pacman -S --needed --noconfirm simurvan-snapshot";
+    const SNAP_SI: &str = "pacman -Si simurvan-snapshot";
+
+    #[test]
+    fn a_newer_snapshot_is_installed_first_and_the_databases_synced_again() {
+        let script = Script::default()
+            .out(SYNC, "")
+            .out(QSNAP, "simurvan-snapshot 2026.11.28-1\n")
+            .out(SNAP_SI, "Name : simurvan-snapshot\n")
+            .out(SNAP_S, "")
+            .out(QSNAP, "simurvan-snapshot 2026.12.05-1\n")
+            .out(SYNC, "");
+        let Some(tmp) = setup() else { return };
+        let m = machine(tmp.path(), script);
+        assert!(sync_databases(&m).is_ok(), "{:?}", m.exec.seen());
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn the_same_snapshot_needs_no_second_sync() {
+        let script = Script::default()
+            .out(SYNC, "")
+            .out(QSNAP, "simurvan-snapshot 2026.11.28-1\n")
+            .out(SNAP_SI, "Name : simurvan-snapshot\n")
+            .out(SNAP_S, "")
+            .out(QSNAP, "simurvan-snapshot 2026.11.28-1\n");
+        let Some(tmp) = setup() else { return };
+        let m = machine(tmp.path(), script);
+        assert!(sync_databases(&m).is_ok());
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(m.exec.seen().iter().filter(|c| *c == SYNC).count(), 1);
+    }
+
+    #[test]
+    fn a_repository_without_the_snapshot_package_is_not_an_error() {
+        let script = Script::default()
+            .out(SYNC, "")
+            .out(QSNAP, "simurvan-snapshot 2026.11.28-1\n")
+            .fail(SNAP_SI, "error: package 'simurvan-snapshot' was not found");
+        let Some(tmp) = setup() else { return };
+        let m = machine(tmp.path(), script);
+        assert!(sync_databases(&m).is_ok());
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_install_stops_the_update() {
+        let script = Script::default()
+            .out(SYNC, "")
+            .out(QSNAP, "simurvan-snapshot 2026.11.28-1\n")
+            .out(SNAP_SI, "Name : simurvan-snapshot\n")
+            .code(SNAP_S, 1);
+        let Some(tmp) = setup() else { return };
+        let m = machine(tmp.path(), script);
+        let e = sync_databases(&m);
+        assert!(
+            matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("simurvan-snapshot")),
+            "{e:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
     #[test]
     fn a_repository_being_published_is_tried_again() {
         let Some(tmp) = setup() else { return };
@@ -1433,7 +1546,8 @@ mod tests {
             Script::default()
                 .out(DF, "Avail\n53687091200\n")
                 .code(SYNC, 1)
-                .out(SYNC, ""),
+                .out(SYNC, "")
+                .fail(QSNAP, "error: package 'simurvan-snapshot' was not found"),
             &[],
         )
         .out(PRE, "7\n");

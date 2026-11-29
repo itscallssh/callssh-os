@@ -120,6 +120,23 @@ repo_installed() {
         pass "pacman trusts the repository key $REPO_KEY_FPR" || fail "repository key not trusted"
     first=$(awk '/^[[:space:]]*\[[^]]+\][[:space:]]*$/ && !/^[[:space:]]*\[options\]/ { gsub(/[][[:space:]]/, ""); print; exit }' /etc/pacman.conf)
     [[ $first == "$REPO_NAME" ]] && pass "[$REPO_NAME] is the first repository in pacman.conf" || fail "repository order" "first is [$first]"
+    # ADR 0012: Arch's repositories read the dated snapshot the
+    # simurvan-snapshot package names, and the installed system is exactly
+    # that snapshot (nothing in it is newer than what is installed).
+    local date servers
+    date=$(pacman -Q simurvan-snapshot 2>/dev/null | awk '{ print $2 }' | sed -E 's/-[0-9]+$//; s|\.|/|g')
+    servers=$(pacman-conf --repo core 2>&1; pacman-conf --repo extra 2>&1)
+    [[ $date =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] &&
+        ! grep '^Server' <<<"$servers" | grep -vq "/$date/" && grep -q '^Server = https://archive.archlinux.org/repos/' <<<"$servers" &&
+        pass "Arch's repositories read the snapshot of $date" || fail "snapshot servers" "$date; $(tr '\n' ';' <<<"$servers")"
+    if pacman -Sy >/dev/null 2>&1; then
+        local newer
+        newer=$(pacman -Qu 2>/dev/null | grep -v '^simurvan' || true)
+        [[ -z $newer ]] && pass "the installed system is exactly the snapshot (nothing newer in it)" ||
+            fail "installed system differs from the snapshot" "$newer"
+    else
+        fail "pacman -Sy against the snapshot" "$(pacman -Sy 2>&1 | tail -n3)"
+    fi
     # pacman-conf spells the levels out (PackageRequired, DatabaseRequired).
     conf=$(pacman-conf --repo "$REPO_NAME" 2>&1)
     grep -qxF "Server = $REPO_URL/$REPO_CHANNEL" <<<"$conf" &&
@@ -133,8 +150,8 @@ repo_synced() {
     local REPO_NAME REPO_GITHUB REPO_URL REPO_CHANNEL REPO_KEY_FPR n
     # shellcheck source=../packaging/repo.conf
     source /root/e2e/repo.conf || return
-    n=$(pacman -Slq "$REPO_NAME" 2>/dev/null | grep -cxE 'simurvan|simurvan-keyring')
-    ((n == 2)) && pass "the signed [$REPO_NAME] database synced: simurvan and simurvan-keyring offered" ||
+    n=$(pacman -Slq "$REPO_NAME" 2>/dev/null | grep -cxE 'simurvan|simurvan-keyring|simurvan-snapshot')
+    ((n == 3)) && pass "the signed [$REPO_NAME] database synced: simurvan, simurvan-keyring and simurvan-snapshot offered" ||
         fail "repository sync" "$(pacman -Sl "$REPO_NAME" 2>&1 | head -n5)"
 }
 

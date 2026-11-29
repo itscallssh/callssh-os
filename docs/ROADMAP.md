@@ -29,7 +29,9 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] `simurvan rollback N` / `--list`: root subvolume swap, kernel files restored
 - [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
-- [ ] Simurvan pacman repository with pinned, tested versions and signing (ADR 0004)
+- [x] Simurvan pacman repository, signed (ADR 0004, 0011)
+- [x] Hyprland, Quickshell and Qt only move after tests: all of Arch pinned by date per channel (ADR 0012)
+- [ ] Stable channel: promotion after 7 days in testing; new installs on stable
 - [x] Installed systems use the signed repository: keyring + `[simurvan]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)
 - [x] VM test: break updates on purpose, prove undo and rollback (tests/e2e, aarch64 QEMU)
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman

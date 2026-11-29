@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A stand-in for the part of GitHub's REST API that packaging/publish-aarch64.sh
-uses: releases (list, create, update, delete) and their assets (list, upload,
-delete), with GitHub's own rules that matter to it: names outside
+and packaging/publish-github.sh use: releases (list, get by tag, create,
+update, delete) and their assets (list, upload, delete), with GitHub's own
+rules that matter to them: a release created without "make_latest" is made
+the latest (GitHub's default, "true"), names outside
 [A-Za-z0-9._-] are renamed, a draft is only visible with a token, and every
 asset carries a "sha256:" digest.
 
@@ -84,11 +86,18 @@ class H(BaseHTTPRequestHandler):
             if any(r["tag_name"] == d["tag_name"] and not r["draft"] for r in rels):
                 return self.reply(422, {"message": "tag exists"})
             r = {"id": s["next"], "tag_name": d["tag_name"], "name": d["name"],
-                 "draft": d.get("draft", False), "make_latest": d.get("make_latest"), "assets": []}
+                 "draft": d.get("draft", False), "make_latest": d.get("make_latest", "true"),
+                 "assets": []}
             s["next"] += 1
             rels.append(r)
             save(s)
             return self.reply(201, r)
+        m = re.fullmatch(r"/repos/[^/]+/[^/]+/releases/tags/([^/]+)", u.path)
+        if m and method == "GET":
+            r = next((r for r in rels if r["tag_name"] == m[1] and not r["draft"]), None)
+            if r is None:
+                return self.reply(404, {"message": "Not Found"})
+            return self.reply(200, r)
         m = re.fullmatch(r"/repos/[^/]+/[^/]+/releases/(\d+)", u.path)
         if m:
             r = next((r for r in rels if r["id"] == int(m[1])), None)

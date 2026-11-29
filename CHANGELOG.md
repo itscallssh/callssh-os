@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0019)
+- A live mirror that serves a package but answers 404 for its `.sig` no longer fails the ISO build or CI (clonezilla-5.20.10-1, 2026-11-29): pacman fetches a signature only from the package's own URL and never tries another server. `packaging/pacman-fetch.sh` downloads first and, on failure, downloads again from the archive alone (no `CacheServer`); signatures stay required. Used by `use-snapshot.sh` and `iso/build.sh`; `tests/pacman_fetch_test.sh` reproduces the 404 over HTTP and installs the result offline.
+
 ### Added (phase 1, ADR 0017, step 3)
 - `packaging/aarch64.lock` is the aarch64 copy: the snapshot date and, per package, repository, name, version, file and SHA-256; 441 packages for 2026/11/28 (core 180, extra 261), now including `base-devel` and our packages' makedepends (`AARCH64_BUILD`) for building `[simurvan]` on arm64. Only `aarch64-snapshot.sh lock` resolves against the live upstream (and runs the version gate on its whole database); `all` takes exactly the lock's files, from our release `aarch64-<repo>-YYYY.MM.DD` once it is published, else from upstream with its signature, checks every SHA-256, and fails unless the roots resolve to exactly the lock (`closure`). A lock for another date than `packaging/snapshot.conf`, or a malformed one, is refused.
 - `packaging/publish-aarch64.sh` and the aarch64 publish workflow (main or manual only, `PKG_SIGNING_KEY` and `PKGS_TOKEN`): per repository, a published release is checked and never changed; otherwise a draft is made, packages and signatures are uploaded first and the databases last, every asset's name, size and SHA-256 is checked, and only then it is published, never as latest. Tested against a stand-in for GitHub's API (`tests/aarch64_publish_test.sh`: retried uploads, renamed and changed uploads, left-over drafts, a published date that differs).

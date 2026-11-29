@@ -92,6 +92,14 @@ compgen -G "$S/pkgs/quickshell-*.pkg.tar.*" >/dev/null || die "no quickshell pac
 say "fetching Vazirmatn and Libron (OFL-1.1)"
 "$ROOT/iso/fetch-fonts.sh" "$S/rootfs/usr/local/share/fonts"
 
+# mkarchiso's pacstrap reads this machine's package cache: fill it first
+# (ADR 0019), so a live mirror missing one signature falls back to the
+# archive instead of failing the build. Same configuration as mkarchiso.
+say "downloading the ISO's packages"
+mapfile -t iso_pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$P/packages.x86_64" | grep -v '^$')
+((${#iso_pkgs[@]})) || die "$P/packages.x86_64 lists no packages"
+bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
+
 say "running mkarchiso (this takes a while)"
 mkdir -p -- "$OUT"
 mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"

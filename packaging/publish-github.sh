@@ -23,7 +23,8 @@ say() { printf '==> %s\n' "$*"; }
 
 CHANNEL=${1:?CHANNEL}
 shift
-[[ $CHANNEL =~ ^(testing|stable|candidates)$ ]] || die "unknown channel: $CHANNEL"
+# aarch64 has its own channels (ADR 0018); candidates is x86_64 only for now.
+[[ $CHANNEL =~ ^(testing|stable|candidates|testing-aarch64|stable-aarch64)$ ]] || die "unknown channel: $CHANNEL"
 [[ -n ${GH_TOKEN:-} ]] || die "GH_TOKEN is not set"
 API=https://api.github.com/repos/$REPO_GITHUB
 UPLOADS=https://uploads.github.com/repos/$REPO_GITHUB

@@ -11,14 +11,33 @@
 4. Tag `vX.Y.Z`, signed: `git tag -s vX.Y.Z -m "vX.Y.Z"`.
 5. Publish packages to `testing`; promote to `stable` after the soak period.
 
-## Moving a channel's Arch snapshot (ADR 0012)
+## Moving the Arch snapshot (ADR 0012)
 
 1. Pick the day: the newest complete one in https://archive.archlinux.org/repos/
-   (yesterday, UTC). For stable: a testing date that has been out 7 days.
-2. Change `SNAPSHOT_testing` (or `SNAPSHOT_stable`) in `packaging/snapshot.conf`
-   in a pull request. CI and the ISO end-to-end test install and update from
-   that day; only a green run is merged.
+   (yesterday, UTC).
+2. Change `SNAPSHOT` in `packaging/snapshot.conf` in a pull request. CI and
+   the ISO end-to-end test install and update from that day; only a green
+   run is merged.
 3. After the merge the Packages workflow publishes `simurvan-snapshot` with
-   the new date; machines move with their next `simurvan update`.
+   the new date to testing; stable gets it by promotion (below).
 
 A security fix that cannot wait for the weekly move: the same steps, now.
+
+## Promoting to stable (ADR 0013)
+
+stable serves exactly the files `packaging/channels/stable.lock` names,
+from its `soak_until` on. Nothing is built for stable.
+
+1. **Cut.** Mondays the Promote workflow (or Actions → Promote → Run, with
+   *cut*) copies testing's current packages and signatures into the
+   `candidates` release and opens a draft pull request with the new lock:
+   one SHA-256 per file, `soak_until` = now + 7 days.
+2. **Review and merge.** The pull request shows the files and the checks:
+   present in candidates, unchanged, signed, no version older than
+   stable's. Merging is the decision; merging early is safe.
+3. **Reconcile.** Daily, and when the lock changes on main, Promote
+   publishes the lock to stable once `soak_until` has passed: a database of
+   only those packages, then the clean-up. Re-running it changes nothing.
+
+Rolling stable back: revert the lock commit and add `rollback=yes` to the
+lock in the revert pull request; the reconciler publishes the previous set.

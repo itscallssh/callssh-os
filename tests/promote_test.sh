@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Promotion to stable (ADR 0013), offline, with a throwaway key: the lock
+# file (packaging/channel-lock.sh) and the exact repository it publishes
+# (packaging/make-repo.sh with KEEP_SIGS). Needs Arch's pacman tools
+# (repo-add, vercmp), bsdtar and gpg; touches nothing outside a temporary
+# directory (CI: the archlinux container).
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+LOCK=$ROOT/packaging/channel-lock.sh
+PASS=0 FAIL=0
+expect() { # expect <exit code> <name> <cmd...>
+    local want=$1 name=$2 out got
+    shift 2
+    out=$("$@" 2>&1); got=$?
+    if [[ $got == "$want" ]]; then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s (exit %s, wanted %s)\n%s\n' "$name" "$got" "$want" "$(tail -n 5 <<<"$out")"
+    fi
+}
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export GNUPGHOME=$work/gnupg
+install -d -m700 "$GNUPGHOME"
+gpg --batch --quick-gen-key --passphrase '' "promote test <test@simurvan.invalid>" ed25519 sign never 2>/dev/null
+KEY_FPR=$(gpg --with-colons --list-keys test@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
+export KEY_FPR
+
+mkpkg() { # mkpkg DIR NAME VERSION-REL: a minimal signed package
+    local d=$1 n=$2 v=$3 s
+    s=$(mktemp -d)
+    printf 'pkgname = %s\npkgbase = %s\npkgver = %s\npkgdesc = test\nurl = x\nbuilddate = 1\npackager = test\nsize = 0\narch = any\n' "$n" "$n" "$v" >"$s/.PKGINFO"
+    mkdir -p "$s/usr/share/$n" && echo "$v" >"$s/usr/share/$n/v"
+    (cd "$s" && bsdtar --zstd -cf "$d/$n-$v-any.pkg.tar.zst" .PKGINFO usr)
+    gpg --batch --yes --local-user "$KEY_FPR" --detach-sign --no-armor -o "$d/$n-$v-any.pkg.tar.zst.sig" "$d/$n-$v-any.pkg.tar.zst"
+    rm -rf -- "$s"
+}
+
+# Testing's set at cut time.
+c=$work/candidates
+mkdir -p "$c"
+mkpkg "$c" simurvan 0.0.1.r70.gabc-1
+mkpkg "$c" simurvan-keyring 20261128-1
+mkpkg "$c" simurvan-snapshot 2026.11.28-3
+now=$(date -u -d 2026-11-29T07:00:00Z +%s)
+"$LOCK" cut "$c" 7 "$now" >"$work/stable.lock"
+expect 0 "cut writes the soak end, 7 days on" grep -qx 'soak_until=2026-12-06T07:00:00Z' "$work/stable.lock"
+expect 0 "one checksum line per package" test "$(grep -cE '^[0-9a-f]{64}  ' "$work/stable.lock")" = 3
+expect 0 "in sha256sum's format" bash -c "cd '$c' && grep -E '^[0-9a-f]{64}  ' '$work/stable.lock' | sha256sum --quiet -c"
+expect 0 "files lists the three" test "$("$LOCK" files "$work/stable.lock" | wc -l)" = 3
+
+# verify: the locked files, unchanged, signed.
+expect 0 "verify passes" "$LOCK" verify "$work/stable.lock" "$c"
+cp -a "$c" "$work/t1"
+printf x >>"$work/t1/simurvan-keyring-20261128-1-any.pkg.tar.zst"
+expect 1 "a changed file is refused" "$LOCK" verify "$work/stable.lock" "$work/t1"
+cp -a "$c" "$work/t2"
+rm "$work/t2/simurvan-0.0.1.r70.gabc-1-any.pkg.tar.zst.sig"
+expect 1 "a missing signature is refused" "$LOCK" verify "$work/stable.lock" "$work/t2"
+cp -a "$c" "$work/t3"
+cp "$work/t3/simurvan-keyring-20261128-1-any.pkg.tar.zst.sig" "$work/t3/simurvan-0.0.1.r70.gabc-1-any.pkg.tar.zst.sig"
+expect 1 "another file's signature is refused" "$LOCK" verify "$work/stable.lock" "$work/t3"
+rm "$work/t3/simurvan-keyring-20261128-1-any.pkg.tar.zst"
+expect 1 "a missing file is refused" "$LOCK" verify "$work/stable.lock" "$work/t3"
+cp "$work/stable.lock" "$work/hand.lock"
+echo 'Server = https://example.invalid' >>"$work/hand.lock"
+expect 1 "a line that is not an entry is refused" "$LOCK" verify "$work/hand.lock" "$c"
+mkpkg "$c" simurvan 0.0.1.r71.gdef-1
+"$LOCK" cut "$c" 7 "$now" >"$work/twice.lock"
+expect 1 "one package locked twice is refused" "$LOCK" verify "$work/twice.lock" "$c"
+rm "$c"/simurvan-0.0.1.r71.gdef-1-any.pkg.tar.zst*
+
+# Forward only, against the stable lock it replaces.
+o=$work/older
+mkdir -p "$o"
+mkpkg "$o" simurvan 0.0.1.r60.g111-1
+mkpkg "$o" simurvan-keyring 20261128-1
+mkpkg "$o" simurvan-snapshot 2026.11.20-1
+"$LOCK" cut "$o" 7 "$now" >"$work/older.lock"
+expect 0 "newer versions than stable pass" "$LOCK" verify "$work/stable.lock" "$c" "$work/older.lock"
+expect 1 "going back is refused" "$LOCK" verify "$work/older.lock" "$o" "$work/stable.lock"
+{ cat "$work/older.lock"; echo rollback=yes; } >"$work/revert.lock"
+expect 0 "unless the lock says rollback=yes" "$LOCK" verify "$work/revert.lock" "$o" "$work/stable.lock"
+grep -v simurvan-snapshot "$work/stable.lock" >"$work/fewer.lock"
+expect 1 "dropping a package stable has is refused" "$LOCK" verify "$work/fewer.lock" "$c" "$work/stable.lock"
+
+# The time gate.
+expect 1 "not due during the soak" "$LOCK" due "$work/stable.lock" $((now + 6 * 86400))
+expect 0 "due once it has passed" "$LOCK" due "$work/stable.lock" $((now + 7 * 86400))
+
+# The repository promotion publishes: exactly the locked files, with the
+# signatures testing served.
+r=$work/stable
+mapfile -t files < <("$LOCK" files "$work/stable.lock")
+KEEP_SIGS=1 "$ROOT/packaging/make-repo.sh" "$r" "${files[@]/#/$c/}" >/dev/null 2>&1
+expect 0 "the database is signed" gpg --batch --verify "$r/simurvan.db.tar.gz.sig" "$r/simurvan.db.tar.gz"
+for f in "${files[@]}"; do
+    expect 0 "$f is the same file" cmp "$c/$f" "$r/$f"
+    expect 0 "$f keeps its signature byte for byte" cmp "$c/$f.sig" "$r/$f.sig"
+done
+expect 0 "the database serves exactly the lock" "$LOCK" same "$work/stable.lock" "$r/simurvan.db.tar.gz"
+expect 1 "and not the older lock" "$LOCK" same "$work/older.lock" "$r/simurvan.db.tar.gz"
+KEEP_SIGS=1 "$ROOT/packaging/make-repo.sh" "$r" "$o/simurvan-0.0.1.r60.g111-1-any.pkg.tar.zst" >/dev/null 2>&1
+expect 1 "a database that differs is noticed" "$LOCK" same "$work/stable.lock" "$r/simurvan.db.tar.gz"
+
+echo "$PASS passed, $FAIL failed"
+((FAIL == 0))

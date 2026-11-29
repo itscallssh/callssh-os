@@ -7,7 +7,9 @@
 # the same packages are dropped from it). Every package gets a detached
 # signature (.sig) and the database and files lists are signed too, so a
 # client with `SigLevel = Required` rejects anything changed on the way.
-# The secret key must be in the gpg keyring already.
+# The secret key must be in the gpg keyring already. KEEP_SIGS=1 keeps a
+# PACKAGE.sig found next to a package instead of signing it again (it is
+# still verified).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -30,7 +32,13 @@ for p in "$@"; do
     cp -- "$p" "$REPO/"
     f="$REPO/$(basename -- "$p")"
     rm -f -- "$f.sig"
-    gpg --batch --yes --local-user "$KEY_FPR" --detach-sign --no-armor --output "$f.sig" "$f"
+    if [[ ${KEEP_SIGS:-} == 1 && -f $p.sig ]]; then
+        # Promotion (ADR 0013): the signature testing served goes along
+        # unchanged, so stable serves the same bytes.
+        cp -- "$p.sig" "$f.sig"
+    else
+        gpg --batch --yes --local-user "$KEY_FPR" --detach-sign --no-armor --output "$f.sig" "$f"
+    fi
     gpg --batch --verify "$f.sig" "$f" 2>/dev/null || die "signature check failed for $f"
     added+=("$f")
 done

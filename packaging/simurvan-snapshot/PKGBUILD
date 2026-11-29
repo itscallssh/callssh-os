@@ -1,21 +1,18 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Simurvan: which day of Arch this machine installs and updates from
 # (ADR 0012). Owns /etc/pacman.d/simurvan-archive, the server list the
-# simurvan package points Arch's repositories at. One build per channel:
-# SIMURVAN_CHANNEL=testing|stable (default: repo.conf's REPO_CHANNEL); the
-# version is the date, so a newer snapshot is an ordinary upgrade.
+# simurvan package points Arch's repositories at. The date is
+# packaging/snapshot.conf's SNAPSHOT; a channel gets it by publishing or
+# promoting this package (ADR 0013). The version is the date, so a newer
+# snapshot is an ordinary upgrade.
 
 _here() { cd "$startdir" && pwd; }
 _date() {
-    local here ch
+    local here
     here=$(_here)
-    # shellcheck source=packaging/repo.conf
-    source "$here/../repo.conf"
     # shellcheck source=packaging/snapshot.conf
     source "$here/../snapshot.conf"
-    ch=${SIMURVAN_CHANNEL:-$REPO_CHANNEL}
-    local var=SNAPSHOT_$ch
-    printf '%s' "${!var:-}"
+    printf '%s' "${SNAPSHOT:-}"
 }
 
 pkgname=simurvan-snapshot
@@ -30,7 +27,7 @@ depends=(pacman)
 pkgver() {
     local d
     d=$(_date)
-    [[ $d =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || { echo "no valid snapshot date for this channel: '$d'" >&2; return 1; }
+    [[ $d =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || { echo "no valid SNAPSHOT date in snapshot.conf: '$d'" >&2; return 1; }
     printf '%s' "${d//\//.}"
 }
 

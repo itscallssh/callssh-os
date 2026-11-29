@@ -1,6 +1,6 @@
 # 0012. Arch from a dated snapshot, per channel
 
-- Status: accepted
+- Status: accepted; one date for all channels since [0013](0013-stable-channel-by-promotion.md)
 - Date: 2026-11-29
 - Refines: [0004](0004-own-package-repo.md) (how the desktop stack is pinned)
 

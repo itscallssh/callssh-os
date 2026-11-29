@@ -5,6 +5,13 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0013)
+- Stable channel by promotion: `packaging/channels/stable.lock` (file + SHA-256 per package, `soak_until`), `packaging/channel-lock.sh` (cut, verify, due, files, same), Promote workflow (weekly cut into the `candidates` release + draft pull request; daily reconcile publishes exactly the lock to stable). Stable serves testing's bytes and signatures; versions only go forward unless `rollback=yes`.
+
+### Changed (ADR 0013)
+- Published package files are immutable: a rebuild of a version already in the channel is not uploaded again (it would be other bytes under the same name).
+- One Arch snapshot date (`SNAPSHOT` in packaging/snapshot.conf) instead of one per channel; `build-packages.sh --channel` removed.
+
 ### Added (phase 1, ADR 0012)
 - Arch from a dated snapshot per channel: `simurvan-snapshot` package (version = date) owns `/etc/pacman.d/simurvan-archive`; [core], [extra], [multilib] read the Arch Linux Archive for that day; the installer installs exactly that day; `simurvan update` moves to a newer day in one update; `simurvan doctor` `arch-snapshot`. Dates in `packaging/snapshot.conf`.
 

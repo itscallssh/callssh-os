@@ -2,7 +2,11 @@
 # The Simurvan desktop session, started by greetd after a login (ADR 0014).
 # start-hyprland (Hyprland's own launcher, which restarts it after a crash)
 # when it exists, Hyprland itself otherwise.
-if command -v start-hyprland >/dev/null; then
-    exec start-hyprland
+# Its output goes to the journal (journalctl -t simurvan-session), not to
+# the console, where it would show between the login and the desktop.
+run=(Hyprland)
+command -v start-hyprland >/dev/null && run=(start-hyprland)
+if command -v systemd-cat >/dev/null; then
+    exec systemd-cat -t simurvan-session -- "${run[@]}"
 fi
-exec Hyprland
+exec "${run[@]}" >/dev/null 2>&1

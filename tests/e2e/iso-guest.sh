@@ -208,6 +208,28 @@ login_screen() {
     else
         fail "login" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; pgrep -a -f 'Hyprland|quickshell|agreety')"
     fi
+    # Running is not enough: the desktop must own the screen. Ask saman's
+    # Hyprland for its monitors and take a picture of what it shows.
+    local uid run sig mons
+    uid=$(id -u saman)
+    run=/run/user/$uid
+    sleep 10   # the shell draws
+    sig=$(find "$run/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | head -n1)
+    mons=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl monitors 2>&1)
+    if grep -q '^Monitor ' <<<"$mons" && grep -q 'dpmsStatus: 1' <<<"$mons" && ! grep -q 'disabled: true' <<<"$mons"; then
+        pass "the desktop owns the screen: $(grep -m1 '^Monitor ' <<<"$mons" | cut -d' ' -f2) $(grep -m1 -oE '[0-9]+x[0-9]+@' <<<"$mons" | tr -d @)"
+    else
+        fail "desktop on screen" "$mons; $(tail -n 30 "$run/hypr/$sig/hyprland.log" 2>&1); $(journalctl -b -t simurvan-session --no-pager 2>&1 | tail -n 20)"
+    fi
+    local wl
+    wl=$(find "$run" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -n1)
+    if runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$wl" grim /tmp/desktop.png 2>/dev/null; then
+        install -m644 /tmp/desktop.png "$STATE/desktop.png"
+        pass "picture of the desktop after the login (grim)"
+    else
+        fail "desktop picture" "grim failed on $wl"
+    fi
+    { journalctl -b -u greetd --no-pager; journalctl -b -t simurvan-session --no-pager; } >>"$STATE/log" 2>&1
     pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
 }
 

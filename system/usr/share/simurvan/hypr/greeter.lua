@@ -27,6 +27,10 @@ hl.config({
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
         force_default_wallpaper = 0,
+        -- The greeter's Hyprland runs under /usr/lib/simurvan/greeter, which
+        -- handles its exit itself (text login on failure) instead of
+        -- start-hyprland restarting it; no banner about that on the login.
+        disable_watchdog_warning = true,
     },
 })
 

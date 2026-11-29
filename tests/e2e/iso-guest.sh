@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
-# End-to-end test on a real callssh install (x86_64, UEFI, systemd-boot),
+# End-to-end test on a real simurvan install (x86_64, UEFI, systemd-boot),
 # started at every boot by iso-e2e.service until it finishes. State lives
 # in /var/log/e2e (the @log subvolume, untouched by rollback). Prints
 # "E2E: PASS|FAIL <name>" lines to the serial console, then
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
 #
 #   boot 1  the fresh install: layout, boot, doctor, services, desktop
-#           programs; install.sh --dry-run as the user; the signed callssh
+#           programs; install.sh --dry-run as the user; the signed simurvan
 #           repository (keyring, pacman.conf); a real update from the Arch
 #           mirrors and that repository; then canary
 #           updates: a good one, one that deletes the initramfs (undone);
@@ -43,8 +43,8 @@ efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/f
 esp_state() { # what is on the EFI partition, for the log
     {
         echo "--- ESP ($1)"
-        ls -la /boot /boot/loader/entries /boot/callssh-fallback 2>&1
-        for e in /boot/loader/entries/callssh-fallback*.conf; do [[ -f $e ]] && { echo "## $e"; cat "$e"; }; done
+        ls -la /boot /boot/loader/entries /boot/simurvan-fallback 2>&1
+        for e in /boot/loader/entries/simurvan-fallback*.conf; do [[ -f $e ]] && { echo "## $e"; cat "$e"; }; done
         bootctl list --no-pager 2>&1 | head -n 40
     } >>"$STATE/log"
 }
@@ -80,7 +80,7 @@ install_state() {
         pacman -Q
         sha256sum /etc/fstab
         ls -1 /.snapshots
-        ls -la /home/saman/.local/state/callssh 2>&1
+        ls -la /home/saman/.local/state/simurvan 2>&1
     } 2>&1 | sha256sum | awk '{print $1}'
 }
 
@@ -89,7 +89,7 @@ install_state() {
 # pass, every step must be listed, and nothing may change.
 installer_dry_run() {
     local d o before after steps
-    d=$(mktemp -d /tmp/callssh-installer.XXXXXX)
+    d=$(mktemp -d /tmp/simurvan-installer.XXXXXX)
     cp -r /root/e2e/installer "$d/" && chown -R saman: "$d" || { fail "installer dry run" "cannot copy the installer"; return; }
     before=$(install_state)
     o=$(out_of runuser -u saman -- env HOME=/home/saman NO_COLOR=1 bash "$d/installer/install.sh" --dry-run)
@@ -107,14 +107,14 @@ installer_dry_run() {
     rm -rf -- "$d"
 }
 
-# Phase 1: the installed system gets callssh from the signed repository
+# Phase 1: the installed system gets simurvan from the signed repository
 # (packaging/repo.conf), and pacman trusts only the key that signs it.
 repo_installed() {
     local REPO_NAME REPO_GITHUB REPO_URL REPO_CHANNEL REPO_KEY_FPR first conf
     # shellcheck source=../packaging/repo.conf
     source /root/e2e/repo.conf || { fail "repo.conf" "missing from the test files"; return; }
-    pacman -Qkk callssh-keyring >/dev/null 2>&1 &&
-        pass "callssh-keyring is installed as its package, every file intact" || fail "callssh-keyring" "$(pacman -Qkk callssh-keyring 2>&1 | tail -n3)"
+    pacman -Qkk simurvan-keyring >/dev/null 2>&1 &&
+        pass "simurvan-keyring is installed as its package, every file intact" || fail "simurvan-keyring" "$(pacman -Qkk simurvan-keyring 2>&1 | tail -n3)"
     gpg --homedir /etc/pacman.d/gnupg --with-colons --list-keys "$REPO_KEY_FPR" 2>/dev/null |
         awk -F: '$1 == "pub" { ok = ($2 == "f" || $2 == "u") } END { exit !ok }' &&
         pass "pacman trusts the repository key $REPO_KEY_FPR" || fail "repository key not trusted"
@@ -133,8 +133,8 @@ repo_synced() {
     local REPO_NAME REPO_GITHUB REPO_URL REPO_CHANNEL REPO_KEY_FPR n
     # shellcheck source=../packaging/repo.conf
     source /root/e2e/repo.conf || return
-    n=$(pacman -Slq "$REPO_NAME" 2>/dev/null | grep -cxE 'callssh|callssh-keyring')
-    ((n == 2)) && pass "the signed [$REPO_NAME] database synced: callssh and callssh-keyring offered" ||
+    n=$(pacman -Slq "$REPO_NAME" 2>/dev/null | grep -cxE 'simurvan|simurvan-keyring')
+    ((n == 2)) && pass "the signed [$REPO_NAME] database synced: simurvan and simurvan-keyring offered" ||
         fail "repository sync" "$(pacman -Sl "$REPO_NAME" 2>&1 | head -n5)"
 }
 
@@ -167,52 +167,52 @@ stage1() {
     [[ -d /sys/firmware/efi ]] && bootctl is-installed >/dev/null 2>&1 &&
         pass "booted by UEFI with systemd-boot installed" || fail "systemd-boot" "$(bootctl status 2>&1 | head -n5)"
     efivar LoaderEntrySelected >"$STATE/normal-entry"
-    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != callssh-fallback-* ]] &&
+    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != simurvan-fallback-* ]] &&
         pass "booted the normal entry $(cat "$STATE/normal-entry")" || fail "normal entry" "$(cat "$STATE/normal-entry")"
-    doc=$(callssh doctor 2>&1)
+    doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
-    systemctl is-enabled callssh-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/callssh.txt ]] &&
+    systemctl is-enabled simurvan-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/simurvan.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
-    # (stdout only: until the first update pacman warns that the [callssh]
+    # (stdout only: until the first update pacman warns that the [simurvan]
     # database is not downloaded yet)
-    [[ $(pacman -Qqo /usr/bin/callssh 2>/dev/null) == callssh ]] && pacman -Qkk callssh >/dev/null 2>&1 &&
-        pass "callssh is installed as its package, every file intact" || fail "callssh package" "$(pacman -Qkk callssh 2>&1 | tail -n3)"
+    [[ $(pacman -Qqo /usr/bin/simurvan 2>/dev/null) == simurvan ]] && pacman -Qkk simurvan >/dev/null 2>&1 &&
+        pass "simurvan is installed as its package, every file intact" || fail "simurvan package" "$(pacman -Qkk simurvan 2>&1 | tail -n3)"
     id saman >/dev/null 2>&1 && pass "user saman exists" || fail "user"
     Hyprland --version >/dev/null 2>&1 && qs --version >/dev/null 2>&1 &&
         pass "Hyprland and qs start" || fail "desktop programs" "$(Hyprland --version 2>&1 | head -n1); $(qs --version 2>&1 | head -n1)"
-    cmp -s /boot/vmlinuz-linux /var/lib/callssh/boot/vmlinuz-linux &&
-        cmp -s /boot/initramfs-linux.img /var/lib/callssh/boot/initramfs-linux.img &&
+    cmp -s /boot/vmlinuz-linux /var/lib/simurvan/boot/vmlinuz-linux &&
+        cmp -s /boot/initramfs-linux.img /var/lib/simurvan/boot/initramfs-linux.img &&
         pass "the root holds a copy of the kernel files" || fail "kernel copy"
     installer_dry_run
     repo_installed
 
-    # A real update from the Arch mirrors and the callssh repository. The
-    # callssh under test must stay: its pkgver counts the commits of the PR
+    # A real update from the Arch mirrors and the simurvan repository. The
+    # simurvan under test must stay: its pkgver counts the commits of the PR
     # merge (full checkout), so it is never older than anything published
     # from main; were it replaced, the rest of this test would run another
     # build.
     local tested
-    tested=$(pacman -Q callssh 2>/dev/null)
-    o=$(out_of callssh update -y)
+    tested=$(pacman -Q simurvan 2>/dev/null)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
     repo_synced
-    [[ $(pacman -Q callssh 2>/dev/null) == "$tested" ]] && pass "the callssh under test is still installed ($tested)" ||
-        fail "callssh under test replaced" "$tested -> $(pacman -Q callssh 2>&1)"
-    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
+    [[ $(pacman -Q simurvan 2>/dev/null) == "$tested" ]] && pass "the simurvan under test is still installed ($tested)" ||
+        fail "simurvan under test replaced" "$tested -> $(pacman -Q simurvan 2>&1)"
+    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan-fallback/armed ]] &&
         pass "after the update the normal entry is the default again" || fail "fallback disarmed" "$(efivar LoaderEntryDefault)"
 
     # Canary updates against a local repository.
     e2e_repo_only
     publish 1
-    pacman -Sy --noconfirm e2e-canary >>"$STATE/log" 2>&1 && callssh boot backup >>"$STATE/log" 2>&1 &&
+    pacman -Sy --noconfirm e2e-canary >>"$STATE/log" 2>&1 && simurvan boot backup >>"$STATE/log" 2>&1 &&
         pass "canary 1 installed" || fail "canary 1"
     sha /boot/initramfs-linux.img >"$STATE/initramfs.orig"
 
     publish 2
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     local pre
     pre=$(sed -nE 's/^Updated\. Snapshots ([0-9]+) \(before\).*/\1/p' <<<"$o")
@@ -226,13 +226,13 @@ stage1() {
     sha /boot/initramfs-linux.img >"$STATE/initramfs.v2"
 
     publish 4
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 2-1 ]] &&
         [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.v2") ]] &&
         pass "D deleted initramfs detected and undone, /boot restored" || fail "D undo" "$o"
 
-    o=$(out_of callssh rollback "$(cat "$STATE/pre_b" 2>/dev/null || echo 0)")
+    o=$(out_of simurvan rollback "$(cat "$STATE/pre_b" 2>/dev/null || echo 0)")
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]] &&
         pass "H rollback to before B prepared" || fail "H rollback" "$o"
@@ -248,7 +248,7 @@ stage2() {
 
     publish 2
     local o
-    o=$(out_of callssh update -y)
+    o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update" "$o"
     sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
@@ -258,13 +258,13 @@ stage2() {
     echo 3 >"$STATE/stage"
     sync
     rm -f /run/e2e-in-scriptlet
-    callssh update -y >>"$STATE/log" 2>&1 &
+    simurvan update -y >>"$STATE/log" 2>&1 &
     local waited=0
     while [[ ! -e /run/e2e-in-scriptlet ]] && ((waited < 600)); do sleep 1; waited=$((waited + 1)); done
     [[ -e /run/e2e-in-scriptlet ]] || { fail "J reach the middle of pacman"; finish; }
-    grep -q '^phase=pacman$' /var/lib/callssh/update/journal && pass "J the journal says pacman" || fail "J journal"
+    grep -q '^phase=pacman$' /var/lib/simurvan/update/journal && pass "J the journal says pacman" || fail "J journal"
     [[ ! -e /boot/initramfs-linux.img ]] && pass "J the normal entry cannot boot now (no initramfs)" || fail "J canary 5"
-    [[ -e /boot/callssh-fallback/armed && $(efivar LoaderEntryDefault) == callssh-fallback-*.conf ]] &&
+    [[ -e /boot/simurvan-fallback/armed && $(efivar LoaderEntryDefault) == simurvan-fallback-*.conf ]] &&
         pass "J the fallback entry is the default while pacman runs" || fail "J fallback armed" "$(efivar LoaderEntryDefault)"
     esp_state "J, page cache, just before the power cut"
     sync "$STATE/log"
@@ -280,19 +280,19 @@ stage2() {
 stage3() {
     say "boot 3: after the power cut"
     esp_state "boot 3, as it came back from the disk"
-    [[ $(efivar LoaderEntrySelected) == callssh-fallback-*.conf ]] &&
+    [[ $(efivar LoaderEntrySelected) == simurvan-fallback-*.conf ]] &&
         pass "K the machine booted the fallback entry" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
     local j
-    j=$(cat /var/lib/callssh/update/journal 2>/dev/null)
+    j=$(cat /var/lib/simurvan/update/journal 2>/dev/null)
     printf '%s\n' "$j" >>"$STATE/log"
-    journalctl -b -u callssh-update-recover.service --no-pager >>"$STATE/log" 2>&1
+    journalctl -b -u simurvan-update-recover.service --no-pager >>"$STATE/log" 2>&1
     grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" && pass "K the boot service undid the update" || fail "K recovery" "$j"
     [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"
     [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck"
-    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/callssh-fallback/armed ]] &&
+    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan-fallback/armed ]] &&
         pass "K the normal entry is the default again" || fail "K disarm" "$(efivar LoaderEntryDefault)"
-    grep -q '^\[ ok \] update' <<<"$(callssh doctor 2>&1)" && pass "K doctor: no unfinished update" || fail "K doctor"
+    grep -q '^\[ ok \] update' <<<"$(simurvan doctor 2>&1)" && pass "K doctor: no unfinished update" || fail "K doctor"
     next_boot 4
 }
 
@@ -301,7 +301,7 @@ stage4() {
     [[ $(efivar LoaderEntrySelected) == "$(cat "$STATE/normal-entry")" ]] && pass "L the normal entry boots" || fail "L entry" "$(efivar LoaderEntrySelected)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "L with the restored initramfs" || fail "L initramfs"
     local o
-    o=$(out_of callssh update --recover)
+    o=$(out_of simurvan update --recover)
     grep -q 'exit=0' <<<"$o" && grep -q 'No unfinished update' <<<"$o" && pass "L nothing left to recover" || fail "L recover" "$o"
     finish
 }

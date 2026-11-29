@@ -1,0 +1,39 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan: the key pacman trusts for the simurvan repository. Built from
+# this checkout like the simurvan package (packaging/build-packages.sh).
+
+pkgname=simurvan-keyring
+pkgver=20261128
+pkgrel=1
+pkgdesc="Simurvan: the signing key of the simurvan package repository"
+arch=(any)
+url="https://github.com/simurlabs/os"
+license=(GPL-3.0-only)
+depends=(pacman)
+makedepends=(gnupg)
+install=simurvan-keyring.install
+
+package() {
+    local here fpr
+    here=$(cd "$startdir" && pwd)
+    fpr=$(sed -nE 's/^REPO_KEY_FPR=([0-9A-F]{40})$/\1/p' "$here/../repo.conf")
+    [[ -n $fpr ]] || { echo "no REPO_KEY_FPR in repo.conf" >&2; return 1; }
+    local home
+    home=$(mktemp -d)
+    GNUPGHOME=$home gpg --batch --quiet --import "$here/simurvan.asc"
+    # The file must hold exactly the key repo.conf names.
+    GNUPGHOME=$home gpg --batch --with-colons --list-keys | grep -qx "fpr:::::::::$fpr:" || {
+        echo "simurvan.asc is not the key $fpr" >&2
+        return 1
+    }
+    install -d "$pkgdir/usr/share/pacman/keyrings"
+    GNUPGHOME=$home gpg --batch --export "$fpr" >"$pkgdir/usr/share/pacman/keyrings/simurvan.gpg"
+    printf '%s:4:\n' "$fpr" >"$pkgdir/usr/share/pacman/keyrings/simurvan-trusted"
+    : >"$pkgdir/usr/share/pacman/keyrings/simurvan-revoked"
+    # When the key expires (seconds since 1970; empty: never), for
+    # `simurvan doctor`: after that pacman refuses the repository.
+    GNUPGHOME=$home gpg --batch --with-colons --list-keys "$fpr" |
+        awk -F: '$1 == "pub" { print $7; exit }' >"$pkgdir/usr/share/pacman/keyrings/simurvan.expires"
+    chmod 644 "$pkgdir"/usr/share/pacman/keyrings/*
+    rm -rf "$home"
+}

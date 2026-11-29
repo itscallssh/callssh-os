@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish packages to a channel of the callssh repository: a GitHub release
+# Publish packages to a channel of the simurvan repository: a GitHub release
 # of $REPO_GITHUB (packaging/repo.conf) whose tag is the channel name.
 #
 #   GH_TOKEN=... KEY_FPR=... packaging/publish-github.sh CHANNEL PACKAGE...
@@ -38,7 +38,7 @@ release=$(gh_api GET "$API/releases/tags/$CHANNEL" 2>/dev/null || true)
 if [[ -z $release ]]; then
     say "creating the $CHANNEL release"
     release=$(gh_api POST "$API/releases" -d "$(jq -n --arg t "$CHANNEL" \
-        '{tag_name: $t, name: ("callssh " + $t), body: "pacman repository channel. Do not edit by hand: CI publishes here."}')")
+        '{tag_name: $t, name: ("simurvan " + $t), body: "pacman repository channel. Do not edit by hand: CI publishes here."}')")
 fi
 rid=$(jq -r .id <<<"$release")
 [[ $rid =~ ^[0-9]+$ ]] || die "no release id for $CHANNEL"

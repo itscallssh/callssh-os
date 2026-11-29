@@ -6,17 +6,17 @@
 # a no-op. Steps must also be idempotent on their own: the state file is an
 # optimisation, never the only guard.
 
-: "${CALLSSH_STATE_DIR:=${XDG_STATE_HOME:-$HOME/.local/state}/callssh}"
-CALLSSH_STATE_FILE="$CALLSSH_STATE_DIR/install.done"
+: "${SIMURVAN_STATE_DIR:=${XDG_STATE_HOME:-$HOME/.local/state}/simurvan}"
+SIMURVAN_STATE_FILE="$SIMURVAN_STATE_DIR/install.done"
 : "${DRY_RUN:=0}"
 
 step_is_done() {
-    [[ -f $CALLSSH_STATE_FILE ]] && grep -qxF -- "$1" "$CALLSSH_STATE_FILE"
+    [[ -f $SIMURVAN_STATE_FILE ]] && grep -qxF -- "$1" "$SIMURVAN_STATE_FILE"
 }
 
 step_mark_done() {
-    mkdir -p -- "$CALLSSH_STATE_DIR"
-    printf '%s\n' "$1" >>"$CALLSSH_STATE_FILE"
+    mkdir -p -- "$SIMURVAN_STATE_DIR"
+    printf '%s\n' "$1" >>"$SIMURVAN_STATE_FILE"
 }
 
 # run_step <id> <function> <description>

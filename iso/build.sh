@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the callssh OS installer ISO. Runs on Arch Linux (or an Arch
+# Build the Simurvan installer ISO. Runs on Arch Linux (or an Arch
 # container/chroot) as root.
 #
-#   sudo iso/build.sh                  build out/callssh-<date>-x86_64.iso
-#   sudo iso/build.sh --bin PATH       use a prebuilt x86_64 `callssh` binary
+#   sudo iso/build.sh                  build out/simurvan-<date>-x86_64.iso
+#   sudo iso/build.sh --bin PATH       use a prebuilt x86_64 `simurvan` binary
 #   sudo iso/build.sh --out DIR        put the ISO in DIR (default: ./out)
 #
 # Needs: archiso, base-devel (makepkg), git, and either cargo or --bin.
@@ -17,7 +17,7 @@ readonly ROOT
 readonly VAZIRMATN_URL=https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip
 readonly VAZIRMATN_SHA256=0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb
 
-BIN='' OUT="$ROOT/out" WORK=${CALLSSH_ISO_WORK:-/var/tmp/callssh-iso}
+BIN='' OUT="$ROOT/out" WORK=${SIMURVAN_ISO_WORK:-/var/tmp/simurvan-iso}
 while (($#)); do
     case $1 in
         --bin) BIN=$2; shift ;;
@@ -37,11 +37,11 @@ command -v mkarchiso >/dev/null || die "install archiso first: pacman -S archiso
 
 if [[ -z $BIN ]]; then
     command -v cargo >/dev/null || die "no cargo; install rust or pass --bin"
-    say "building callssh (release)"
-    cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p callssh-cli
-    BIN="${CARGO_TARGET_DIR:-$ROOT/target}/release/callssh"
+    say "building simurvan (release)"
+    cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p simurvan-cli
+    BIN="${CARGO_TARGET_DIR:-$ROOT/target}/release/simurvan"
 fi
-[[ -x $BIN ]] || die "callssh binary not found at $BIN"
+[[ -x $BIN ]] || die "simurvan binary not found at $BIN"
 file -b "$BIN" | grep -q 'x86-64' || die "$BIN is not an x86-64 binary"
 
 say "preparing profile in $WORK"
@@ -52,20 +52,20 @@ cp -r /usr/share/archiso/configs/releng "$P"
 cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
 
-S="$P/airootfs/usr/local/share/callssh"
+S="$P/airootfs/usr/local/share/simurvan"
 install -d "$S/packages" "$S/pkgs" "$S/rootfs"
 cp "$ROOT/installer/packages/base.txt" "$S/packages/base.txt"
 cp -r "$ROOT/installer" "$S/installer"
-# The callssh repository section for the new system's pacman.conf.
+# The simurvan repository section for the new system's pacman.conf.
 install -Dm755 "$ROOT/packaging/pacman-repo.sh" "$S/packaging/pacman-repo.sh"
 install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 
-# callssh itself goes into the new system as its package, built here from
+# simurvan itself goes into the new system as its package, built here from
 # the same binary (packaging/build-packages.sh; files: packaging/stage.sh).
-say "building the callssh package"
+say "building the simurvan package"
 "$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN"
-compgen -G "$S/pkgs/callssh-[0-9]*.pkg.tar.*" >/dev/null || die "no callssh package was built"
-compgen -G "$S/pkgs/callssh-keyring-*.pkg.tar.*" >/dev/null || die "no callssh-keyring package was built"
+compgen -G "$S/pkgs/simurvan-[0-9]*.pkg.tar.*" >/dev/null || die "no simurvan package was built"
+compgen -G "$S/pkgs/simurvan-keyring-*.pkg.tar.*" >/dev/null || die "no simurvan-keyring package was built"
 
 say "fetching Vazirmatn (OFL-1.1)"
 zip="$WORK/vazirmatn.zip"
@@ -80,7 +80,7 @@ say "running mkarchiso (this takes a while)"
 mkdir -p -- "$OUT"
 mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
 
-iso=$(find "$OUT" -maxdepth 1 -name 'callssh-*.iso' -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
+iso=$(find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
 [[ -n $iso ]] || die "mkarchiso finished but no ISO was found in $OUT"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"

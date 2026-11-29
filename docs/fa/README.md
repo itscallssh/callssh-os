@@ -1,6 +1,6 @@
 <div dir="rtl">
 
-# callssh OS
+# Simurvan
 
 **سیستمی که کارت رو یادش می‌مونه.**
 

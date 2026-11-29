@@ -1,0 +1,519 @@
+//! A boot entry that still starts if an update dies half way through `/boot`.
+//!
+//! The update journal ([`crate::journal`]) is read by a service, so it can
+//! only help a machine that boots. A power cut while pacman is replacing the
+//! kernel or the initramfs can leave `/boot` without a working pair, and
+//! then nothing runs at all. So before pacman starts, the kernel files the
+//! machine boots now are copied to [`DIR`] on the EFI partition, a
+//! systemd-boot entry [`ENTRY`] is written that boots them with the same
+//! options as the normal entry, and it is made the default for as long as
+//! the update runs (`bootctl set-default`, the `LoaderEntryDefault` EFI
+//! variable). An update that ends, verified or undone, sets the default back.
+//!
+//! Cut off in the middle, the next boot starts the kernel from before the
+//! update. Its modules are exactly the ones the undo puts back, so the
+//! recovery service runs on a consistent system, undoes the update and
+//! takes the fallback off again ([`disarm`]); the next boot is normal.
+//!
+//! The EFI partition is FAT, which has no journal: a file replaced in place
+//! (or renamed over) when the power goes can leave its name pointing at
+//! clusters already freed, and the firmware then refuses to read it
+//! ("Volume corrupt"; found by tests/e2e/iso-x86_64.sh). So nothing the
+//! fallback needs is ever overwritten: every file is written under a new
+//! name derived from its contents (`<hash>-<name>`, the entry
+//! `simurvan-fallback-<hash>.conf`), synced with its directory, and only
+//! then made the default; older copies are deleted after that, and a
+//! deletion cut short only ever damages files nothing points to.
+//!
+//! Machines without systemd-boot entries (a test VM booted with `-kernel`)
+//! have nothing to fall back to: [`arm`] then does nothing.
+
+use crate::{Error, Exec, Machine, boot};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The copy of the kernel files, on the EFI partition.
+pub const DIR: &str = "/boot/simurvan-fallback";
+/// Every fallback entry's file name starts with this.
+pub const ENTRY_PREFIX: &str = "simurvan-fallback";
+/// systemd-boot's entries.
+const ENTRIES: &str = "/boot/loader/entries";
+/// Present while the fallback is the default entry; holds the entry's id.
+const ARMED: &str = "/boot/simurvan-fallback/armed";
+
+/// FNV-1a, 64 bits: names files by their contents (not a security check;
+/// a name that exists with other bytes is never reused).
+fn fnv(bytes: impl IntoIterator<Item = u8>, mut h: u64) -> u64 {
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn hash_file(p: &Path) -> Result<u64, Error> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(crate::io_err(p))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut h = FNV_START;
+    loop {
+        let n = f.read(&mut buf).map_err(crate::io_err(p))?;
+        if n == 0 {
+            return Ok(h);
+        }
+        h = fnv(buf[..n].iter().copied(), h);
+    }
+}
+
+/// `to` holds exactly `from`'s bytes, written without overwriting
+/// anything: `to` must not exist yet, or already be identical.
+fn place(from: &Path, to: &Path) -> Result<(), Error> {
+    if to.exists() {
+        if boot::same_file(from, to) {
+            return Ok(());
+        }
+        return Err(Error::Invalid(format!(
+            "{} exists with other contents; refusing to overwrite it on the EFI partition",
+            to.display()
+        )));
+    }
+    let tmp = boot::stage(from, to)?;
+    if let Err(e) = std::fs::rename(&tmp, to) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(crate::io_err(to)(e));
+    }
+    crate::settle_rename(to).map_err(crate::io_err(to))
+}
+
+/// The name of an entry file: `simurvan-fallback-<hash>.conf`.
+fn entry_id(text: &str) -> String {
+    format!("{ENTRY_PREFIX}-{:016x}.conf", fnv(text.bytes(), FNV_START))
+}
+
+fn is_ours(name: &str) -> bool {
+    name.starts_with(ENTRY_PREFIX) && Path::new(name).extension().is_some_and(|x| x == "conf")
+}
+
+/// The normal entry the fallback copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub file: String,
+    /// `linux` then each `initrd`, relative to the EFI partition.
+    pub images: Vec<String>,
+    /// Every `options` line, verbatim.
+    pub options: Vec<String>,
+}
+
+fn parse_entry(file: &str, text: &str) -> Option<Entry> {
+    let mut linux = None;
+    let mut initrds = Vec::new();
+    let mut options = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let value = value.trim();
+        match key {
+            "linux" => linux = Some(value.trim_start_matches('/').to_owned()),
+            "initrd" => initrds.push(value.trim_start_matches('/').to_owned()),
+            "options" => options.push(value.to_owned()),
+            _ => {}
+        }
+    }
+    let mut images = vec![linux?];
+    images.extend(initrds);
+    Some(Entry {
+        file: file.to_owned(),
+        images,
+        options,
+    })
+}
+
+/// The entry the machine normally boots: `loader.conf`'s `default` when it
+/// names an entry file exactly, otherwise the first entry (by name) that
+/// boots a kernel and is neither ours nor a fallback-initramfs entry.
+pub fn normal_entry<E: Exec>(m: &Machine<E>) -> Option<Entry> {
+    let dir = m.path(ENTRIES);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "conf") && !is_ours(n))
+        .collect();
+    names.sort();
+    let read = |n: &str| {
+        std::fs::read_to_string(dir.join(n))
+            .ok()
+            .and_then(|t| parse_entry(n, &t))
+    };
+    let default = std::fs::read_to_string(m.path("/boot/loader/loader.conf"))
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                let mut f = l.split_whitespace();
+                (f.next() == Some("default"))
+                    .then(|| f.next().map(str::to_owned))
+                    .flatten()
+            })
+        });
+    if let Some(d) = default
+        && names.contains(&d)
+        && let Some(e) = read(&d)
+    {
+        return Some(e);
+    }
+    names
+        .iter()
+        .filter_map(|n| read(n))
+        .find(|e| !e.images.iter().any(|i| i.contains("fallback")))
+}
+
+fn image_name(rel: &str) -> String {
+    Path::new(rel)
+        .file_name()
+        .map_or_else(|| rel.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether the fallback is the default entry now.
+pub fn is_armed<E: Exec>(m: &Machine<E>) -> bool {
+    m.path(ARMED).exists()
+}
+
+/// The id of the armed fallback entry, if any.
+pub fn armed_id<E: Exec>(m: &Machine<E>) -> Option<String> {
+    std::fs::read_to_string(m.path(ARMED))
+        .ok()
+        .map(|s| s.trim().to_owned())
+}
+
+/// Copy the kernel files the normal entry boots, write the fallback entry
+/// and make it the default. Returns `false` when the machine has no
+/// systemd-boot entry to copy (nothing to do).
+///
+/// # Errors
+///
+/// Fails when a copy, the entry or `bootctl` fails; the update must then
+/// not start (the default entry is still the normal one, or is set back).
+pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
+    let Some(normal) = normal_entry(m) else {
+        return Ok(false);
+    };
+    let boot = m.path(boot::BOOT_DIR);
+    let dir = m.path(DIR);
+    std::fs::create_dir_all(&dir).map_err(crate::io_err(&dir))?;
+    boot::sync_dir(&boot)?;
+    let mut images = Vec::with_capacity(normal.images.len());
+    let mut keep = std::collections::BTreeSet::new();
+    for rel in &normal.images {
+        let from = boot.join(rel);
+        let name = format!("{:016x}-{}", hash_file(&from)?, image_name(rel));
+        place(&from, &dir.join(&name))?;
+        images.push(format!("/simurvan-fallback/{name}"));
+        keep.insert(name);
+    }
+    boot::sync_dir(&dir)?;
+    let mut text = format!(
+        "# Written by simurvan update: the kernel from before an update (copied\n# from {}). The default entry only while an update runs.\ntitle   Simurvan (before the update)\nlinux   {}\n",
+        normal.file, images[0]
+    );
+    for i in &images[1..] {
+        let _ = writeln!(text, "initrd  {i}");
+    }
+    for o in &normal.options {
+        let _ = writeln!(text, "options {o}");
+    }
+    let id = entry_id(&text);
+    let entries = m.path(ENTRIES);
+    let entry = entries.join(&id);
+    if std::fs::read_to_string(&entry).ok().as_deref() != Some(text.as_str()) {
+        if entry.exists() {
+            return Err(Error::Invalid(format!(
+                "{} exists with other contents",
+                entry.display()
+            )));
+        }
+        crate::write_atomic(&entry, text.as_bytes())?;
+    }
+    crate::write_atomic(&m.path(ARMED), id.as_bytes())?;
+    if let Err(e) = m.exec.output("bootctl", &["set-default", &id]) {
+        let _ = std::fs::remove_file(m.path(ARMED));
+        return Err(e);
+    }
+    keep.insert("armed".to_owned());
+    prune(&dir, &entries, &keep, &id);
+    Ok(true)
+}
+
+/// Delete older fallback copies and entries. Best effort: what is left is
+/// deleted next time.
+fn prune(dir: &Path, entries: &Path, keep: &std::collections::BTreeSet<String>, id: &str) {
+    let list = |d: &Path| -> Vec<String> {
+        std::fs::read_dir(d)
+            .map(|r| {
+                r.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // Entries first: an entry must never point at a deleted file.
+    for n in list(entries) {
+        if is_ours(&n) && n != id {
+            let _ = std::fs::remove_file(entries.join(&n));
+        }
+    }
+    let _ = boot::sync_dir(entries);
+    for n in list(dir) {
+        if !keep.contains(&n) {
+            let _ = std::fs::remove_file(dir.join(&n));
+        }
+    }
+    let _ = boot::sync_dir(dir);
+}
+
+/// Make the normal entry the default again. The copy and the entry stay
+/// (they are the kernel of the last update's start, still bootable by
+/// hand from the menu). Does nothing when not armed.
+///
+/// # Errors
+///
+/// Fails when `bootctl` fails; the fallback then stays the default, which
+/// still boots (the kernel from before the update).
+pub fn disarm<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    if !is_armed(m) {
+        return Ok(());
+    }
+    m.exec.output("bootctl", &["set-default", ""])?;
+    let p: PathBuf = m.path(ARMED);
+    std::fs::remove_file(&p).map_err(crate::io_err(&p))?;
+    boot::sync_dir(&m.path(DIR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::Script;
+
+    const ARCH: &str = "# Created by: archinstall\ntitle   Arch Linux (linux)\nlinux   /vmlinuz-linux\ninitrd  /amd-ucode.img\ninitrd  /initramfs-linux.img\noptions root=PARTUUID=abc zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs\n";
+    const FALLBACK: &str = "title   Arch Linux (linux-fallback)\nlinux   /vmlinuz-linux\ninitrd  /amd-ucode.img\ninitrd  /initramfs-linux-fallback.img\noptions root=PARTUUID=abc rw\n";
+
+    fn esp(entries: &[(&str, &str)]) -> Option<tempfile::TempDir> {
+        let t = tempfile::tempdir().ok()?;
+        crate::boot::tests::write_boot(t.path(), "k6.17");
+        let e = t.path().join("boot/loader/entries");
+        let _ = std::fs::remove_file(e.join("arch.conf"));
+        for (n, s) in entries {
+            std::fs::write(e.join(n), s).ok()?;
+        }
+        Some(t)
+    }
+
+    fn m(r: &Path, s: Script) -> Machine<Script> {
+        Machine {
+            root: r.to_owned(),
+            exec: s,
+        }
+    }
+
+    fn ls(p: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .map(|r| {
+                r.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// The `bootctl set-default` the next arm will run, found by arming a
+    /// copy of the machine.
+    fn armed_entry(r: &Path) -> (String, String) {
+        let mach = m(r, Script::default());
+        let text = std::fs::read_dir(mach.path(ENTRIES))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .find(|e| is_ours(&e.file_name().to_string_lossy()))
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(e.path()).unwrap_or_default(),
+                )
+            });
+        text.unwrap_or_default()
+    }
+
+    #[test]
+    fn picks_the_normal_entry_not_the_fallback_initramfs_one() {
+        let Some(t) = esp(&[("a_linux-fallback.conf", FALLBACK), ("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let e = normal_entry(&m(t.path(), Script::default()));
+        assert_eq!(
+            e.map(|e| (e.file, e.images)),
+            Some((
+                "b_linux.conf".to_owned(),
+                vec![
+                    "vmlinuz-linux".to_owned(),
+                    "amd-ucode.img".to_owned(),
+                    "initramfs-linux.img".to_owned()
+                ]
+            ))
+        );
+        // loader.conf's default wins when it names an entry.
+        assert!(
+            std::fs::write(
+                t.path().join("boot/loader/loader.conf"),
+                "timeout 3\ndefault a_linux-fallback.conf\n"
+            )
+            .is_ok()
+        );
+        let e = normal_entry(&m(t.path(), Script::default()));
+        assert_eq!(e.map(|e| e.file).as_deref(), Some("a_linux-fallback.conf"));
+    }
+
+    #[test]
+    fn arm_copies_the_kernel_writes_the_entry_and_makes_it_default() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let r = t.path();
+        let s = Script::default()
+            .any_out("bootctl set-default simurvan-fallback-", "")
+            .out("bootctl set-default ", "");
+        let mach = m(r, s);
+        assert_eq!(arm(&mach).ok(), Some(true));
+        assert!(is_armed(&mach));
+        let (id, entry) = armed_entry(r);
+        assert_eq!(armed_id(&mach).as_deref(), Some(id.as_str()));
+        assert!(
+            mach.exec
+                .seen()
+                .iter()
+                .any(|c| c == &format!("bootctl set-default {id}"))
+        );
+        let fb = r.join("boot/simurvan-fallback");
+        let files = ls(&fb);
+        assert_eq!(files.len(), 4, "{files:?}"); // 3 images + armed
+        for f in files.iter().filter(|f| *f != "armed") {
+            let source = f.split_once('-').map(|(_, n)| n).unwrap_or_default();
+            assert_eq!(
+                std::fs::read(fb.join(f)).ok(),
+                std::fs::read(r.join("boot").join(source)).ok(),
+                "{f}"
+            );
+            assert!(
+                entry.contains(&format!("/simurvan-fallback/{f}\n")),
+                "{entry}"
+            );
+        }
+        assert!(
+            entry.contains(
+                "options root=PARTUUID=abc zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs\n"
+            ),
+            "{entry}"
+        );
+        // The entry it wrote is never taken for the normal one.
+        assert_eq!(
+            normal_entry(&mach).map(|e| e.file).as_deref(),
+            Some("b_linux.conf")
+        );
+        assert!(disarm(&mach).is_ok());
+        assert!(!is_armed(&mach));
+        assert!(mach.exec.done(), "{:?}", mach.exec.seen());
+        // Disarming again does nothing.
+        assert!(disarm(&mach).is_ok());
+    }
+
+    #[test]
+    fn a_new_kernel_gets_new_files_and_the_old_ones_go_after_the_switch() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let r = t.path();
+        let s = Script::default()
+            .any_out("bootctl set-default simurvan-fallback-", "")
+            .any_out("bootctl set-default simurvan-fallback-", "");
+        let mach = m(r, s);
+        assert_eq!(arm(&mach).ok(), Some(true));
+        let (first, _) = armed_entry(r);
+        let before = ls(&r.join("boot/simurvan-fallback"));
+        assert!(std::fs::write(r.join("boot/initramfs-linux.img"), "new").is_ok());
+        assert_eq!(arm(&mach).ok(), Some(true));
+        let (second, entry) = armed_entry(r);
+        assert_ne!(first, second);
+        let after = ls(&r.join("boot/simurvan-fallback"));
+        assert_eq!(after.len(), 4, "{after:?}");
+        // kernel and microcode unchanged: same files, never rewritten
+        assert_eq!(
+            after.iter().filter(|f| before.contains(f)).count(),
+            3,
+            "{before:?} {after:?}"
+        );
+        let new = after
+            .iter()
+            .find(|f| !before.contains(f))
+            .cloned()
+            .unwrap_or_default();
+        assert!(new.ends_with("-initramfs-linux.img"), "{new}");
+        assert!(entry.contains(&new), "{entry}");
+        // only the new entry is left
+        assert_eq!(
+            ls(&r.join("boot/loader/entries")),
+            vec!["b_linux.conf".to_owned(), second]
+        );
+    }
+
+    #[test]
+    fn never_overwrites_a_file_with_other_contents() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let r = t.path();
+        let h = hash_file(&r.join("boot/vmlinuz-linux")).unwrap_or(0);
+        let fb = r.join("boot/simurvan-fallback");
+        assert!(std::fs::create_dir_all(&fb).is_ok());
+        assert!(std::fs::write(fb.join(format!("{h:016x}-vmlinuz-linux")), "other").is_ok());
+        let mach = m(r, Script::default());
+        assert!(arm(&mach).is_err());
+        assert!(!is_armed(&mach));
+        assert!(mach.exec.seen().is_empty(), "{:?}", mach.exec.seen());
+    }
+
+    #[test]
+    fn no_entries_means_nothing_to_arm() {
+        let Some(t) = esp(&[]) else { return };
+        let mach = m(t.path(), Script::default());
+        assert_eq!(arm(&mach).ok(), Some(false));
+        assert!(!is_armed(&mach));
+        assert!(mach.exec.seen().is_empty(), "{:?}", mach.exec.seen());
+    }
+
+    #[test]
+    fn a_failed_bootctl_leaves_the_fallback_unarmed() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        let mach = m(
+            t.path(),
+            Script::default().any_fail("bootctl set-default simurvan-fallback-", "no EFI"),
+        );
+        assert!(arm(&mach).is_err());
+        assert!(!is_armed(&mach));
+    }
+
+    #[test]
+    fn a_missing_kernel_file_fails_before_bootctl() {
+        let Some(t) = esp(&[("b_linux.conf", ARCH)]) else {
+            return;
+        };
+        assert!(std::fs::remove_file(t.path().join("boot/initramfs-linux.img")).is_ok());
+        let mach = m(t.path(), Script::default());
+        assert!(arm(&mach).is_err());
+        assert!(!is_armed(&mach));
+        assert!(mach.exec.seen().is_empty(), "{:?}", mach.exec.seen());
+    }
+}

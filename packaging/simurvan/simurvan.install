@@ -1,0 +1,28 @@
+# shellcheck shell=bash
+# The recovery service finishes or undoes an update cut off by a crash; a
+# simurvan system without it is not safe to update, so the package enables
+# it (offline-safe: `systemctl enable` only writes symlinks).
+post_install() {
+    systemctl enable --quiet simurvan-update-recover.service 2>/dev/null ||
+        echo "simurvan: enable simurvan-update-recover.service by hand"
+    repo_section
+}
+
+# A system that uses the simurvan repository gets its [simurvan] section
+# rewritten to what this package's repo.conf says (channel, mirrors), with
+# the machine's own choices from /etc/simurvan/repo.conf on top. A system
+# without the section is left alone: the installer adds it.
+repo_section() {
+    [ -f /etc/pacman.conf ] || return 0
+    grep -q '^\[simurvan\]' /etc/pacman.conf || return 0
+    bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf ||
+        echo "simurvan: could not update the [simurvan] section of /etc/pacman.conf"
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    systemctl disable --quiet simurvan-update-recover.service 2>/dev/null || true
+}

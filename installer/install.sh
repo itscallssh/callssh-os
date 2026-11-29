@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# callssh OS installer (alpha).
+# Simurvan installer (alpha).
 #
 #   ./install.sh --dry-run   show every step without changing anything
 #   ./install.sh             install, asking for confirmation first
@@ -60,7 +60,7 @@ step_pre_snapshot() {
         log_warn "no snapper root config yet; the first snapshot is taken after setup"
         return 0
     fi
-    run sudo snapper -c root create --description "callssh: before install" --cleanup-algorithm number
+    run sudo snapper -c root create --description "simurvan: before install" --cleanup-algorithm number
 }
 
 step_packages() {
@@ -69,19 +69,19 @@ step_packages() {
     run sudo pacman -S --needed --noconfirm "${pkgs[@]}"
 }
 
-# snapper for / in the layout `callssh update` and `rollback` need: the
+# snapper for / in the layout `simurvan update` and `rollback` need: the
 # snapshots in the separate subvolume @snapshots, mounted at /.snapshots by
 # name (Arch wiki, Snapper: "Configuration of snapper and mount point").
 step_snapper_config() {
     if sudo snapper -c root list >/dev/null 2>&1; then
         log_dim "snapper root config already exists"
         if [[ $(findmnt -no FSROOT /.snapshots 2>/dev/null) != /@snapshots ]]; then
-            log_warn "/.snapshots is not the subvolume @snapshots: callssh update and rollback will refuse to run (see callssh doctor)"
+            log_warn "/.snapshots is not the subvolume @snapshots: simurvan update and rollback will refuse to run (see simurvan doctor)"
         fi
         return 0
     fi
     if [[ $(findmnt -no FSROOT / 2>/dev/null) != /@ ]]; then
-        log_err "/ is not the btrfs subvolume @; rollback needs the @ layout (install from the callssh ISO)"
+        log_err "/ is not the btrfs subvolume @; rollback needs the @ layout (install from the simurvan ISO)"
         return 1
     fi
     local dev uuid top
@@ -116,66 +116,66 @@ append_fstab() {
     printf '%s\n' "$1" | sudo tee -a /etc/fstab >/dev/null
 }
 
-# callssh itself, as its package: the binary, the pacman hook that keeps a
+# simurvan itself, as its package: the binary, the pacman hook that keeps a
 # copy of /boot in every snapshot, the snapper filter that keeps undochange
 # away from the update journal, and the boot service that finishes an
 # update cut off by a crash (enabled by the package). Built from this
-# checkout until the signed callssh repository serves it.
-step_callssh() {
-    if ! pacman -Q callssh >/dev/null 2>&1; then
+# checkout until the signed simurvan repository serves it.
+step_simurvan() {
+    if ! pacman -Q simurvan >/dev/null 2>&1; then
         local out
         out=$(mktemp -d)
         run sudo pacman -S --needed --noconfirm base-devel rust git
         run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out"
         if ((DRY_RUN)); then
-            log_dim "\$ sudo pacman -U $out/callssh-*.pkg.tar.zst"
+            log_dim "\$ sudo pacman -U $out/simurvan-*.pkg.tar.zst"
         else
-            run sudo pacman -U --noconfirm "$out"/callssh-*.pkg.tar.*
+            run sudo pacman -U --noconfirm "$out"/simurvan-*.pkg.tar.*
         fi
     fi
-    run sudo systemctl enable callssh-update-recover.service
-    run sudo callssh boot backup
+    run sudo systemctl enable simurvan-update-recover.service
+    run sudo simurvan boot backup
 }
 
-# The signed callssh repository (packaging/repo.conf) in pacman.conf, in
-# front of Arch's, so `callssh update` gets callssh from it from now on.
-# pacman must trust its key first: callssh-keyring, built with callssh in
-# the step before (or here, for a system that has callssh without it).
+# The signed simurvan repository (packaging/repo.conf) in pacman.conf, in
+# front of Arch's, so `simurvan update` gets simurvan from it from now on.
+# pacman must trust its key first: simurvan-keyring, built with simurvan in
+# the step before (or here, for a system that has simurvan without it).
 step_repo() {
-    if ! pacman -Q callssh-keyring >/dev/null 2>&1; then
+    if ! pacman -Q simurvan-keyring >/dev/null 2>&1; then
         local out
         out=$(mktemp -d)
         run sudo pacman -S --needed --noconfirm base-devel rust git
         run sudo "$INSTALLER_DIR/../packaging/build-packages.sh" "$out"
-        run sudo pacman -U --noconfirm "$out"/callssh-keyring-*.pkg.tar.*
+        run sudo pacman -U --noconfirm "$out"/simurvan-keyring-*.pkg.tar.*
     fi
     run sudo bash "$INSTALLER_DIR/../packaging/pacman-repo.sh" /etc/pacman.conf
 }
 
 step_post_snapshot() {
-    run sudo snapper -c root create --description "callssh: base installed" --cleanup-algorithm number
+    run sudo snapper -c root create --description "simurvan: base installed" --cleanup-algorithm number
 }
 
 main() {
     parse_args "$@"
-    log_info "callssh OS installer $VERSION$( ((DRY_RUN)) && printf ' (dry run)')"
+    log_info "Simurvan installer $VERSION$( ((DRY_RUN)) && printf ' (dry run)')"
 
     preflight_all || exit 1
 
     if ((!DRY_RUN && !ASSUME_YES)); then
         local answer
-        read -r -p "Install callssh OS base on this machine? [y/N] " answer
+        read -r -p "Install Simurvan base on this machine? [y/N] " answer
         [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || { log_info "nothing changed"; exit 0; }
     fi
 
     run_step pre-snapshot step_pre_snapshot "snapshot / before changing anything"
     run_step packages step_packages "install base packages"
     run_step snapper-config step_snapper_config "configure snapper for / (@snapshots)"
-    run_step callssh step_callssh "install callssh (update with undo, rollback, boot copy)"
-    run_step repo step_repo "add the signed callssh package repository"
+    run_step simurvan step_simurvan "install simurvan (update with undo, rollback, boot copy)"
+    run_step repo step_repo "add the signed simurvan package repository"
     run_step post-snapshot step_post_snapshot "snapshot the freshly installed base"
 
-    log_ok "done. Next: callssh doctor"
+    log_ok "done. Next: simurvan doctor"
 }
 
 # Allow tests to source this file without running main.

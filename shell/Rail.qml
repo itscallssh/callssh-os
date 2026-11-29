@@ -18,7 +18,7 @@ Scope {
             Projects.openProject(Projects.list[i]);
         } else if (i === Projects.list.length) {
             // New project: open system.toml in the editor.
-            Quickshell.execDetached(["foot", "-e", "sh", "-c", "callssh config init >/dev/null 2>&1; exec ${EDITOR:-nano} \"$(callssh config path)\""]);
+            Quickshell.execDetached(["foot", "-e", "sh", "-c", "simurvan config init >/dev/null 2>&1; exec ${EDITOR:-nano} \"$(simurvan config path)\""]);
         }
     }
 
@@ -32,7 +32,7 @@ Scope {
         color: "transparent"
         implicitWidth: hover.containsMouse ? 96 : 18
         implicitHeight: Math.max(160, Projects.list.length * 50 + 90)
-        WlrLayershell.namespace: "callssh-rail"
+        WlrLayershell.namespace: "simurvan-rail"
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         visible: !Ui.switcher
@@ -86,7 +86,7 @@ Scope {
         color: "transparent"
         implicitWidth: 300
         implicitHeight: list.height + 60
-        WlrLayershell.namespace: "callssh-switcher"
+        WlrLayershell.namespace: "simurvan-switcher"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 

@@ -16,4 +16,4 @@ Build on plain Arch Linux.
 - Newest upstream versions land quickly; we absorb the breakage risk with our
   own repo (ADR 0004) and snapshots (ADR 0006).
 - Only plain Arch is supported by the installer; derivatives get a warning
-  from `callssh doctor` and are refused by the installer.
+  from `simurvan doctor` and are refused by the installer.

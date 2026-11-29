@@ -19,7 +19,7 @@ PanelWindow {
     implicitHeight: 56 + 14 + 26
     exclusiveZone: 56 + 14
     color: "transparent"
-    WlrLayershell.namespace: "callssh-island"
+    WlrLayershell.namespace: "simurvan-island"
     WlrLayershell.layer: WlrLayer.Top
 
     readonly property var sink: Pipewire.defaultAudioSink

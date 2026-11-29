@@ -1,0 +1,175 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use simurvan_doctor::{Host, Status, overall, run_all};
+use std::fs;
+use std::path::Path;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    fs::write(p, text).expect("write");
+}
+
+fn exe(dir: &Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    fs::write(&p, "#!/bin/sh\n").expect("write");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn healthy() -> (tempfile::TempDir, Host) {
+    let t = tempfile::tempdir().expect("tmp");
+    let r = t.path();
+    write(r, "etc/os-release", "NAME=\"Arch Linux\"\nID=arch\n");
+    fs::create_dir_all(r.join("sys/firmware/efi")).expect("efi");
+    write(
+        r,
+        "proc/self/mounts",
+        "/dev/sda2 / btrfs rw,subvol=/@ 0 0\n",
+    );
+    // The simurvan layout: @ at /, @snapshots at /.snapshots, by name.
+    write(
+        r,
+        "proc/self/mountinfo",
+        "36 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvol=/@\n38 36 0:30 /@snapshots /.snapshots rw - btrfs /dev/sda2 rw,subvol=/@snapshots\n",
+    );
+    write(
+        r,
+        "etc/fstab",
+        "UUID=a / btrfs rw,subvol=/@ 0 0\nUUID=a /.snapshots btrfs rw,subvol=/@snapshots 0 0\n",
+    );
+    write(r, "etc/snapper/configs/root", "SUBVOLUME=\"/\"\n");
+    write(
+        r,
+        "etc/snapper/filters/simurvan.txt",
+        "/var/lib/simurvan/update\n",
+    );
+    let bin = r.join("usr/bin");
+    fs::create_dir_all(&bin).expect("bin");
+    for b in ["pacman", "snapper", "Hyprland", "quickshell"] {
+        exe(&bin, b);
+    }
+    let cfg = r.join("home/u/.config/simurvan/system.toml");
+    write(
+        r,
+        "home/u/.config/simurvan/system.toml",
+        simurvan_config::EXAMPLE,
+    );
+    // A sealed system part: one empty file and its checksum.
+    write(r, "usr/share/simurvan/hypr/simurvan.lua", "");
+    write(
+        r,
+        "usr/share/simurvan/MANIFEST.sha256",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ./hypr/simurvan.lua\n",
+    );
+    let host = Host {
+        root: r.to_path_buf(),
+        path_dirs: vec![bin],
+        config_path: Some(cfg),
+    };
+    (t, host)
+}
+
+fn status_of(host: &Host, id: &str) -> Status {
+    run_all(host)
+        .into_iter()
+        .find(|r| r.id == id)
+        .map(|r| r.status)
+        .expect("check exists")
+}
+
+#[test]
+fn healthy_machine_passes_everything() {
+    let (_t, host) = healthy();
+    let results = run_all(&host);
+    assert_eq!(overall(&results), Status::Pass, "{results:#?}");
+}
+
+#[test]
+fn ext4_root_fails() {
+    let (t, host) = healthy();
+    write(t.path(), "proc/self/mounts", "/dev/sda2 / ext4 rw 0 0\n");
+    assert_eq!(status_of(&host, "root-fs"), Status::Fail);
+}
+
+#[test]
+fn ubuntu_fails_and_derivative_warns() {
+    let (t, host) = healthy();
+    write(t.path(), "etc/os-release", "ID=ubuntu\nID_LIKE=debian\n");
+    assert_eq!(status_of(&host, "os"), Status::Fail);
+    write(t.path(), "etc/os-release", "ID=cachyos\nID_LIKE=arch\n");
+    assert_eq!(status_of(&host, "os"), Status::Warn);
+}
+
+#[test]
+fn bios_boot_fails() {
+    let (t, host) = healthy();
+    fs::remove_dir_all(t.path().join("sys/firmware/efi")).expect("rm");
+    assert_eq!(status_of(&host, "uefi"), Status::Fail);
+}
+
+#[test]
+fn missing_snapper_fails_but_missing_hyprland_warns() {
+    let (t, host) = healthy();
+    fs::remove_file(t.path().join("usr/bin/snapper")).expect("rm");
+    fs::remove_file(t.path().join("usr/bin/Hyprland")).expect("rm");
+    assert_eq!(status_of(&host, "snapper"), Status::Fail);
+    assert_eq!(status_of(&host, "hyprland"), Status::Warn);
+}
+
+#[test]
+fn non_executable_file_is_not_a_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let (t, host) = healthy();
+    let p = t.path().join("usr/bin/snapper");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(status_of(&host, "snapper"), Status::Fail);
+}
+
+#[test]
+fn config_states() {
+    let (t, host) = healthy();
+    let cfg = host.config_path.clone().expect("cfg");
+    fs::write(&cfg, "schema_version = 9\n").expect("write");
+    assert_eq!(status_of(&host, "config"), Status::Fail);
+    fs::remove_file(&cfg).expect("rm");
+    assert_eq!(status_of(&host, "config"), Status::Warn);
+    drop(t);
+}
+
+#[test]
+fn snapshots_inside_root_fail_the_rollback_check() {
+    let (t, host) = healthy();
+    write(
+        t.path(),
+        "proc/self/mountinfo",
+        "36 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvol=/@\n",
+    );
+    assert_eq!(status_of(&host, "rollback"), Status::Fail);
+}
+
+#[test]
+fn an_interrupted_update_fails_until_recovered() {
+    let (t, host) = healthy();
+    write(
+        t.path(),
+        "var/lib/simurvan/update/journal",
+        "version=1\nphase=pacman\npre=4\n",
+    );
+    assert_eq!(status_of(&host, "update"), Status::Fail);
+    write(
+        t.path(),
+        "var/lib/simurvan/update/journal",
+        "version=1\nphase=finished\nresult=updated\n",
+    );
+    assert_eq!(status_of(&host, "update"), Status::Pass);
+    write(t.path(), "var/lib/simurvan/update/journal", "junk");
+    assert_eq!(status_of(&host, "update"), Status::Fail);
+}
+
+#[test]
+fn a_missing_snapper_filter_fails_the_update_check() {
+    let (t, host) = healthy();
+    fs::remove_file(t.path().join("etc/snapper/filters/simurvan.txt")).expect("rm");
+    assert_eq!(status_of(&host, "update"), Status::Fail);
+}

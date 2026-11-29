@@ -23,15 +23,15 @@ root that boots.
 - Layout (the Arch wiki's suggested snapper layout): `@` at `/`, snapshots
   in the separate subvolume `@snapshots` at `/.snapshots`, every btrfs
   mount by `subvol=` and never `subvolid=`.
-- The kernel files of `/boot` are copied into `/var/lib/callssh/boot`
+- The kernel files of `/boot` are copied into `/var/lib/simurvan/boot`
   (inside `@`) by a pacman hook after every transaction and by
-  `callssh update` before its pre snapshot. Every snapshot therefore holds
+  `simurvan update` before its pre snapshot. Every snapshot therefore holds
   its own kernel.
-- `callssh update` wraps `pacman -Syu` in a snapper pre/post pair. If pacman
+- `simurvan update` wraps `pacman -Syu` in a snapper pre/post pair. If pacman
   fails or the health check fails, it runs `snapper undochange pre..post` on
   the live system and copies the kernel files of `pre` back into `/boot`.
   No reboot is needed.
-- `callssh rollback N` follows the wiki's "Restoring / to its previous
+- `simurvan rollback N` follows the wiki's "Restoring / to its previous
   snapshot" from the running system: the current `@` is renamed
   `@.broken-<UTC>`, `@snapshots/N/snapshot` is snapshotted read-write as the
   new `@`, and its kernel files go into `/boot`. It takes effect at the next
@@ -39,10 +39,10 @@ root that boots.
 
 ## Consequences
 - The ISO installer must create `@snapshots` and strip `subvolid=` from
-  fstab and boot entries; `callssh doctor` and both commands refuse to run
+  fstab and boot entries; `simurvan doctor` and both commands refuse to run
   on any other layout rather than give a false sense of safety.
 - Snapshots taken before the kernel copy existed cannot be rolled back to;
-  `callssh rollback` refuses them with that reason.
+  `simurvan rollback` refuses them with that reason.
 - Old roots (`@.broken-…`) are kept until the user deletes them.
 - `snapper undochange` restores files, not running processes: a service
   upgraded and restarted during a failed update keeps running its new code
@@ -52,8 +52,8 @@ root that boots.
 ## Amendment (2026-11-27, found by tests/e2e)
 `snapper undochange` alone did not undo an upgrade: snapper 0.13.2 did not
 list a file whose content changed while its mtime stayed the same, and
-pacman sets mtimes from the package. After `undochange`, `callssh update`
+pacman sets mtimes from the package. After `undochange`, `simurvan update`
 now copies every file of every package that changed back from the pre
 snapshot (`cp -a --reflink`, replacing rather than writing into files in
-use) and removes files only the new versions had (crate callssh-system,
+use) and removes files only the new versions had (crate simurvan-system,
 `pkgfiles`). The end-to-end test covers it.

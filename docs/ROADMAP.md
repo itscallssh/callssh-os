@@ -7,8 +7,8 @@ the current one is done. Dates are estimates for one part-time developer.
 | Phase | Weeks | Scope | Exit criterion | Release |
 |---|---|---|---|---|
 | 0 Foundation | 1–2 | repo, docs, ADRs, keybinding spec, CI, config + doctor | CI green; specs reviewed | 0.0.1 |
-| 1 Stable base | 3–8 | installer, snapper, callssh repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
-| 2 Core + config | 9–14 | `callsshd` (D-Bus), planner, `apply --dry-run`, `apply` | whole machine rebuilt from one file in a VM | 0.2 |
+| 1 Stable base | 3–8 | installer, snapper, Simurvan repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
+| 2 Core + config | 9–14 | `simurvand` (D-Bus), planner, `apply --dry-run`, `apply` | whole machine rebuilt from one file in a VM | 0.2 |
 | 3 Shell + palette | 15–22 | QML bar, notifications, OSD, palette + plugin API | palette < 50 ms; shell idle < 150 MB | 0.3 |
 | 4 Projects | 23–30 | project workspaces, session save/restore | exact restore after reboot | 0.5 public beta |
 | 5 Experience | 31–38 | settings app, live themes, focus modes, shortcut hints | no common task needs a text editor | 0.8 |
@@ -16,28 +16,28 @@ the current one is done. Dates are estimates for one part-time developer.
 
 ## Phase 2 checklist
 
-- [ ] `callsshd` on D-Bus
+- [ ] `simurvand` on D-Bus
 - [ ] Planner: what `system.toml` changes on this machine
-- [ ] `callssh apply --dry-run` and `callssh apply`, inside a snapshot pair
+- [ ] `simurvan apply --dry-run` and `simurvan apply`, inside a snapshot pair
 - [ ] Hyprland and app configs generated from `system.toml` (ADR 0003)
 - [ ] The user's `system.toml` in a git repository of their own; install, clone, `apply` gives the same machine (ADR 0011)
 - [ ] VM test in CI: the whole machine rebuilt from one file (exit criterion)
 
 ## Phase 1 checklist
 
-- [x] `callssh update`: pre/post snapshots, health check, automatic undo
-- [x] `callssh rollback N` / `--list`: root subvolume swap, kernel files restored
+- [x] `simurvan update`: pre/post snapshots, health check, automatic undo
+- [x] `simurvan rollback N` / `--list`: root subvolume swap, kernel files restored
 - [x] Layout: `@snapshots`, mounts by name; ISO installer and install.sh set it up; doctor checks it
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
-- [ ] callssh pacman repository with pinned, tested versions and signing (ADR 0004)
-- [x] Installed systems use the signed repository: keyring + `[callssh]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)
+- [ ] Simurvan pacman repository with pinned, tested versions and signing (ADR 0004)
+- [x] Installed systems use the signed repository: keyring + `[simurvan]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)
 - [x] VM test: break updates on purpose, prove undo and rollback (tests/e2e, aarch64 QEMU)
 - [x] Update journal + boot-time recovery of an interrupted update (ADR 0009); no unverified update after pacman
 - [x] `/boot` copy and restore crash-safe and idempotent; restore removes kernels the snapshot never had
 - [x] Strict health check: missing programs fail, modules index, boot entries, fstab/passwd, judged against the state before
 - [x] VM test of a power cut mid-update (tests/e2e stage 3) passing in CI
 - [x] Fallback boot entry while an update runs: a half-written `/boot` still boots (ADR 0010)
-- [x] Unattended install (`callssh-install --answers`)
+- [x] Unattended install (`simurvan-install --answers`)
 - [x] Same test in CI on x86_64 from the ISO (iso-e2e.yml: unattended install in about 2 minutes, 4 boots, power cut)
 - [ ] `stable` channel, promoted from `testing` after CI and a week of use (ADR 0004)
 - [ ] aarch64 packages in the repository
@@ -49,12 +49,12 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] License, README, vision, architecture, ADRs 0001–0006
 - [x] Keybinding grammar and v1 table
 - [x] `system.toml` schema v1 with parser, validator, tests
-- [x] `callssh doctor` with injectable host and tests
-- [x] `callssh config path/check/init` with atomic writes and tests
+- [x] `simurvan doctor` with injectable host and tests
+- [x] `simurvan config path/check/init` with atomic writes and tests
 - [x] Installer preflight + resumable step runner + tests
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
-- [ ] Create the `callssh` GitHub org and push
-- [ ] Move `callssh-pkgs` to `callssh/pkgs`; update `REPO_URL` in `packaging/repo.conf` and the `PKGS_TOKEN` secret (ADR 0011)
+- [x] Create the GitHub org (`simurlabs`, 2026-11-29) and move the repositories (`simurlabs/os`, `simurlabs/pkgs`); the OS is named Simurvan
+- [ ] Move `simurlabs/pkgs` to `simurlabs/pkgs`; update `REPO_URL` in `packaging/repo.conf` and the `PKGS_TOKEN` secret (ADR 0011)
 - [x] First real run of `install.sh --dry-run` on an Arch VM (iso-e2e.yml, on the installed x86_64 system)
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)

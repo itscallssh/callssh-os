@@ -5,7 +5,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 
-// Projects from system.toml (via `callssh project list`) and the one in use.
+// Projects from system.toml (via `simurvan project list`) and the one in use.
 // Each project lives on its own named Hyprland workspace, `p:<name>`.
 Singleton {
     id: root
@@ -19,7 +19,7 @@ Singleton {
         for (const p of list) if (p.name === currentName) return p;
         return null;
     }
-    readonly property string configFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/callssh/system.toml"
+    readonly property string configFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/simurvan/system.toml"
 
     function workspaceName(p) { return "p:" + p.name; }
 
@@ -45,7 +45,7 @@ Singleton {
 
     Process {
         id: load
-        command: ["callssh", "project", "list"]
+        command: ["simurvan", "project", "list"]
         running: true
         stdout: StdioCollector {
             onStreamFinished: {

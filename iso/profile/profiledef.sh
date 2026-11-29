@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
-# archiso profile for the callssh OS live/installer ISO.
+# archiso profile for the Simurvan live/installer ISO.
 # Based on archiso's releng profile (tested with archiso 92); build.sh copies
 # releng and overlays this directory on top of it.
 
-iso_name="callssh"
-iso_label="CALLSSH_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
-iso_publisher="callssh OS <https://github.com/callssh/os>"
-iso_application="callssh OS installer"
+iso_name="simurvan"
+iso_label="SIMURVAN_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
+iso_publisher="Simurvan <https://github.com/simurlabs/os>"
+iso_application="Simurvan installer"
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="arch"
 buildmodes=('iso')
@@ -25,6 +25,6 @@ file_permissions=(
   ["/usr/local/bin/choose-mirror"]="0:0:755"
   ["/usr/local/bin/Installation_guide"]="0:0:755"
   ["/usr/local/bin/livecd-sound"]="0:0:755"
-  ["/usr/local/bin/callssh-install"]="0:0:755"
-  ["/usr/local/lib/callssh/archinstall-config"]="0:0:755"
+  ["/usr/local/bin/simurvan-install"]="0:0:755"
+  ["/usr/local/lib/simurvan/archinstall-config"]="0:0:755"
 )

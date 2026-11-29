@@ -30,8 +30,8 @@ refuse() { # refuse <name> <cmd...>: the command must fail, for the right reason
 work=$(mktemp -d)
 export GNUPGHOME=$work/gnupg
 install -d -m700 "$GNUPGHOME"
-gpg --batch --quick-gen-key --passphrase '' "callssh repo test <test@callssh.invalid>" ed25519 sign never 2>/dev/null
-KEY_FPR=$(gpg --with-colons --list-keys test@callssh.invalid | awk -F: '/^fpr/ { print $10; exit }')
+gpg --batch --quick-gen-key --passphrase '' "simurvan repo test <test@simurvan.invalid>" ed25519 sign never 2>/dev/null
+KEY_FPR=$(gpg --with-colons --list-keys test@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
 export KEY_FPR
 check "throwaway key" test -n "$KEY_FPR"
 
@@ -42,7 +42,7 @@ repo=$work/repo
 # pacman downloads as its own unprivileged user (DownloadUser): the
 # repository must be readable by it, as a web server's would be.
 chmod 755 "$work"
-check "publish into a signed repository" "$ROOT/packaging/make-repo.sh" "$repo" "$work"/pkgs/callssh-*.pkg.tar.zst
+check "publish into a signed repository" "$ROOT/packaging/make-repo.sh" "$repo" "$work"/pkgs/simurvan-*.pkg.tar.zst
 check "the database is signed" test -s "$repo/$REPO_NAME.db.tar.gz.sig"
 chmod -R a+rX "$repo"
 
@@ -53,33 +53,33 @@ gpg --armor --export "$KEY_FPR" >"$work/pub.asc"
 pacman-key --add "$work/pub.asc" >/dev/null 2>&1
 pacman-key --lsign-key "$KEY_FPR" >/dev/null 2>&1
 cp /etc/pacman.conf "$work/pacman.conf.orig"
-# This machine's repository is the local one: /etc/callssh/repo.conf, the
+# This machine's repository is the local one: /etc/simurvan/repo.conf, the
 # same file a user would use for a local mirror. The packaged
 # pacman-repo.sh writes the section, and the package's own install script
 # keeps it pointing here.
-install -d /etc/callssh
-printf 'REPO_URL=file://%s\nREPO_MIRRORS=""\nREPO_CHANNEL=%s\n' "$work" "$(basename "$repo")" >/etc/callssh/repo.conf
+install -d /etc/simurvan
+printf 'REPO_URL=file://%s\nREPO_MIRRORS=""\nREPO_CHANNEL=%s\n' "$work" "$(basename "$repo")" >/etc/simurvan/repo.conf
 check "pacman-repo.sh adds the local repository" bash "$ROOT/packaging/pacman-repo.sh" /etc/pacman.conf
 check "pacman syncs the signed database" pacman -Sy
-check "and installs callssh from it" pacman -S --noconfirm "$REPO_NAME/callssh"
-check "from the callssh repository" bash -c "pacman -Si $REPO_NAME/callssh | grep -q '^Repository *: $REPO_NAME'"
-pacman -R --noconfirm callssh >/dev/null 2>&1
-rm -rf /var/cache/pacman/pkg/callssh-*
+check "and installs simurvan from it" pacman -S --noconfirm "$REPO_NAME/simurvan"
+check "from the simurvan repository" bash -c "pacman -Si $REPO_NAME/simurvan | grep -q '^Repository *: $REPO_NAME'"
+pacman -R --noconfirm simurvan >/dev/null 2>&1
+rm -rf /var/cache/pacman/pkg/simurvan-*
 
 # A package changed after signing.
-pkg=$(compgen -G "$repo/callssh-[0-9]*.pkg.tar.zst" | head -n1)
+pkg=$(compgen -G "$repo/simurvan-[0-9]*.pkg.tar.zst" | head -n1)
 cp -- "$pkg" "$work/good.pkg"
 # Same size, one byte different: only the checksum and signature catch it.
 printf '\x55' | dd of="$pkg" bs=1 seek=4096 conv=notrunc status=none
-refuse "a changed package is refused" pacman -S --noconfirm "$REPO_NAME/callssh"
+refuse "a changed package is refused" pacman -S --noconfirm "$REPO_NAME/simurvan"
 cp -- "$work/good.pkg" "$pkg"
-rm -rf /var/cache/pacman/pkg/callssh-*
+rm -rf /var/cache/pacman/pkg/simurvan-*
 
 # A package with no signature at all.
 mv -- "$pkg.sig" "$work/good.sig"
-refuse "an unsigned package is refused" pacman -S --noconfirm "$REPO_NAME/callssh"
+refuse "an unsigned package is refused" pacman -S --noconfirm "$REPO_NAME/simurvan"
 mv -- "$work/good.sig" "$pkg.sig"
-rm -rf /var/cache/pacman/pkg/callssh-*
+rm -rf /var/cache/pacman/pkg/simurvan-*
 
 # A database changed after signing.
 cp -- "$repo/$REPO_NAME.db.tar.gz" "$work/good.db"
@@ -89,13 +89,13 @@ cp -- "$work/good.db" "$repo/$REPO_NAME.db.tar.gz"
 check "the good database syncs again" pacman -Syy
 
 # A key nobody trusts.
-gpg --batch --quick-gen-key --passphrase '' "stranger <x@callssh.invalid>" ed25519 sign never 2>/dev/null
-other=$(gpg --with-colons --list-keys x@callssh.invalid | awk -F: '/^fpr/ { print $10; exit }')
+gpg --batch --quick-gen-key --passphrase '' "stranger <x@simurvan.invalid>" ed25519 sign never 2>/dev/null
+other=$(gpg --with-colons --list-keys x@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
 gpg --batch --yes --local-user "$other" --detach-sign --no-armor --output "$pkg.sig" "$pkg"
-refuse "a package signed by an untrusted key is refused" pacman -S --noconfirm "$REPO_NAME/callssh"
+refuse "a package signed by an untrusted key is refused" pacman -S --noconfirm "$REPO_NAME/simurvan"
 
 cp "$work/pacman.conf.orig" /etc/pacman.conf
-rm -f /etc/callssh/repo.conf
+rm -f /etc/simurvan/repo.conf
 rm -rf -- "$work"
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

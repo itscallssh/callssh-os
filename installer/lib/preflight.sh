@@ -1,13 +1,13 @@
 # shellcheck shell=bash
 # Read-only checks that must pass before the installer changes anything.
-# They mirror `callssh doctor`, which cannot be used here because the
-# callssh binary is not installed yet.
+# They mirror `simurvan doctor`, which cannot be used here because the
+# simurvan binary is not installed yet.
 #
-# Every path is read under ${CALLSSH_ROOT:-} so tests can point the checks
+# Every path is read under ${SIMURVAN_ROOT:-} so tests can point the checks
 # at a fake root. Each check prints one line and returns 0 (pass), 1 (fail).
 
-: "${CALLSSH_ROOT:=}"
-: "${CALLSSH_MIN_FREE_GB:=10}"
+: "${SIMURVAN_ROOT:=}"
+: "${SIMURVAN_MIN_FREE_GB:=10}"
 
 # Echo the value of KEY from an os-release file.
 _os_release_get() {
@@ -25,7 +25,7 @@ _os_release_get() {
 }
 
 preflight_os() {
-    local f="$CALLSSH_ROOT/etc/os-release" id
+    local f="$SIMURVAN_ROOT/etc/os-release" id
     if [[ ! -r $f ]]; then
         log_err "os: cannot read /etc/os-release"
         return 1
@@ -35,12 +35,12 @@ preflight_os() {
         log_ok "os: Arch Linux"
         return 0
     fi
-    log_err "os: '$id' is not Arch Linux; callssh OS installs on Arch only"
+    log_err "os: '$id' is not Arch Linux; Simurvan installs on Arch only"
     return 1
 }
 
 preflight_uefi() {
-    if [[ -d "$CALLSSH_ROOT/sys/firmware/efi" ]]; then
+    if [[ -d "$SIMURVAN_ROOT/sys/firmware/efi" ]]; then
         log_ok "uefi: booted in UEFI mode"
         return 0
     fi
@@ -49,8 +49,8 @@ preflight_uefi() {
 }
 
 preflight_root_fs() {
-    local f="$CALLSSH_ROOT/proc/self/mounts" dev mnt ty rest found=''
-    [[ -r $f ]] || f="$CALLSSH_ROOT/proc/mounts"
+    local f="$SIMURVAN_ROOT/proc/self/mounts" dev mnt ty rest found=''
+    [[ -r $f ]] || f="$SIMURVAN_ROOT/proc/mounts"
     if [[ ! -r $f ]]; then
         log_err "root-fs: cannot read the mount table"
         return 1
@@ -87,19 +87,19 @@ preflight_sudo() {
 
 preflight_free_space() {
     local avail_kb gb
-    avail_kb=$(df -Pk "${CALLSSH_ROOT:-/}" | awk 'NR==2 {print $4}')
+    avail_kb=$(df -Pk "${SIMURVAN_ROOT:-/}" | awk 'NR==2 {print $4}')
     gb=$((avail_kb / 1024 / 1024))
-    if ((gb >= CALLSSH_MIN_FREE_GB)); then
+    if ((gb >= SIMURVAN_MIN_FREE_GB)); then
         log_ok "disk: ${gb} GB free"
         return 0
     fi
-    log_err "disk: ${gb} GB free, need at least ${CALLSSH_MIN_FREE_GB} GB"
+    log_err "disk: ${gb} GB free, need at least ${SIMURVAN_MIN_FREE_GB} GB"
     return 1
 }
 
 preflight_network() {
-    if [[ -n ${CALLSSH_OFFLINE:-} ]]; then
-        log_warn "network: skipped (CALLSSH_OFFLINE set); packages must come from a local mirror"
+    if [[ -n ${SIMURVAN_OFFLINE:-} ]]; then
+        log_warn "network: skipped (SIMURVAN_OFFLINE set); packages must come from a local mirror"
         return 0
     fi
     if command -v curl >/dev/null 2>&1 &&
@@ -107,7 +107,7 @@ preflight_network() {
         log_ok "network: archlinux.org reachable"
         return 0
     fi
-    log_err "network: cannot reach archlinux.org (set CALLSSH_OFFLINE=1 to use a local mirror)"
+    log_err "network: cannot reach archlinux.org (set SIMURVAN_OFFLINE=1 to use a local mirror)"
     return 1
 }
 

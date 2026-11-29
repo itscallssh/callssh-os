@@ -8,8 +8,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 
 export NO_COLOR=1
-export CALLSSH_ROOT="$TMP/root"
-export CALLSSH_STATE_DIR="$TMP/state"
+export SIMURVAN_ROOT="$TMP/root"
+export SIMURVAN_STATE_DIR="$TMP/state"
 # shellcheck source=../installer/install.sh
 source "$ROOT_DIR/installer/install.sh"
 set +e  # the installer enables errexit; tests check statuses themselves
@@ -31,36 +31,36 @@ expect() { # expect <0|1> <description> <command...>
 }
 
 mk_root() {
-    rm -rf -- "$CALLSSH_ROOT"
-    mkdir -p "$CALLSSH_ROOT/etc" "$CALLSSH_ROOT/proc/self" "$CALLSSH_ROOT/sys/firmware/efi"
-    printf 'NAME="Arch Linux"\nID=arch\n' >"$CALLSSH_ROOT/etc/os-release"
-    printf '/dev/sda2 / btrfs rw,subvol=/@ 0 0\n' >"$CALLSSH_ROOT/proc/self/mounts"
+    rm -rf -- "$SIMURVAN_ROOT"
+    mkdir -p "$SIMURVAN_ROOT/etc" "$SIMURVAN_ROOT/proc/self" "$SIMURVAN_ROOT/sys/firmware/efi"
+    printf 'NAME="Arch Linux"\nID=arch\n' >"$SIMURVAN_ROOT/etc/os-release"
+    printf '/dev/sda2 / btrfs rw,subvol=/@ 0 0\n' >"$SIMURVAN_ROOT/proc/self/mounts"
 }
 
 # --- os ---
 mk_root
 expect 0 "arch passes" preflight_os
-printf 'ID="ubuntu"\n' >"$CALLSSH_ROOT/etc/os-release"
+printf 'ID="ubuntu"\n' >"$SIMURVAN_ROOT/etc/os-release"
 expect 1 "ubuntu fails" preflight_os
-printf 'ID=endeavouros\nID_LIKE=arch\n' >"$CALLSSH_ROOT/etc/os-release"
+printf 'ID=endeavouros\nID_LIKE=arch\n' >"$SIMURVAN_ROOT/etc/os-release"
 expect 1 "derivatives fail in the installer" preflight_os
-rm "$CALLSSH_ROOT/etc/os-release"
+rm "$SIMURVAN_ROOT/etc/os-release"
 expect 1 "missing os-release fails" preflight_os
 
 # --- uefi ---
 mk_root
 expect 0 "uefi passes" preflight_uefi
-rmdir "$CALLSSH_ROOT/sys/firmware/efi"
+rmdir "$SIMURVAN_ROOT/sys/firmware/efi"
 expect 1 "bios fails" preflight_uefi
 
 # --- root fs ---
 mk_root
 expect 0 "btrfs root passes" preflight_root_fs
-printf 'rootfs / rootfs rw 0 0\n/dev/sda2 / ext4 rw 0 0\n' >"$CALLSSH_ROOT/proc/self/mounts"
+printf 'rootfs / rootfs rw 0 0\n/dev/sda2 / ext4 rw 0 0\n' >"$SIMURVAN_ROOT/proc/self/mounts"
 expect 1 "ext4 root fails" preflight_root_fs
-printf 'rootfs / rootfs rw 0 0\n/dev/sda2 / btrfs rw 0 0\n' >"$CALLSSH_ROOT/proc/self/mounts"
+printf 'rootfs / rootfs rw 0 0\n/dev/sda2 / btrfs rw 0 0\n' >"$SIMURVAN_ROOT/proc/self/mounts"
 expect 0 "last / entry wins" preflight_root_fs
-printf 'proc /proc proc rw 0 0\n' >"$CALLSSH_ROOT/proc/self/mounts"
+printf 'proc /proc proc rw 0 0\n' >"$SIMURVAN_ROOT/proc/self/mounts"
 expect 1 "no / entry fails" preflight_root_fs
 
 # --- package list ---

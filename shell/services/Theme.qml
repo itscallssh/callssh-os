@@ -5,13 +5,13 @@ import Quickshell
 import Quickshell.Io
 
 // Design tokens. Colors come only from the theme JSON written by
-// `callssh theme render quickshell`; QML never holds a color of its own.
+// `simurvan theme render quickshell`; QML never holds a color of its own.
 // The user's file wins; the system copy is the fallback.
 Singleton {
     id: root
 
-    readonly property string userFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/callssh/theme.json"
-    readonly property string systemFile: "/usr/share/callssh/themes/chini.json"
+    readonly property string userFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/simurvan/theme.json"
+    readonly property string systemFile: "/usr/share/simurvan/themes/chini.json"
 
     property var data: ({})
     readonly property var c: data.colors || ({})
@@ -49,7 +49,7 @@ Singleton {
     readonly property string fontMono: "JetBrains Mono"
 
     // Motion: 160 ms, none when the user asks for reduced motion.
-    readonly property bool reducedMotion: Quickshell.env("CALLSSH_REDUCED_MOTION") === "1"
+    readonly property bool reducedMotion: Quickshell.env("SIMURVAN_REDUCED_MOTION") === "1"
     readonly property int motion: reducedMotion ? 0 : 160
 
     function load(text) {
@@ -60,7 +60,7 @@ Singleton {
                 return true;
             }
         } catch (e) {
-            console.warn("callssh: theme file is not valid JSON:", e);
+            console.warn("simurvan: theme file is not valid JSON:", e);
         }
         return false;
     }

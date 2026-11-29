@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the callssh end-to-end test in a disposable aarch64 VM (QEMU, no KVM
-# needed): Arch Linux ARM on a real btrfs disk with the callssh layout, a
+# Run the simurvan end-to-end test in a disposable aarch64 VM (QEMU, no KVM
+# needed): Arch Linux ARM on a real btrfs disk with the simurvan layout, a
 # separate FAT /boot, real pacman, snapper and btrfs. Two boots: stage 1
 # sets up and runs the update tests and a rollback; stage 2 checks the
 # rolled-back system and cuts the power mid-update; stage 3 checks that
@@ -9,7 +9,7 @@
 # Needs root (to build the disk images), and on a Debian host:
 #   qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
 #
-#   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR CALLSSH_BIN WORK_DIR
+#   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR SIMURVAN_BIN WORK_DIR
 #
 # ROOTFS_DIR is an extracted ArchLinuxARM-aarch64-latest.tar.gz; it is
 # modified in place. The VM boots the host's Debian arm64 kernel, whose
@@ -20,7 +20,7 @@ set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../.." && pwd)
 ROOTFS=${1:?rootfs dir}
-BIN=${2:?callssh binary}
+BIN=${2:?simurvan binary}
 WORK=${3:?work dir}
 KVER=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -name '*arm64' -printf '%f\n' | sort | tail -n1)
 [[ -n $KVER ]] || { echo "no arm64 kernel in /usr/lib/modules" >&2; exit 2; }
@@ -42,11 +42,11 @@ prepare() {
     install -m644 "$INITRD" "$s/root/e2e/boot/initramfs-linux.img"
     python3 "$HERE/make_packages.py" "$s/root/e2e/pool" >/dev/null
     install -m755 "${E2E_GUEST:-$HERE/guest.sh}" "$s/root/e2e/guest.sh"
-    # callssh's files where its package puts them (packaging/stage.sh), and
+    # simurvan's files where its package puts them (packaging/stage.sh), and
     # its recovery service enabled as the package's install script does.
     "$ROOT/packaging/stage.sh" "$s" "$BIN"
-    ln -sf /usr/lib/systemd/system/callssh-update-recover.service \
-        "$s/etc/systemd/system/multi-user.target.wants/callssh-update-recover.service"
+    ln -sf /usr/lib/systemd/system/simurvan-update-recover.service \
+        "$s/etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service"
     install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"
     ln -sf ../e2e.service "$s/etc/systemd/system/multi-user.target.wants/e2e.service"
     # The test writes to the serial console; a login prompt there would hang
@@ -54,7 +54,7 @@ prepare() {
     ln -sf /dev/null "$s/etc/systemd/system/serial-getty@ttyAMA0.service"
     rm -rf -- "$s/var/log/e2e"
     cat >"$s/etc/fstab" <<'FSTAB'
-# callssh layout, mounted by name (never subvolid=)
+# simurvan layout, mounted by name (never subvolid=)
 /dev/vda  /                      btrfs  rw,noatime,compress=zstd,subvol=/@           0 0
 /dev/vda  /.snapshots            btrfs  rw,noatime,compress=zstd,subvol=/@snapshots  0 0
 /dev/vda  /home                  btrfs  rw,noatime,compress=zstd,subvol=/@home       0 0
@@ -62,7 +62,7 @@ prepare() {
 /dev/vda  /var/cache/pacman/pkg  btrfs  rw,noatime,compress=zstd,subvol=/@pkg        0 0
 /dev/vdb  /boot                  vfat   rw,relatime                                  0 0
 FSTAB
-    echo callssh-e2e >"$s/etc/hostname"
+    echo simurvan-e2e >"$s/etc/hostname"
 }
 
 images() {

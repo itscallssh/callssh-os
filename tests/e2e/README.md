@@ -1,7 +1,7 @@
 # End-to-end tests in a real VM
 
 Both scripts boot a disposable Arch Linux ARM VM in QEMU (no KVM needed) on
-a real btrfs disk with the callssh layout (`@`, `@snapshots`, `@home`,
+a real btrfs disk with the Simurvan layout (`@`, `@snapshots`, `@home`,
 `@log`, `@pkg`, mounted by name) and a separate FAT `/boot`.
 
 ## `run-aarch64.sh`: update, undo and rollback
@@ -34,9 +34,9 @@ wait for the whole run in one command.
 # Debian arm64 host, as root:
 apt install qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
 mkdir rootfs && tar -xpzf ArchLinuxARM-aarch64-latest.tar.gz -C rootfs
-cargo build --release -p callssh-cli
-tests/e2e/run-aarch64.sh "$PWD/rootfs" target/release/callssh /tmp/e2e
-tests/e2e/screenshot-aarch64.sh "$PWD/rootfs" target/release/callssh /tmp/shot
+cargo build --release -p simurvan-cli
+tests/e2e/run-aarch64.sh "$PWD/rootfs" target/release/simurvan /tmp/e2e
+tests/e2e/screenshot-aarch64.sh "$PWD/rootfs" target/release/simurvan /tmp/shot
 ```
 
 Never run the guest scripts on a real machine.
@@ -44,20 +44,20 @@ Never run the guest scripts on a real machine.
 ## `iso-x86_64.sh`: the real install (x86_64, UEFI)
 
 Builds nothing itself: give it an ISO from `iso/build.sh`. The ISO boots in
-QEMU with OVMF and installs itself unattended (`callssh-install --answers`,
+QEMU with OVMF and installs itself unattended (`simurvan-install --answers`,
 started through archiso's `script=` parameter); the installed system then
 boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 
 | boot | What is proven |
 |---|---|
-| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start; `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; `callssh-keyring` installed, its key trusted by pacman, `[callssh]` first in pacman.conf with signatures required; a real update from the Arch mirrors that syncs the published signed `[callssh]` database and keeps the callssh under test; a good canary update kept; one that deletes the initramfs undone; rollback |
+| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start; `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; `simurvan-keyring` installed, its key trusted by pacman, `[simurvan]` first in pacman.conf with signatures required; a real update from the Arch mirrors that syncs the published signed `[simurvan]` database and keeps the simurvan under test; a good canary update kept; one that deletes the initramfs undone; rollback |
 | 2 | the rolled-back system; then a power cut (sysrq b) while pacman is half way through an update that deleted the initramfs, with the fallback entry armed |
-| 3 | the machine came up from the fallback entry (`callssh-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
+| 3 | the machine came up from the fallback entry (`simurvan-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
 | 4 | the normal entry boots, with the restored initramfs |
 
 ```sh
 # Ubuntu/Debian x86_64 host with KVM:
 apt install qemu-system-x86 qemu-utils ovmf libarchive-tools python3
 python3 tests/e2e/make_packages.py --no-qs /tmp/pool
-tests/e2e/iso-x86_64.sh out/callssh-*.iso /tmp/pool /tmp/iso-e2e
+tests/e2e/iso-x86_64.sh out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
 ```

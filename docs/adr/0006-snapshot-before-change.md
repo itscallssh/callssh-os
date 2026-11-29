@@ -9,7 +9,7 @@ Stability is the top principle. Any change can fail in ways tests miss.
 ## Decision
 Every operation that changes the system (install, update, apply) first takes
 a snapper snapshot of `/`. Disabling this is possible but produces a warning
-in validation and in `callssh doctor`.
+in validation and in `simurvan doctor`.
 
 ## Consequences
 btrfs root is a hard requirement. Snapshot retention is configurable

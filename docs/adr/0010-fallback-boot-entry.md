@@ -10,9 +10,9 @@ power cut while pacman replaces the kernel or the initramfs can leave
 normal systemd-boot entry starts nothing.
 
 ## Decision
-After the pre snapshot and before pacman, `callssh update` copies the files
+After the pre snapshot and before pacman, `simurvan update` copies the files
 the normal entry boots (kernel, microcode, initramfs) to
-`/boot/callssh-fallback/`, writes the entry `callssh-fallback-<hash>.conf`
+`/boot/simurvan-fallback/`, writes the entry `simurvan-fallback-<hash>.conf`
 with the normal entry's options, and makes it the default with
 `bootctl set-default` (the `LoaderEntryDefault` EFI variable).
 
@@ -50,7 +50,7 @@ back to and skip it. Copies are skipped when identical.
 - An update can no longer leave the machine unable to boot through
   `/boot`: proven by tests/e2e/iso-x86_64.sh, which deletes the initramfs
   in the middle of pacman, cuts the power, and checks that the next boot
-  came up from `callssh-fallback.conf` and recovered.
+  came up from `simurvan-fallback.conf` and recovered.
 - About one more kernel and initramfs on the EFI partition (1 GiB).
 - The fallback entry stays in the menu between updates: the kernel from
   the start of the last update, bootable by hand.

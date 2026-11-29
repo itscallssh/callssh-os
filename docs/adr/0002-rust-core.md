@@ -9,7 +9,7 @@ strong typing for the config schema, good D-Bus support (zbus), and a single
 static-ish binary.
 
 ## Decision
-Write `callsshd` and `callssh` in Rust, edition 2024, MSRV 1.88.
+Write `simurvand` and `simurvan` in Rust, edition 2024, MSRV 1.88.
 `unsafe` is forbidden; `unwrap` is denied outside tests.
 
 ## Consequences

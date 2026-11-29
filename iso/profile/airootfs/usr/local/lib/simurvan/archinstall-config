@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Write the archinstall config and credentials for a Simurvan install.
+
+Usage: archinstall-config DISK HOSTNAME TIMEZONE PACKAGES_FILE OUT_DIR
+Reads USERNAME and PASSWORD_HASH from the environment (never argv, so they
+do not show up in `ps`). Writes OUT_DIR/config.json and OUT_DIR/creds.json.
+
+The JSON matches archinstall's user_configuration.json format; it is checked
+against archinstall itself by tests/iso_config_test.sh.
+"""
+
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+MIN_DISK = 20 * GIB
+
+
+def size(value: int, sector: int) -> dict:
+    return {"value": value, "unit": "B", "sector_size": {"value": sector, "unit": "B"}}
+
+
+def read_packages(path: Path) -> list[str]:
+    out = []
+    for line in path.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            out.append(line)
+    return out
+
+
+def disk_layout(disk: str, total: int, sector: int) -> dict:
+    if total < MIN_DISK:
+        raise SystemExit(f"error: {disk} is smaller than 20 GiB")
+    boot_start, boot_len = MIB, GIB
+    root_start = boot_start + boot_len
+    # Leave 1 MiB at the end for the backup GPT, aligned down to a MiB.
+    root_len = ((total - MIB) // MIB) * MIB - root_start
+    subvols = [
+        {"name": "@", "mountpoint": "/"},
+        {"name": "@home", "mountpoint": "/home"},
+        # snapper's snapshots of @ live outside it, so a rollback that
+        # replaces @ keeps them (Arch wiki, Snapper: suggested layout).
+        {"name": "@snapshots", "mountpoint": "/.snapshots"},
+        {"name": "@log", "mountpoint": "/var/log"},
+        {"name": "@pkg", "mountpoint": "/var/cache/pacman/pkg"},
+    ]
+    return {
+        "config_type": "default_layout",
+        "device_modifications": [
+            {
+                "device": disk,
+                "wipe": True,
+                "partitions": [
+                    {
+                        "obj_id": str(uuid.uuid4()),
+                        "status": "create",
+                        "type": "primary",
+                        "start": size(boot_start, sector),
+                        "size": size(boot_len, sector),
+                        "fs_type": "fat32",
+                        "mountpoint": "/boot",
+                        "mount_options": [],
+                        "flags": ["boot", "esp"],
+                        "dev_path": None,
+                        "btrfs": [],
+                    },
+                    {
+                        "obj_id": str(uuid.uuid4()),
+                        "status": "create",
+                        "type": "primary",
+                        "start": size(root_start, sector),
+                        "size": size(root_len, sector),
+                        "fs_type": "btrfs",
+                        "mountpoint": None,
+                        "mount_options": ["compress=zstd"],
+                        "flags": [],
+                        "dev_path": None,
+                        "btrfs": subvols,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def config(disk: str, total: int, sector: int, hostname: str, tz: str, pkgs: list[str]) -> dict:
+    return {
+        "archinstall-language": "English",
+        "locale_config": {
+            "kb_layout": "us",
+            "sys_lang": "en_US.UTF-8",
+            "sys_enc": "UTF-8",
+            "console_font": "default8x16",
+        },
+        "disk_config": disk_layout(disk, total, sector),
+        "bootloader_config": {"bootloader": "Systemd-boot", "uki": False, "removable": False},
+        "kernels": ["linux"],
+        "hostname": hostname,
+        "network_config": {"type": "nm"},
+        "profile_config": {
+            "profile": {"main": "Minimal", "details": [], "custom_settings": {}},
+            "gfx_driver": None,
+            "greeter": None,
+        },
+        "app_config": {"audio_config": {"audio": "pipewire"}},
+        "swap": {"enabled": True, "algorithm": "zstd"},
+        "timezone": tz,
+        "ntp": True,
+        "packages": pkgs,
+        "parallel_downloads": 5,
+        "services": [],
+        "custom_commands": [],
+    }
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 6:
+        print(__doc__, file=sys.stderr)
+        return 2
+    disk, hostname, tz, pkg_file, out_dir = argv[1:]
+    user = os.environ.get("USERNAME", "")
+    pw_hash = os.environ.get("PASSWORD_HASH", "")
+    if not user or not pw_hash.startswith("$"):
+        print("error: USERNAME and PASSWORD_HASH must be set", file=sys.stderr)
+        return 2
+    name = Path(disk).name
+    sys_block = Path(os.environ.get("SIMURVAN_SYS_BLOCK", "/sys/block")) / name
+    sector = int((sys_block / "queue/logical_block_size").read_text())
+    total = int((sys_block / "size").read_text()) * 512  # always 512-byte units
+    out = Path(out_dir)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg = config(disk, total, sector, hostname, tz, read_packages(Path(pkg_file)))
+    (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    creds = {"users": [{"username": user, "enc_password": pw_hash, "sudo": True, "groups": []}]}
+    fd = os.open(out / "creds.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(creds, f)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

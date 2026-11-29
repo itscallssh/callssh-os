@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the callssh packages into OUT_DIR with makepkg. Runs on Arch Linux
+# Build the simurvan packages into OUT_DIR with makepkg. Runs on Arch Linux
 # (or an Arch container) as root: makepkg itself runs as the unprivileged
 # user `builder`, created if missing.
 #
-#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_CALLSSH]
+#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN]
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -36,11 +36,11 @@ chown -R builder: "$work"
 git config --system --add safe.directory '*' 2>/dev/null || true
 env_bin=()
 if [[ -n $BIN ]]; then
-    install -m755 -o builder -- "$BIN" "$work/callssh"
-    env_bin=(CALLSSH_BIN="$work/callssh")
+    install -m755 -o builder -- "$BIN" "$work/simurvan"
+    env_bin=(SIMURVAN_BIN="$work/simurvan")
 fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash
-for pkg in callssh callssh-keyring; do
+for pkg in simurvan simurvan-keyring; do
     runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \
         bash -c 'cd "$1/src/packaging/$2" && makepkg --noconfirm --nodeps --cleanbuild' _ "$work" "$pkg"
 done

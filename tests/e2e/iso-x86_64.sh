@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of the real thing on x86_64: the callssh ISO installs
+# End-to-end test of the real thing on x86_64: the simurvan ISO installs
 # itself unattended into a UEFI VM (QEMU + OVMF), the installed system boots
 # from its own disk with systemd-boot, and then proves updates, undo,
 # rollback and a power cut mid-update on that real install. See
@@ -53,8 +53,8 @@ cat >"$WORK/www/answers" <<'ANS'
 DISK=/dev/vda
 ERASE=/dev/vda
 USERNAME=saman
-PASSWORD=callssh-e2e
-HOSTNAME=callssh-e2e
+PASSWORD=simurvan-e2e
+HOSTNAME=simurvan-e2e
 TIMEZONE=UTC
 ANS
 

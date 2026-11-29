@@ -68,17 +68,13 @@ finish() {
 stage1() {
     say "stage 1: set up the machine as the simurvan installer would"
     pacman-key --init >/dev/null 2>&1
-    pacman-key --populate archlinuxarm >/dev/null 2>&1
-    local kpkgs
-    mapfile -t kpkgs < <(pacman -Qq | grep -E '^linux-(aarch64|firmware)')
-    ((${#kpkgs[@]})) && pacman -Rdd --noconfirm "${kpkgs[@]}" >>"$STATE/log" 2>&1
     cp "$BOOTSTASH"/* /boot/
-    local ok=0
-    for _ in 1 2 3; do
-        if pacman -Sy --noconfirm --needed snapper btrfs-progs pacman-contrib fakeroot >>"$STATE/log" 2>&1; then ok=1; break; fi
-        sleep 10
-    done
-    ((ok)) && pass "install snapper, btrfs-progs, pacman-contrib, fakeroot from Arch Linux ARM" || { fail "install tools" "pacman -S failed"; finish; }
+    # The root filesystem comes from the pinned aarch64 copy (ADR 0016,
+    # packaging/aarch64-rootfs.sh) with these already in: the VM needs no
+    # network and runs exactly the copied files.
+    check "snapper, btrfs-progs, pacman-contrib, fakeroot from the pinned copy" \
+        pacman -Q snapper btrfs-progs pacman-contrib fakeroot
+    pacman -Q snapper >/dev/null 2>&1 || finish
 
     # The installer's setup_snapper_root (Arch wiki: Configuration of snapper
     # and mount point), on the live system.
@@ -89,7 +85,7 @@ stage1() {
         pass "snapper config with @snapshots" || fail "snapper config with @snapshots"
 
     # From here on pacman only sees the test repository.
-    cp /etc/pacman.conf /etc/pacman.conf.alarm
+    cp /etc/pacman.conf /etc/pacman.conf.base
     cat >/etc/pacman.conf <<'CONF'
 [options]
 Architecture = auto

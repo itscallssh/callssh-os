@@ -143,7 +143,8 @@ pub fn check<E: Exec>(m: &Machine<E>) -> Result<Layout, Error> {
     })
 }
 
-/// systemd-boot entries whose options pin a subvolume by id.
+/// Boot entries (systemd-boot's, or Limine's config) whose kernel
+/// options pin a subvolume by id.
 fn pinned_boot_entries<E: Exec>(m: &Machine<E>) -> Vec<String> {
     let dir = m.path("/boot/loader/entries");
     let mut out: Vec<String> = std::fs::read_dir(&dir)
@@ -160,6 +161,13 @@ fn pinned_boot_entries<E: Exec>(m: &Machine<E>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
+    // Limine's single config (ADR 0021).
+    if std::fs::read_to_string(m.path("/boot/limine/limine.conf")).is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.trim_start().starts_with("cmdline") && l.contains("subvolid="))
+    }) {
+        out.push("limine/limine.conf".to_owned());
+    }
     out.sort();
     out
 }

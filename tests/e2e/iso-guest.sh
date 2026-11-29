@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # `A && pass || fail` is intended: pass never fails
-# End-to-end test on a real simurvan install (x86_64, UEFI, systemd-boot),
+# End-to-end test on a real simurvan install (x86_64, UEFI, Limine: ADR 0021),
 # started at every boot by iso-e2e.service until it finishes. State lives
 # in /var/log/e2e (the @log subvolume, untouched by rollback). Prints
 # "E2E: PASS|FAIL <name>" lines to the serial console, then
@@ -14,10 +14,13 @@
 #           rollback to before the good one
 #   boot 2  the rolled-back system; a power cut (sysrq b) while pacman is
 #           half way through an update that deleted the initramfs
-#   boot 3  must have started from the fallback boot entry (the normal one
-#           has no initramfs); the recovery service undid the update and
-#           made the normal entry the default again
-#   boot 4  the normal entry boots again, with the restored initramfs
+#   boot 3  must have started from the previous kernel's slot (the normal
+#           entry has no initramfs); the recovery service undid the update
+#           and made the normal entry the default again
+#   boot 4  the normal entry boots again, with the restored initramfs; an
+#           update that changes the initramfs leaves a trial boot pending
+#   boot 5  that trial: Limine booted simurvan-trial once, and
+#           simurvan-boot-check made the new initramfs the default
 #
 # Never run this on a real machine.
 
@@ -37,15 +40,27 @@ fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-4000)"; FA
 out_of() { "$@" 2>&1; echo "exit=$?"; }
 sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
-# A systemd-boot EFI variable as text (4 attribute bytes, then UTF-16LE).
+# A Boot Loader Interface EFI variable as text (4 attribute bytes, then UTF-16LE).
 efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/firmware/efi/efivars/$1-$EFI_GUID" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
+
+simurvan_slots_ok() { # both slots complete: every manifest line's file, size and content
+    local slot name size
+    for slot in /boot/simurvan/slot-a /boot/simurvan/slot-b; do
+        [[ -s $slot/manifest ]] || return 1
+        while read -r name size _; do
+            [[ $(stat -c %s "$slot/$name" 2>/dev/null) == "$size" ]] || return 1
+            cmp -s "$slot/$name" "/boot/$name" || return 1
+        done <"$slot/manifest"
+    done
+}
 
 esp_state() { # what is on the EFI partition, for the log
     {
         echo "--- ESP ($1)"
-        ls -la /boot /boot/loader/entries /boot/simurvan-fallback 2>&1
-        for e in /boot/loader/entries/simurvan-fallback*.conf; do [[ -f $e ]] && { echo "## $e"; cat "$e"; }; done
-        bootctl list --no-pager 2>&1 | head -n 40
+        ls -la /boot /boot/limine /boot/simurvan /boot/simurvan/slot-a /boot/simurvan/slot-b 2>&1
+        cat /boot/limine/limine.conf 2>&1
+        for v in LoaderEntryDefault LoaderEntryOneShot LoaderEntrySelected; do echo "$v=$(efivar "$v")"; done
+        efibootmgr 2>&1 | head -n 20
     } >>"$STATE/log"
 }
 
@@ -178,10 +193,9 @@ next_boot() { # end this boot's stage; the runner boots the next one
 # the password set at install time logs in to the desktop. The host types
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
 login_screen() {
-    local entry gid i
-    entry=/boot/loader/entries/$(efivar LoaderEntrySelected)
-    grep -qx 'timeout 0' /boot/loader/loader.conf && grep -q '^options.* quiet loglevel=3' "$entry" &&
-        pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/loader/loader.conf; grep options "$entry")"
+    local gid i
+    grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet loglevel=3' /boot/limine/limine.conf &&
+        pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
     fc-list ':family=Libron H' family | grep -q 'Libron H' &&
         pass "Libron is installed (the name on the login screen)" || fail "Libron font" "$(fc-list | grep -i libron)"
     systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&
@@ -264,11 +278,15 @@ stage1() {
     ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"
     [[ $(findmnt -no FSROOT /) == /@ ]] && pass "root is the subvolume @" || fail "root subvolume" "$(findmnt -no FSROOT /)"
     [[ $(findmnt -no FSROOT /.snapshots) == /@snapshots ]] && pass "/.snapshots is @snapshots" || fail "@snapshots"
-    [[ -d /sys/firmware/efi ]] && bootctl is-installed >/dev/null 2>&1 &&
-        pass "booted by UEFI with systemd-boot installed" || fail "systemd-boot" "$(bootctl status 2>&1 | head -n5)"
+    [[ -d /sys/firmware/efi && -f /boot/limine/limine.conf && -f /boot/EFI/simurvan/BOOTX64.EFI && -f /boot/EFI/BOOT/BOOTX64.EFI ]] &&
+        cmp -s /boot/EFI/simurvan/BOOTX64.EFI /usr/share/limine/BOOTX64.EFI && efibootmgr | grep -q 'Simurvan' &&
+        pass "booted by UEFI through Limine ($(pacman -Q limine)), firmware entry Simurvan" || fail "Limine" "$(efibootmgr 2>&1 | head -n5); $(ls /boot/EFI/* 2>&1)"
     efivar LoaderEntrySelected >"$STATE/normal-entry"
-    [[ -s $STATE/normal-entry && $(cat "$STATE/normal-entry") != simurvan-fallback-* ]] &&
-        pass "booted the normal entry $(cat "$STATE/normal-entry")" || fail "normal entry" "$(cat "$STATE/normal-entry")"
+    [[ $(cat "$STATE/normal-entry") == simurvan ]] &&
+        pass "Limine booted the normal entry (LoaderEntrySelected=simurvan)" || fail "normal entry" "$(cat "$STATE/normal-entry")"
+    [[ -z $(efivar LoaderEntryDefault) ]] && pass "no default override after the install" || fail "default after install" "$(efivar LoaderEntryDefault)"
+    simurvan_slots_ok && pass "both fallback slots hold the installed kernel, verified" || fail "slots" "$(ls -la /boot/simurvan/slot-* 2>&1)"
+    [[ -f /var/lib/simurvan/installed ]] && pass "the installer verified the system before the reboot" || fail "installer marker"
     doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
@@ -301,8 +319,8 @@ stage1() {
     repo_synced
     [[ $(pacman -Q simurvan 2>/dev/null) == "$tested" ]] && pass "the simurvan under test is still installed ($tested)" ||
         fail "simurvan under test replaced" "$tested -> $(pacman -Q simurvan 2>&1)"
-    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan-fallback/armed ]] &&
-        pass "after the update the normal entry is the default again" || fail "fallback disarmed" "$(efivar LoaderEntryDefault)"
+    [[ ! -e /boot/simurvan/armed ]] && { [[ -z $(efivar LoaderEntryDefault) ]] || [[ -e /boot/simurvan/trial && $(efivar LoaderEntryOneShot) == simurvan-trial ]]; } &&
+        pass "after the update: no slot armed; the normal entry is the default (or a new kernel waits for its trial)" || fail "fallback disarmed" "$(efivar LoaderEntryDefault) $(efivar LoaderEntryOneShot)"
 
     # Canary updates against a local repository.
     e2e_repo_only
@@ -320,6 +338,8 @@ stage1() {
         [[ $(sha /boot/initramfs-linux.img) != $(cat "$STATE/initramfs.orig") ]]; then
         pass "B good update kept (snapshot $pre)"
         echo "$pre" >"$STATE/pre_b"
+        [[ -e /boot/simurvan/trial && $(efivar LoaderEntryOneShot) == simurvan-trial && $(efivar LoaderEntryDefault) == simurvan-previous-* ]] &&
+            pass "B the changed initramfs gets a trial boot; the previous one stays the default" || fail "B trial" "$(efivar LoaderEntryDefault) $(efivar LoaderEntryOneShot)"
     else
         fail "B good update" "$o"
     fi
@@ -364,8 +384,8 @@ stage2() {
     [[ -e /run/e2e-in-scriptlet ]] || { fail "J reach the middle of pacman"; finish; }
     grep -q '^phase=pacman$' /var/lib/simurvan/update/journal && pass "J the journal says pacman" || fail "J journal"
     [[ ! -e /boot/initramfs-linux.img ]] && pass "J the normal entry cannot boot now (no initramfs)" || fail "J canary 5"
-    [[ -e /boot/simurvan-fallback/armed && $(efivar LoaderEntryDefault) == simurvan-fallback-*.conf ]] &&
-        pass "J the fallback entry is the default while pacman runs" || fail "J fallback armed" "$(efivar LoaderEntryDefault)"
+    [[ -e /boot/simurvan/armed && $(efivar LoaderEntryDefault) == simurvan-previous-* && -z $(efivar LoaderEntryOneShot) ]] &&
+        pass "J the previous kernel's slot is the default while pacman runs" || fail "J slot armed" "$(efivar LoaderEntryDefault) $(efivar LoaderEntryOneShot)"
     esp_state "J, page cache, just before the power cut"
     sync "$STATE/log"
     say "E2E-STAGE-DONE 2"
@@ -380,8 +400,8 @@ stage2() {
 stage3() {
     say "boot 3: after the power cut"
     esp_state "boot 3, as it came back from the disk"
-    [[ $(efivar LoaderEntrySelected) == simurvan-fallback-*.conf ]] &&
-        pass "K the machine booted the fallback entry" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
+    [[ $(efivar LoaderEntrySelected) == simurvan-previous-* ]] &&
+        pass "K Limine booted the previous kernel's slot" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
     local j
     j=$(cat /var/lib/simurvan/update/journal 2>/dev/null)
     printf '%s\n' "$j" >>"$STATE/log"
@@ -390,7 +410,7 @@ stage3() {
     [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"
     [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck"
-    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan-fallback/armed ]] &&
+    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan/armed ]] &&
         pass "K the normal entry is the default again" || fail "K disarm" "$(efivar LoaderEntryDefault)"
     grep -q '^\[ ok \] update' <<<"$(simurvan doctor 2>&1)" && pass "K doctor: no unfinished update" || fail "K doctor"
     next_boot 4
@@ -403,6 +423,27 @@ stage4() {
     local o
     o=$(out_of simurvan update --recover)
     grep -q 'exit=0' <<<"$o" && grep -q 'No unfinished update' <<<"$o" && pass "L nothing left to recover" || fail "L recover" "$o"
+    # M. A good update that changes the initramfs: its first boot is a trial.
+    publish 6
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(canary) == 6-1 ]] && [[ -e /boot/simurvan/trial && $(efivar LoaderEntryOneShot) == simurvan-trial ]] &&
+        pass "M update kept; its new initramfs waits for a trial boot" || fail "M update" "$o $(efivar LoaderEntryOneShot)"
+    sha /boot/initramfs-linux.img >"$STATE/initramfs.m"
+    esp_state "M, before the trial"
+    next_boot 5
+}
+
+stage5() {
+    say "boot 5: the trial of the new initramfs"
+    esp_state "boot 5"
+    [[ $(efivar LoaderEntrySelected) == simurvan-trial ]] && pass "N Limine booted simurvan-trial once (LoaderEntryOneShot)" || fail "N trial boot" "$(efivar LoaderEntrySelected)"
+    local i
+    for i in $(seq 1 60); do [[ -e /boot/simurvan/trial ]] || break; sleep 1; done
+    journalctl -b -u simurvan-boot-check.service --no-pager >>"$STATE/log" 2>&1
+    [[ ! -e /boot/simurvan/trial && -z $(efivar LoaderEntryDefault) && -z $(efivar LoaderEntryOneShot) && ! -e /boot/simurvan/trial-failed ]] &&
+        pass "N simurvan-boot-check confirmed the new initramfs: the normal entry is the default" || fail "N boot check" "$(journalctl -b -u simurvan-boot-check.service --no-pager | tail -n3)"
+    [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.m") ]] && pass "N running the updated initramfs" || fail "N initramfs"
     finish
 }
 
@@ -411,5 +452,6 @@ case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     2) stage2 ;;
     3) stage3 ;;
     4) stage4 ;;
+    5) stage5 ;;
     *) say "nothing to do" ;;
 esac

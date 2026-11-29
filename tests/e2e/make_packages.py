@@ -14,6 +14,8 @@ e2e-canary owns /usr/bin/qs (the health check runs `qs --version`) and
      initramfs, says so in /run/e2e-in-scriptlet and hangs, so the test can
      cut the power while pacman is half done (recovery at the next boot
      must undo it)
+  6  a good upgrade like 2 (the initramfs changes): its first boot is a
+     trial on Limine (ADR 0021), confirmed by simurvan-boot-check
 
 With --no-qs the packages own only /usr/share/e2e/version (for a real
 simurvan install, where quickshell owns /usr/bin/qs) and version 3 is not
@@ -37,6 +39,7 @@ INSTALL = {
     2: "post_upgrade() {\n  head -c 512 /dev/zero >> /boot/initramfs-linux.img\n}\n",
     4: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n}\n",
     5: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n  touch /run/e2e-in-scriptlet\n  sleep 3600\n}\n",
+    6: "post_upgrade() {\n  head -c 512 /dev/zero >> /boot/initramfs-linux.img\n}\n",
 }
 
 
@@ -98,7 +101,7 @@ def main() -> int:
         return 2
     out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
-    for v in (1, 2, 3, 4, 5):
+    for v in (1, 2, 3, 4, 5, 6):
         if v == 3 and not with_qs:
             continue
         print(build(out, v, with_qs))

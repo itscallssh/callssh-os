@@ -79,6 +79,30 @@ jobs:
       # Install from a signed repository; refuse a changed package, a changed
       # database, an unsigned package and an untrusted key.
       - run: bash tests/repo_test.sh
+      # Promotion to stable (ADR 0013): the lock file and the exact repository.
+      - run: bash tests/promote_test.sh
+      # A pull request that changes the stable lock: the files it names are
+      # in candidates, unchanged, signed by the repository key, and no
+      # version goes back from the lock on main.
+      - name: Check a changed stable lock
+        shell: bash
+        run: |
+          set -eu
+          lock=packaging/channels/stable.lock
+          [ -f "$lock" ] || { echo "no stable lock"; exit 0; }
+          git config --global --add safe.directory "$PWD"
+          git fetch -q --depth=1 origin main
+          if git show origin/main:"$lock" >base.lock 2>/dev/null && cmp -s base.lock "$lock"; then
+            echo "the stable lock is unchanged"; exit 0
+          fi
+          . packaging/repo.conf
+          gpg --batch --import packaging/simurvan-keyring/simurvan.asc
+          mkdir -p locked
+          for f in $(bash packaging/channel-lock.sh files "$lock"); do
+            for s in "" .sig; do curl -fsSL --retry 3 -o "locked/$f$s" "$REPO_URL/candidates/$f$s"; done
+          done
+          [ -s base.lock ] || rm -f base.lock
+          bash packaging/channel-lock.sh verify "$lock" locked base.lock
 
   shell-qml:
     name: Quickshell shell (QML parse, offscreen start)

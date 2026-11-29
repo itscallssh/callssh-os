@@ -3,6 +3,7 @@
 # of $REPO_GITHUB (packaging/repo.conf) whose tag is the channel name.
 #
 #   GH_TOKEN=... KEY_FPR=... packaging/publish-github.sh CHANNEL PACKAGE...
+#   EXACT=1 KEEP_SIGS=1 ...   (promotion: exactly these files, their own .sig)
 #
 # The current database is downloaded and checked against its signature,
 # the packages are signed and added (packaging/make-repo.sh), then uploaded:
@@ -22,7 +23,7 @@ say() { printf '==> %s\n' "$*"; }
 
 CHANNEL=${1:?CHANNEL}
 shift
-[[ $CHANNEL =~ ^(testing|stable)$ ]] || die "unknown channel: $CHANNEL"
+[[ $CHANNEL =~ ^(testing|stable|candidates)$ ]] || die "unknown channel: $CHANNEL"
 [[ -n ${GH_TOKEN:-} ]] || die "GH_TOKEN is not set"
 API=https://api.github.com/repos/$REPO_GITHUB
 UPLOADS=https://uploads.github.com/repos/$REPO_GITHUB
@@ -43,12 +44,57 @@ fi
 rid=$(jq -r .id <<<"$release")
 [[ $rid =~ ^[0-9]+$ ]] || die "no release id for $CHANNEL"
 
+all_assets() { # every asset of the release, all pages
+    local page=1 batch out='[]'
+    while :; do
+        batch=$(gh_api GET "$API/releases/$rid/assets?per_page=100&page=$page")
+        [[ $(jq length <<<"$batch") -gt 0 ]] || break
+        out=$(jq -s 'add' <(printf '%s' "$out") <(printf '%s' "$batch"))
+        page=$((page + 1))
+    done
+    printf '%s' "$out"
+}
+asset_id() { jq -r --arg n "$1" '.[] | select(.name == $n) | .id' <<<"$assets"; }
+assets=$(all_assets)
+upload() { # upload FILE NAME
+    local id
+    id=$(asset_id "$2")
+    if [[ -n $id ]]; then
+        # Package files are named by version, so one that is already there
+        # is the same file: replacing it would only open a window in which
+        # a client finds it missing. Databases are always replaced.
+        if [[ ${EXACT:-} == 1 || $CHANNEL == candidates ]] && [[ $2 != "$REPO_NAME".db* && $2 != "$REPO_NAME".files* ]]; then
+            say "kept $2 (already there)"
+            return 0
+        fi
+        gh_api DELETE "$API/releases/assets/$id" >/dev/null
+    fi
+    gh_api POST "$UPLOADS/releases/$rid/assets?name=$2" \
+        -H "Content-Type: application/octet-stream" --data-binary "@$1" >/dev/null
+    say "uploaded $2"
+}
+
+# candidates (ADR 0013) is a store of exact files for promotion, not a
+# pacman channel: the given packages and their own signatures, verified,
+# added; nothing is signed, replaced or removed.
+if [[ $CHANNEL == candidates ]]; then
+    for p in "$@"; do
+        b=$(basename -- "$p")
+        gpg --batch --verify "$p.sig" "$p" 2>/dev/null || die "$b: no valid signature next to it"
+        upload "$p" "$b"
+        upload "$p.sig" "$b.sig"
+    done
+    exit 0
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 repo=$work/repo
 mkdir -p -- "$repo"
-# The current database, if the channel has one.
-for n in db files; do
+# The current database, if the channel has one. EXACT=1 (promotion, ADR
+# 0013) starts from an empty database instead: the channel then serves
+# exactly the packages given, and the clean-up below removes the rest.
+[[ ${EXACT:-} == 1 ]] || for n in db files; do
     for s in "" .sig; do
         url=$REPO_URL/$CHANNEL/$REPO_NAME.$n$s
         if curl -fsSL -o "$repo/$REPO_NAME.$n.tar.gz$s" "$url" 2>/dev/null; then :; else rm -f -- "$repo/$REPO_NAME.$n.tar.gz$s"; fi
@@ -59,19 +105,29 @@ if [[ -f $repo/$REPO_NAME.db.tar.gz ]]; then
         die "the published $CHANNEL database does not match its signature; refusing to build on it"
 fi
 
+# A package file is named by its version and, once published, never
+# changes: a rebuild of an unchanged version (the keyring, the snapshot
+# package) would be other bytes under the same name, which a client that
+# cached the first one rejects. Such packages are left as published.
+if [[ -f $repo/$REPO_NAME.db.tar.gz ]]; then
+    published=$(tar -xzOf "$repo/$REPO_NAME.db.tar.gz" --wildcards '*/desc' | awk '/^%FILENAME%$/ { getline; print }')
+    new=()
+    for p in "$@"; do
+        if grep -qxF -- "$(basename -- "$p")" <<<"$published"; then
+            say "kept $(basename -- "$p") (this version is already published)"
+        else
+            new+=("$p")
+        fi
+    done
+    set -- "${new[@]}"
+fi
+if (($# == 0)); then
+    say "$CHANNEL: nothing new to publish"
+    exit 0
+fi
 "$HERE/make-repo.sh" "$repo" "$@" >/dev/null
 
-asset_id() { jq -r --arg n "$1" '.[] | select(.name == $n) | .id' <<<"$assets"; }
-assets=$(gh_api GET "$API/releases/$rid/assets?per_page=100")
-upload() { # upload FILE NAME
-    local id
-    id=$(asset_id "$2")
-    [[ -n $id ]] && gh_api DELETE "$API/releases/assets/$id" >/dev/null
-    gh_api POST "$UPLOADS/releases/$rid/assets?name=$2" \
-        -H "Content-Type: application/octet-stream" --data-binary "@$1" >/dev/null
-    say "uploaded $2"
-}
-
+assets=$(all_assets)
 for p in "$@"; do
     b=$(basename -- "$p")
     upload "$repo/$b" "$b"
@@ -84,7 +140,7 @@ done
 
 # Remove package files the database no longer names.
 keep=$(tar -xzOf "$repo/$REPO_NAME.db.tar.gz" --wildcards '*/desc' | awk '/^%FILENAME%$/ { getline; print; print $0 ".sig" }')
-assets=$(gh_api GET "$API/releases/$rid/assets?per_page=100")
+assets=$(all_assets)
 while IFS=$'\t' read -r id name; do
     [[ $name == "$REPO_NAME".db* || $name == "$REPO_NAME".files* ]] && continue
     grep -qxF -- "$name" <<<"$keep" && continue

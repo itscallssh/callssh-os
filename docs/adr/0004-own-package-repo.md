@@ -1,6 +1,6 @@
 # 0004. Our own pacman repo with release channels
 
-- Status: accepted; the pinning is done by date, see [0012](0012-dated-arch-snapshots.md)
+- Status: accepted; the pinning is done by date, see [0012](0012-dated-arch-snapshots.md); stable by promotion, see [0013](0013-stable-channel-by-promotion.md)
 - Date: 2026-11-27
 
 ## Context

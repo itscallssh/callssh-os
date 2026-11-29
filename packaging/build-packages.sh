@@ -3,10 +3,7 @@
 # (or an Arch container) as root: makepkg itself runs as the unprivileged
 # user `builder`, created if missing.
 #
-#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--channel C]
-#
-# --channel picks whose snapshot date simurvan-snapshot carries
-# (packaging/snapshot.conf; default: repo.conf's REPO_CHANNEL).
+#   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN]
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -16,11 +13,9 @@ readonly ROOT
 OUT=${1:?OUT_DIR}
 shift
 BIN=''
-CHANNEL=''
 while (($#)); do
     case $1 in
         --bin) BIN=$(realpath -- "$2"); shift ;;
-        --channel) CHANNEL=$2; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -40,7 +35,6 @@ cp -a -- "$ROOT/." "$work/src"
 chown -R builder: "$work"
 git config --system --add safe.directory '*' 2>/dev/null || true
 env_bin=()
-[[ -z $CHANNEL ]] || env_bin+=(SIMURVAN_CHANNEL="$CHANNEL")
 if [[ -n $BIN ]]; then
     install -m755 -o builder -- "$BIN" "$work/simurvan"
     env_bin+=(SIMURVAN_BIN="$work/simurvan")

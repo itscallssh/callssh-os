@@ -1,0 +1,171 @@
+name: Promote
+
+# The stable channel (ADR 0013). stable serves exactly what
+# packaging/channels/stable.lock names, from soak_until on.
+#
+# - cut: copy testing's current packages (files and signatures) into the
+#   candidates store and open a draft pull request with the new lock.
+#   Weekly, or by hand (input cut).
+# - reconcile: once the lock on main is due and stable differs from it,
+#   publish exactly the locked files to stable. Daily, and when the lock
+#   changes on main.
+on:
+  schedule:
+    - cron: "17 3 * * *"   # reconcile daily; cut on Mondays
+  push:
+    branches: [main]
+    paths: [packaging/channels/stable.lock]
+  workflow_dispatch:
+    inputs:
+      cut:
+        description: Cut a new stable candidate from testing
+        type: boolean
+        default: false
+      soak_days:
+        description: Days before the cut may reach stable
+        type: string
+        default: "7"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: packages-publish   # shared with Packages: one writer to the package repository
+  cancel-in-progress: false
+
+jobs:
+  # Cheap check on a plain runner, so the daily run costs seconds when
+  # there is nothing to do.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reconcile: ${{ steps.p.outputs.reconcile }}
+      cut: ${{ steps.p.outputs.cut }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          set -eu
+          . packaging/repo.conf
+          lock=packaging/channels/stable.lock
+          cut=false
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.cut }}" = true ]; then cut=true; fi
+          if [ "${{ github.event_name }}" = schedule ] && [ "$(date -u +%u)" = 1 ]; then cut=true; fi
+          reconcile=false
+          if [ -f "$lock" ]; then
+            if bash packaging/channel-lock.sh due "$lock" "$(date -u +%s)"; then
+              if curl -fsSL -o /tmp/stable.db "$REPO_URL/stable/$REPO_NAME.db" && bash packaging/channel-lock.sh same "$lock" /tmp/stable.db; then
+                echo "stable already serves the lock"
+              else
+                reconcile=true
+              fi
+            else
+              echo "the lock is not due yet: $(sed -n 's/^soak_until=//p' "$lock")"
+            fi
+          fi
+          echo "reconcile=$reconcile" >>"$GITHUB_OUTPUT"
+          echo "cut=$cut" >>"$GITHUB_OUTPUT"
+
+  reconcile:
+    needs: plan
+    if: needs.plan.outputs.reconcile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq pacman-contrib gnupg curl libarchive
+      - uses: actions/checkout@v4
+      - name: Import the signing key
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: bash packaging/import-signing-key.sh
+      - name: Fetch the locked files from candidates and check them
+        run: |
+          set -eu
+          . packaging/repo.conf
+          mkdir -p locked
+          for f in $(bash packaging/channel-lock.sh files packaging/channels/stable.lock); do
+            for s in "" .sig; do
+              curl -fsSL --retry 3 -o "locked/$f$s" "$REPO_URL/candidates/$f$s"
+            done
+          done
+          bash packaging/channel-lock.sh verify packaging/channels/stable.lock locked
+      - name: Publish exactly them to stable
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: |
+          set -eu
+          . packaging/repo.conf
+          files=$(bash packaging/channel-lock.sh files packaging/channels/stable.lock | sed 's|^|locked/|')
+          # shellcheck disable=SC2086
+          EXACT=1 KEEP_SIGS=1 KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh stable $files
+          curl -fsSL -o stable.db "$REPO_URL/stable/$REPO_NAME.db"
+          bash packaging/channel-lock.sh same packaging/channels/stable.lock stable.db
+          echo "stable now serves the lock"
+
+  cut:
+    needs: plan
+    if: needs.plan.outputs.cut == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest
+    permissions:
+      contents: write        # push the promote/ branch
+      pull-requests: write   # open its draft pull request
+    steps:
+      - run: pacman -Syu --noconfirm --needed git jq pacman-contrib gnupg curl libarchive
+      - uses: actions/checkout@v4
+      - name: Trust the repository key
+        run: gpg --batch --import packaging/simurvan-keyring/simurvan.asc
+      - name: Take testing's current packages
+        run: |
+          set -eu
+          . packaging/repo.conf
+          mkdir -p cut
+          curl -fsSL -o cut/db "$REPO_URL/testing/$REPO_NAME.db"
+          curl -fsSL -o cut/db.sig "$REPO_URL/testing/$REPO_NAME.db.sig"
+          gpg --batch --verify cut/db.sig cut/db
+          for f in $(tar -xzOf cut/db --wildcards '*/desc' | awk '/^%FILENAME%$/ { getline; print }'); do
+            for s in "" .sig; do
+              curl -fsSL --retry 3 -o "cut/$f$s" "$REPO_URL/testing/$f$s"
+            done
+          done
+          rm cut/db cut/db.sig
+          days="${{ inputs.soak_days }}"
+          bash packaging/channel-lock.sh cut cut "${days:-7}" "$(date -u +%s)" >new.lock
+          base=packaging/channels/stable.lock
+          bash packaging/channel-lock.sh verify new.lock cut "$base" | tee verify.txt
+          if [ -f "$base" ] && cmp -s <(grep -E '^[0-9a-f]{64}  ' new.lock) <(grep -E '^[0-9a-f]{64}  ' "$base"); then
+            echo "testing serves what stable is locked to; nothing to cut"
+            echo nothing >cut/.nothing
+          fi
+      - name: Store the files in candidates
+        if: hashFiles('cut/.nothing') == ''
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: bash packaging/publish-github.sh candidates $(ls cut/*.pkg.tar.* | grep -v '\.sig$')
+      - name: Open the draft pull request
+        if: hashFiles('cut/.nothing') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config --global --add safe.directory "$PWD"
+          b="promote/$(date -u +%Y-%m-%d)"
+          cp new.lock packaging/channels/stable.lock
+          git checkout -b "$b"
+          git add packaging/channels/stable.lock
+          git -c user.name="simurvan promote" -c user.email="noreply@github.com" \
+            commit -m "stable: promote testing's packages of $(date -u +%Y-%m-%d) (ADR 0013)"
+          git push origin "$b"
+          body=$(printf 'Cut from testing. Stable serves these files from %s on, once merged.\n\n```\n%s\n```\n\nChecked: %s\n' \
+            "$(sed -n 's/^soak_until=//p' new.lock)" "$(grep -E '^[0-9a-f]{64}  ' new.lock)" "$(cat verify.txt)")
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pulls" \
+            -d "$(jq -n --arg h "$b" --arg t "stable: promote $(date -u +%Y-%m-%d)" --arg b "$body" \
+                  '{head: $h, base: "main", title: $t, body: $b, draft: true}')" | jq -r .html_url

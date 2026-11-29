@@ -78,3 +78,20 @@ leaves open:
 - A second build per merge, about as long as x86_64's Quickshell build,
   on free arm64 runners.
 - aarch64 stays preview (0016, decision 9).
+
+## Implementation notes (step 5, 2026-11-29)
+- `pacman-repo.sh` switches Arch's sections off by prefixing each of their
+  active lines with `#aarch64-off: `: they stay readable, a second run is
+  byte for byte the same, and the block keeps its place. A hand-written
+  `[simurvan-core]` or `[simurvan-extra]` is replaced by the marked block.
+  x86_64 output is compared with fixtures written by the script before this
+  change (`tests/fixtures/pacman-repo`).
+- `simurvan doctor`'s `arch-snapshot` check follows the aarch64 layout
+  (the two lists must name a server, no Arch section may be on next to the
+  copy, the day must not be too old) instead of warning about live mirrors.
+- e2e builds `simurvan` for aarch64 with `build-aarch64.sh`, installs it
+  from a `[simurvan]` repository, writes `pacman.conf` with the installed
+  `pacman-repo.sh`, syncs the published `testing-aarch64`,
+  `aarch64-core-<date>` and `aarch64-extra-<date>` databases with the
+  repository key from `simurvan-keyring`, and checks in the VM that
+  `simurvan` is the aarch64 package and doctor accepts the base.

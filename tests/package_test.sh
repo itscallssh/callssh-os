@@ -78,7 +78,13 @@ check "reinstall (post_upgrade)" pacman -U --noconfirm "$pkg"
 check "the section is now the managed one" grep -q '^# BEGIN simurvan repository' /etc/pacman.conf
 check "pointing at repo.conf's server" bash -c "! grep -q example.invalid /etc/pacman.conf"
 check "and Arch's repositories at the snapshot" bash -c "[[ \$(sed -n '/^\[core\]/,/^\[/p' /etc/pacman.conf | grep -c '^Include = /etc/pacman.d/simurvan-archive') == 1 ]]"
-check "pacman syncs Arch from the snapshot" pacman -Sy
+# Arch alone, from the snapshot, with a database of its own: syncing
+# [simurvan] here would need the published key in this container's pacman
+# keyring, which is not what this checks (iso-e2e syncs it on a real install).
+mkdir -p "$out/db"
+printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n[core]\nInclude = /etc/pacman.d/simurvan-archive\n\n[extra]\nInclude = /etc/pacman.d/simurvan-archive\n' >"$out/arch.conf"
+check "pacman syncs Arch from the snapshot" pacman --config "$out/arch.conf" --dbpath "$out/db" -Sy
+check "and finds hyprland in it" pacman --config "$out/arch.conf" --dbpath "$out/db" -Si hyprland
 mkdir -p /etc/simurvan && echo 'REPO_CHANNEL=stable' >/etc/simurvan/repo.conf
 check "reinstall with a chosen channel" pacman -U --noconfirm "$pkg"
 check "the chosen channel is kept" grep -q '^Server = .*/stable$' /etc/pacman.conf

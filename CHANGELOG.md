@@ -7,6 +7,9 @@ versioning: [SemVer](https://semver.org).
 
 ### Added (phase 1, ADR 0018, step 4)
 - `[simurvan]` for aarch64: `packaging/build-aarch64.sh` builds `simurvan`, Simurvan's Quickshell and the `any` packages on an arm64 runner inside an Arch root pacstrapped only from the pinned copy (`packaging/aarch64.lock`), with the copy as its only repositories; every output is `aarch64` or `any`. The Packages (aarch64) workflow builds on pull requests that touch the build and, after CI passes on main, signs and publishes to the new `testing-aarch64` channel (`publish-github.sh` accepts `testing-aarch64` and `stable-aarch64`). Nothing reads that channel until step 5.
+### Fixed
+- A channel release that `packaging/publish-github.sh` creates is no longer marked "latest" on `simurlabs/pkgs` (GitHub's default for a new release): the first `testing-aarch64` publish (2026-11-29) had taken the flag. A release that exists keeps its flag. `tests/publish_github_test.sh` checks both against the GitHub stand-in.
+
 ### Fixed (ADR 0019)
 - A live mirror that serves a package but answers 404 for its `.sig` no longer fails the ISO build or CI (clonezilla-5.20.10-1, 2026-11-29): pacman fetches a signature only from the package's own URL and never tries another server. `packaging/pacman-fetch.sh` downloads first and, on failure, downloads again from the archive alone (no `CacheServer`); signatures stay required. Used by `use-snapshot.sh` and `iso/build.sh`; `tests/pacman_fetch_test.sh` reproduces the 404 over HTTP and installs the result offline.
 

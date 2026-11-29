@@ -14,15 +14,6 @@ shopt -s inherit_errexit
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly ROOT
-readonly VAZIRMATN_URL=https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip
-readonly VAZIRMATN_SHA256=0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb
-# Libron (OFL-1.1, Reserved Font Name "Libron", shipped unmodified): the
-# Simurvan name on the login screen (ADR 0014). The hinted desktop build.
-readonly LIBRON_URL=https://github.com/nicoverbruggen/libron/releases/download/v0.32/Libron_H.zip
-readonly LIBRON_SHA256=ce7baee585dafccb64a443c226faec7ff359c5a0adb6a9a7141e120446deeaa6
-readonly LIBRON_LICENSE_URL=https://raw.githubusercontent.com/nicoverbruggen/libron/v0.32/LICENSE
-readonly LIBRON_LICENSE_SHA256=bc596e272be47691f70c090bca17a8b6e58bd021baada8be18510beceed6cfbd
-
 BIN='' OUT="$ROOT/out" WORK=${SIMURVAN_ISO_WORK:-/var/tmp/simurvan-iso}
 while (($#)); do
     case $1 in
@@ -73,27 +64,8 @@ say "building the simurvan package"
 compgen -G "$S/pkgs/simurvan-[0-9]*.pkg.tar.*" >/dev/null || die "no simurvan package was built"
 compgen -G "$S/pkgs/simurvan-keyring-*.pkg.tar.*" >/dev/null || die "no simurvan-keyring package was built"
 
-say "fetching Vazirmatn (OFL-1.1)"
-zip="$WORK/vazirmatn.zip"
-curl -fsSL --retry 3 -o "$zip" "$VAZIRMATN_URL"
-echo "$VAZIRMATN_SHA256  $zip" | sha256sum -c --quiet - || die "Vazirmatn checksum mismatch"
-fonts="$S/rootfs/usr/local/share/fonts/vazirmatn"
-install -d "$fonts"
-bsdtar -xf "$zip" -C "$WORK" 'fonts/ttf/*.ttf' OFL.txt
-install -m644 "$WORK"/fonts/ttf/*.ttf "$WORK/OFL.txt" "$fonts/"
-
-say "fetching Libron (OFL-1.1)"
-zip="$WORK/libron.zip"
-curl -fsSL --retry 3 -o "$zip" "$LIBRON_URL"
-echo "$LIBRON_SHA256  $zip" | sha256sum -c --quiet - || die "Libron checksum mismatch"
-curl -fsSL --retry 3 -o "$WORK/libron-LICENSE" "$LIBRON_LICENSE_URL"
-echo "$LIBRON_LICENSE_SHA256  $WORK/libron-LICENSE" | sha256sum -c --quiet - || die "Libron license checksum mismatch"
-fonts="$S/rootfs/usr/local/share/fonts/libron"
-install -d "$fonts"
-bsdtar -xf "$zip" -C "$fonts" 'Libron_H-*.ttf'
-chmod 644 "$fonts"/*.ttf
-compgen -G "$fonts/Libron_H-Regular.ttf" >/dev/null || die "Libron_H-Regular.ttf is not in $LIBRON_URL"
-install -m644 "$WORK/libron-LICENSE" "$fonts/LICENSE"
+say "fetching Vazirmatn and Libron (OFL-1.1)"
+"$ROOT/iso/fetch-fonts.sh" "$S/rootfs/usr/local/share/fonts"
 
 say "running mkarchiso (this takes a while)"
 mkdir -p -- "$OUT"

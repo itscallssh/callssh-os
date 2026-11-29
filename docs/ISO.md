@@ -15,7 +15,7 @@ ls out/                      # simurvan-YYYY.MM.DD-x86_64.iso and .sha256
 `build.sh` copies archiso's `releng` profile, adds the overlay in
 `iso/profile`, builds the `simurvan` package (`packaging/build-packages.sh`;
 what it installs and where: `packaging/stage.sh`, from `system/`) and adds
-Vazirmatn (checksum-pinned), then runs `mkarchiso`. The installer puts
+Vazirmatn and Libron (iso/fetch-fonts.sh, checksum-pinned), then runs `mkarchiso`. The installer puts
 `simurvan` and `simurvan-keyring` into the new system with `pacman -U`, so
 pacman owns every file, and adds the signed `[simurvan]` repository to its
 `pacman.conf` (`packaging/pacman-repo.sh`): later updates come from there.

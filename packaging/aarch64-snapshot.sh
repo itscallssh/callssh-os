@@ -282,10 +282,16 @@ closure() {
     else
         mapfile -t want < <(roots)
     fi
-    "${p[@]}" -Sp --print-format '%r	%n	%v' "${want[@]}" | sort >"$c/got" ||
+    "${p[@]}" -Sp --print-format '%r	%n	%v' "${want[@]}" | LC_ALL=C sort >"$c/got" ||
         die "the roots do not resolve against the copy (a root added without a new lock?)"
-    awk -F'\t' 'BEGIN { OFS = "\t" } { print "simurvan-" $1, $2, $3 }' "$w/list.tsv" | sort >"$c/want"
-    diff -u "$c/want" "$c/got" >&2 || die "the copy is not exactly the roots' closure: write a new lock"
+    awk -F'\t' 'BEGIN { OFS = "\t" } { print "simurvan-" $1, $2, $3 }' "$w/list.tsv" | LC_ALL=C sort >"$c/want"
+    # comm, not diff or cmp: coreutils is in every image this runs in.
+    local d
+    d=$(LC_ALL=C comm -3 -- "$c/want" "$c/got")
+    if [[ -n $d ]]; then
+        sed 's/^\t/  resolved, not in the lock: /; t; s/^/  in the lock, not resolved: /' <<<"$d" >&2
+        die "the copy is not exactly the roots' closure: write a new lock"
+    fi
     say "closure: the roots resolve to exactly the lock's $(wc -l <"$c/want") packages"
 }
 

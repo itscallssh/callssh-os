@@ -77,8 +77,14 @@ expected() { # expected REPO
 # another day; everything for one we just uploaded).
 compare() { # compare ASSETS_JSON WHICH(packages|all) EXPECTED_FILE
     local assets=$1 which=$2 exp=$3 name path dig
-    diff <(jq -r '.[].name' <<<"$assets" | sort) <(cut -f1 "$exp" | sort) >&2 ||
-        { echo "the release's asset names are not the expected ones" >&2; return 1; }
+    # comm, not diff or cmp: coreutils is in every image this runs in.
+    local d
+    d=$(LC_ALL=C comm -3 <(jq -r '.[].name' <<<"$assets" | LC_ALL=C sort) <(cut -f1 "$exp" | LC_ALL=C sort))
+    if [[ -n $d ]]; then
+        sed 's/^\t/  missing: /; t; s/^/  unexpected: /' <<<"$d" >&2
+        echo "the release's asset names are not the expected ones" >&2
+        return 1
+    fi
     while IFS=$'\t' read -r name path; do
         [[ $which == all || ($name == *.pkg.tar.* && $name != *.sig) ]] || continue
         dig=$(jq -r --arg n "$name" '.[] | select(.name == $n) | "\(.state) \(.size) \(.digest)"' <<<"$assets")

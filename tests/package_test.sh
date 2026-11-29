@@ -38,6 +38,15 @@ check "it installs (simurvan depends on it)" pacman -U --noconfirm "$snap"
 check "its list names the archive for that day" grep -qxF "Server = $ARCHIVE_URL/$SNAPSHOT/\$repo/os/\$arch" /etc/pacman.d/simurvan-archive
 check "the live mirrors serve package files only" bash -c "[[ \$(grep -c '^CacheServer = https://.*/\\\$repo/os/\\\$arch\$' /etc/pacman.d/simurvan-archive) == $(wc -w <<<"$PACKAGE_CACHES") ]] && ! grep -E '^Server' /etc/pacman.d/simurvan-archive | grep -v '/$SNAPSHOT/'"
 check "and nothing else" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-archive) == $((1 + $(wc -w <<<"$ARCHIVE_MIRRORS"))) ]]"
+# aarch64 (ADR 0018): the copy's releases for the same date, the tags
+# aarch64-snapshot.sh publishes, on the repository host and its mirrors.
+# shellcheck source=../packaging/repo.conf
+source "$ROOT/packaging/repo.conf"
+for r in core extra; do
+    check "its aarch64 $r list names the copy's release for that day" grep -qxF "Server = $REPO_URL/$(bash "$ROOT/packaging/aarch64-snapshot.sh" tag "$r")" "/etc/pacman.d/simurvan-aarch64-$r"
+    check "and one server per host" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-aarch64-$r) == $((1 + $(wc -w <<<"$REPO_MIRRORS"))) ]]"
+done
+check "the lock is for that day" grep -qxF "date=$SNAPSHOT" "$ROOT/packaging/aarch64.lock"
 check "it installs" pacman -U --noconfirm "$pkg"
 check "pacman owns /usr/bin/simurvan" bash -c 'pacman -Qqo /usr/bin/simurvan | grep -qx simurvan'
 qkk=$(pacman -Qkk simurvan 2>&1)

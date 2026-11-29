@@ -144,6 +144,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
 
     if !opts.snapshot {
         sync_databases(m)?;
+        download(m)?;
         return unprotected(m, &pacman_args);
     }
 
@@ -161,6 +162,10 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     // from different moments), stops the update here, with nothing to undo.
     // Then -Su upgrades from exactly these databases.
     sync_databases(m)?;
+    // Every package before the snapshot: a download that fails (a cache
+    // without a signature and the archive down too) stops here, with no
+    // snapshot to clean up and nothing changed (ADR 0019).
+    download(m)?;
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
     let desktop = present_desktop(m);
@@ -264,6 +269,29 @@ fn sync_once<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
 }
 
 /// The package that names the day of Arch this machine follows (ADR 0012).
+/// Downloads a transaction's packages first, from the package caches and,
+/// if one fails (a signature missing on a live mirror), again from the
+/// archive alone (ADR 0019). Shipped by the simurvan package.
+pub const PACMAN_FETCH: &str = "/usr/lib/simurvan/pacman-fetch";
+
+/// Download what `pacman -Su` will install, before anything changes. A
+/// system without pacman-fetch (a simurvan older than ADR 0019) skips this
+/// and lets pacman download, as before.
+fn download<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    if !m.path(PACMAN_FETCH).exists() {
+        return Ok(());
+    }
+    let code = m.exec.live(PACMAN_FETCH, &["-u"])?;
+    if code != 0 {
+        return Err(Error::Failed {
+            program: PACMAN_FETCH.into(),
+            code: Some(code),
+            stderr: "the packages could not be downloaded, from the package caches nor from the archive. Nothing was changed".into(),
+        });
+    }
+    Ok(())
+}
+
 const SNAPSHOT_PKG: &str = "simurvan-snapshot";
 
 fn snapshot_version<E: Exec>(m: &Machine<E>) -> Option<String> {
@@ -1473,6 +1501,50 @@ mod tests {
         // three tries, and no snapshot, journal or pacman -Su after them
         assert!(m.exec.done(), "{:?}", m.exec.seen());
         assert_eq!(m.exec.seen().len(), 4, "{:?}", m.exec.seen());
+        assert!(!root.join("var/lib/simurvan/update/journal").exists());
+    }
+
+    const FETCH: &str = "/usr/lib/simurvan/pacman-fetch -u";
+
+    #[test]
+    fn packages_are_downloaded_first_when_pacman_fetch_is_there() {
+        let Some(tmp) = setup() else { return };
+        write(tmp.path(), "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        let m = machine(tmp.path(), Script::default().code(FETCH, 0));
+        assert!(download(&m).is_ok());
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn without_pacman_fetch_pacman_downloads_as_before() {
+        let Some(tmp) = setup() else { return };
+        let m = machine(tmp.path(), Script::default());
+        assert!(download(&m).is_ok());
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn a_failed_download_stops_the_update_before_the_snapshot() {
+        let Some(tmp) = setup() else { return };
+        let root = tmp.path();
+        write(root, "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        let script = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .out(SYNC, "")
+            .fail(QSNAP, "error: package 'simurvan-snapshot' was not found")
+            .code(FETCH, 1);
+        let m = machine(root, script);
+        let e = run(&m, opts());
+        assert!(
+            matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
+            "{e:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(
+            !m.exec.seen().iter().any(|c| c.contains("snapper")),
+            "{:?}",
+            m.exec.seen()
+        );
         assert!(!root.join("var/lib/simurvan/update/journal").exists());
     }
 

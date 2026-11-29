@@ -36,6 +36,9 @@ done
 # install script (a promoted channel or a new mirror reaches installed
 # systems with the next update).
 install -Dm755 -- "$ROOT/packaging/pacman-repo.sh" "$DEST/usr/lib/simurvan/pacman-repo.sh"
+# Downloads a transaction's packages before it runs (ADR 0019); `simurvan
+# update` calls it before its snapshot.
+install -Dm755 -- "$ROOT/packaging/pacman-fetch.sh" "$DEST/usr/lib/simurvan/pacman-fetch"
 install -Dm644 -- "$ROOT/packaging/repo.conf" "$DEST/usr/lib/simurvan/repo.conf"
 
 share=$DEST/usr/share/simurvan

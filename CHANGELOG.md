@@ -5,6 +5,10 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0019, accepted)
+- `/usr/lib/simurvan/pacman-fetch` ships in the simurvan package. `simurvan update` downloads every package with it after syncing and before the snapshot: a failed download stops the update with nothing changed and no snapshot to clean up.
+- The installer downloads the new system's packages with it before archinstall (into the live cache, read through a `file://` cache server), when the machine has the memory; the ISO end-to-end test checks it did.
+
 ### Fixed
 - Installer: the network check said "no network" while ping worked: it only tried geo.mirror.pkgbuild.com for 10 s. It now asks each host the install downloads from (the snapshot's Server and CacheServer lines) for its core.db, twice, passes while one archive Server answers, and names every failing host with its reason (DNS, no route, timeout, TLS with the clock shown, HTTP status) (`lib/simurvan/netcheck`, tests/netcheck_test.sh).
 

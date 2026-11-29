@@ -221,6 +221,23 @@ login_screen() {
     else
         fail "desktop on screen" "$mons; $(tail -n 30 "$run/hypr/$sig/hyprland.log" 2>&1); $(journalctl -b -t simurvan-session --no-pager 2>&1 | tail -n 20)"
     fi
+    # The shell must be on it too: its island and rail are layer surfaces.
+    local layers
+    for _ in $(seq 1 30); do
+        layers=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl layers 2>&1)
+        grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers" && break
+        sleep 2
+    done
+    if grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers"; then
+        pass "the shell is on the desktop (island and rail layers)"
+    else
+        fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
+    fi
+    {
+        echo "--- hyprctl layers"; printf '%s\n' "$layers"
+        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80
+        echo "--- saman's Hyprland log"; tail -n 80 "$run/hypr/$sig/hyprland.log" 2>&1
+    } >>"$STATE/log"
     local wl
     wl=$(find "$run" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -n1)
     if runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$wl" grim /tmp/desktop.png 2>/dev/null; then

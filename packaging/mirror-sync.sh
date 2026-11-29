@@ -46,9 +46,13 @@ fj() { # fj METHOD URL [curl args...]
 }
 get() { curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"; }
 
+repo=$(fj GET "$API") || die "cannot read the mirror repository $API"
+# Releases are a unit of the repository that can be switched off.
+[[ $(jq -r .has_releases <<<"$repo") == true ]] ||
+    die "releases are off in the mirror repository: Settings > Units > Overview > Enable repository releases"
 # A Forgejo release needs a tag, and a tag needs a commit: an empty
 # repository gets one README first.
-if [[ $(fj GET "$API" | jq -r .empty) == true ]]; then
+if [[ $(jq -r .empty <<<"$repo") == true ]]; then
     say "the mirror repository is empty: adding a README"
     readme="Signed pacman repository for Simurvan: a copy of the simurvan channels of
 github.com/simurlabs/pkgs, made by CI (packaging/mirror-sync.sh in

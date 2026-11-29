@@ -86,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(401, {"message": "token is required"})
         base = r"/api/v1/repos/[^/]+/[^/]+"
         if re.fullmatch(base, u.path) and method == "GET":
-            return self.reply(200, {"empty": s["empty"], "name": "pkgs"})
+            return self.reply(200, {"empty": s["empty"], "name": "pkgs", "has_releases": s.get("has_releases", True)})
         m = re.fullmatch(base + r"/contents/(.+)", u.path)
         if m and method == "POST":
             json.loads(self.body())

@@ -60,6 +60,13 @@ export MIRROR_KEYFILE=$work/key.asc
 sync() { bash "$ROOT/packaging/mirror-sync.sh" "$@"; }
 
 make_channel tool-1.0-1 lib-2.0-1
+# Releases switched off (the unit Codeberg starts some repositories without):
+# refused with the setting to change, nothing written.
+printf '{"next": 1, "empty": true, "files": [], "releases": [], "has_releases": false}' >"$work/fj/state.json"
+out=$(sync testing 2>&1)
+check "releases switched off are named" grep -q 'Enable repository releases' <<<"$out"
+check "and nothing is written" bash -c "[[ \$(jq -r '.files | length' '$work/fj/state.json') == 0 ]]"
+rm "$work/fj/state.json"
 check "first copy into an empty repository" sync testing
 check "a README was added so a release can be tagged" bash -c "[[ \$(jq -r '.files | join(\" \")' '$work/fj/state.json') == README.md ]]"
 check "the channel release has exactly the source's files" bash -c "[[ '$(cd "$src" && find . -type f -printf "%f\\n" | sort | tr '\n' ' ' | sed 's/ $//')' == \"\$(jq -r '.releases[0] | [.assets[].name] | sort | join(\" \")' '$work/fj/state.json')\" ]]"

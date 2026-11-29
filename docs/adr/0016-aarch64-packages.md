@@ -1,6 +1,6 @@
 # 0016. aarch64: a signed, dated copy of the install set, hosted on GitHub
 
-- Status: proposed
+- Status: accepted (2026-11-29; may be revised by a later ADR)
 - Date: 2026-11-29
 - Extends: [0012](0012-dated-arch-snapshots.md) (dated snapshots) to aarch64,
   [0004](0004-own-package-repo.md) (own repository)

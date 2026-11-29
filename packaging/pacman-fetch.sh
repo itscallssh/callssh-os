@@ -72,7 +72,8 @@ archive_only() {
             f=${BASH_REMATCH[1]}
             if [[ -f $f ]] && grep -qE '^[[:space:]]*CacheServer[[:space:]]*=' -- "$f"; then
                 n=$((n + 1))
-                grep -vE '^[[:space:]]*CacheServer[[:space:]]*=' -- "$f" >"$tmp/include.$n"
+                # grep -v exits 1 when nothing is left; that case is the die below.
+                grep -vE '^[[:space:]]*CacheServer[[:space:]]*=' -- "$f" >"$tmp/include.$n" || true
                 grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$tmp/include.$n" ||
                     die "$f has only CacheServer lines: no archive to fall back to"
                 line="Include = $tmp/include.$n"

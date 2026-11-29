@@ -11,17 +11,21 @@ log() { printf 'SHOT: %s\n' "$*"; printf '%s\n' "$*" >>"$OUT/guest.log"; }
 USER_NAME=saman
 
 if [[ ! -f /var/lib/simurvan-shot/installed ]]; then
+    # The root filesystem is the pinned aarch64 copy (ADR 0016,
+    # packaging/aarch64-rootfs.sh): pacman reads [simurvan],
+    # [simurvan-core] and [simurvan-extra] only (ADR 0018), all signed with
+    # Simurvan's key, which the simurvan-keyring package trusts. No kernel
+    # package is in it: the VM boots the host's kernel.
     pacman-key --init >/dev/null 2>&1
-    pacman-key --populate archlinuxarm >/dev/null 2>&1
-    # The VM boots the host's kernel; its own kernel and firmware only cost
-    # downloads (and mkinitcpio would rewrite /boot).
-    mapfile -t kpkgs < <(pacman -Qq | grep -E '^linux-(aarch64|firmware)')
-    ((${#kpkgs[@]})) && pacman -Rdd --noconfirm "${kpkgs[@]}" >>"$OUT/pacman.log" 2>&1
+    pacman-key --populate simurvan >/dev/null 2>&1
+    # pacman.conf as an installed aarch64 machine has it: the channel's
+    # aarch64 release and the pinned copy's releases, nothing from Arch.
+    bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf >>"$OUT/pacman.log" 2>&1
     ok=0
     for _ in 1 2 3; do
         if pacman -Syu --noconfirm --needed hyprland quickshell qt6-svg qt6-wayland foot mako grim \
             inter-font ttf-jetbrains-mono noto-fonts mesa wl-clipboard power-profiles-daemon \
-            hypridle hyprsunset libnotify git jq >>"$OUT/pacman.log" 2>&1; then ok=1; break; fi
+            hypridle hyprsunset libnotify git >>"$OUT/pacman.log" 2>&1; then ok=1; break; fi
         sleep 15
     done
     ((ok)) || { log "pacman failed"; sync; systemctl poweroff; exit 1; }

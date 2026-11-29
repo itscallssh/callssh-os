@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Real screenshots of the simurvan desktop: Hyprland 0.57 + Quickshell 0.3.2
-# + the simurvan shell, in a disposable Arch Linux ARM VM (QEMU, virtio-gpu,
-# Mesa llvmpipe), set up the way the installer and setup-user do it.
+# + the simurvan shell, in a disposable aarch64 VM on the pinned Arch Linux
+# Ports copy (ADR 0016; QEMU, virtio-gpu, Mesa llvmpipe), set up the way the
+# installer and setup-user do it.
 #
 #   sudo tests/e2e/screenshot-aarch64.sh ROOTFS_DIR SIMURVAN_BIN WORK_DIR
 #
-# ROOTFS_DIR: an extracted ArchLinuxARM-aarch64-latest.tar.gz that
-# run-aarch64.sh has already prepared (kernel modules, fstab). Screenshots
-# and logs land in WORK_DIR/shots.
+# ROOTFS_DIR: made by packaging/aarch64-rootfs.sh from the pinned copy
+# (packaging/aarch64.lock), and prepared once by run-aarch64.sh (kernel
+# modules, fstab). Screenshots and logs land in WORK_DIR/shots.
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -16,8 +17,6 @@ ROOTFS=${1:?rootfs dir}
 BIN=${2:?simurvan binary}
 WORK=${3:?work dir}
 KVER=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -name '*arm64' -printf '%f\n' | sort | tail -n1)
-VAZIRMATN_URL=https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip
-VAZIRMATN_SHA256=0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb
 mkdir -p -- "$WORK"
 say() { printf '==> %s\n' "$*"; }
 
@@ -31,12 +30,8 @@ prepare() {
     install -d "$r"
     # simurvan's files as its package installs them.
     "$ROOT/packaging/stage.sh" "$r" "$BIN"
-    local zip=$WORK/vazirmatn.zip
-    [[ -f $zip ]] || curl -fsSL --retry 3 -o "$zip" "$VAZIRMATN_URL"
-    echo "$VAZIRMATN_SHA256  $zip" | sha256sum -c --quiet -
-    install -d "$r/usr/local/share/fonts/vazirmatn" "$WORK/vz"
-    (cd "$WORK/vz" && python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n) for n in z.namelist() if n.startswith('fonts/ttf/') and n.endswith('.ttf')]" "$zip")
-    install -m644 "$WORK"/vz/fonts/ttf/*.ttf "$r/usr/local/share/fonts/vazirmatn/"
+    # The fonts the ISO adds (Vazirmatn, Libron), pinned in one place.
+    bash "$ROOT/iso/fetch-fonts.sh" "$r/usr/local/share/fonts"
     install -m755 "$HERE/shot-guest.sh" "$HERE/shots.sh" "$s/root/shot/"
     install -m644 "$HERE/shot.service" "$s/etc/systemd/system/shot.service"
     ln -sf ../shot.service "$s/etc/systemd/system/multi-user.target.wants/shot.service"

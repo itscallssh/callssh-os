@@ -164,6 +164,10 @@ truncate -s 100M "$disk"
 sgdisk -q -n 1:2048:+96M -t 1:ef00 -c 1:ESP "$disk"
 dd if="$esp" of="$disk" bs=1M seek=1 conv=notrunc status=none
 cp "$vars" "$W/vars.fd"
+# What the firmware will see.
+sgdisk -p "$disk" | tail -n 3
+mdir -i "$esp" -/ :: | grep -E 'BOOTX64|limine|vmlinuz|initramfs|broken' || true
+file "$esp" || true
 
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
@@ -171,7 +175,7 @@ boot() { # boot N -> $W/boot-N.log
     timeout 120 qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
         -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
         -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
-        -drive file="$disk",format=raw,if=virtio \
+        -drive if=none,id=d0,file="$disk",format=raw -device ide-hd,drive=d0,bootindex=1 \
         -display none -serial file:"$W/boot-$1.log" -monitor none -net none || true
     tr -d '\r' <"$W/boot-$1.log" >"$W/boot-$1.txt"
     # What the firmware, Limine and the kernel said, for the CI log.

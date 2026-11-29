@@ -88,6 +88,20 @@ bash "$REPOSH" "$tmp/old.conf" >/dev/null
 expect 0 "a hand-written section is replaced" grep -q '^# BEGIN simurvan repository' "$tmp/old.conf"
 expect 0 "only once" test "$(grep -c '^\[simurvan\]$' "$tmp/old.conf")" = 1
 expect 1 "with its old server gone" grep -q 'example.invalid' "$tmp/old.conf"
+# Arch's repositories follow the dated snapshot only while its list exists.
+mkdir -p "$tmp/root/etc/pacman.d"
+printf '[options]\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n\n[mine]\nInclude = /etc/pacman.d/mirrorlist\n' >"$tmp/root/etc/pacman.conf"
+bash "$REPOSH" "$tmp/root/etc/pacman.conf" >/dev/null
+expect 1 "no snapshot list: Arch stays on the mirrorlist" grep -q 'simurvan-archive' "$tmp/root/etc/pacman.conf"
+# shellcheck disable=SC2016  # $repo and $arch are pacman's
+printf 'Server = https://archive.archlinux.org/repos/2026/11/28/$repo/os/$arch\n' >"$tmp/root/etc/pacman.d/simurvan-archive"
+bash "$REPOSH" "$tmp/root/etc/pacman.conf" >/dev/null
+expect 0 "with the list, [core] and [extra] read the snapshot" test "$(grep -c '^Include = /etc/pacman.d/simurvan-archive$' "$tmp/root/etc/pacman.conf")" = 2
+expect 0 "a commented [multilib] is left alone" grep -qx '#Include = /etc/pacman.d/mirrorlist' "$tmp/root/etc/pacman.conf"
+expect 0 "other repositories are left alone" bash -c "sed -n '/^\[mine\]/,\$p' '$tmp/root/etc/pacman.conf' | grep -qx 'Include = /etc/pacman.d/mirrorlist'"
+rm "$tmp/root/etc/pacman.d/simurvan-archive"
+bash "$REPOSH" "$tmp/root/etc/pacman.conf" >/dev/null
+expect 1 "the list gone: back to the mirrorlist, pacman still works" grep -q 'simurvan-archive' "$tmp/root/etc/pacman.conf"
 expect 1 "needs a file" bash "$REPOSH"
 expect 0 "--print" bash "$REPOSH" --print
 

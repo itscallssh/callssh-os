@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0012)
+- Arch from a dated snapshot per channel: `simurvan-snapshot` package (version = date) owns `/etc/pacman.d/simurvan-archive`; [core], [extra], [multilib] read the Arch Linux Archive for that day; the installer installs exactly that day; `simurvan update` moves to a newer day in one update; `simurvan doctor` `arch-snapshot`. Dates in `packaging/snapshot.conf`.
+
 ### Changed
 - The OS is named **Simurvan** (2026-11-29): command `simurvan`, packages `simurvan` and `simurvan-keyring`, repository `[simurvan]`, paths `/usr/lib/simurvan`, `/usr/share/simurvan`, `/var/lib/simurvan`, `/etc/simurvan`, services `simurvan-*.service`, crates `simurvan-*`, environment `SIMURVAN_*`. The project lives in the `simurlabs` organization: `simurlabs/os` and `simurlabs/pkgs`. Nothing was installed under the old name outside test VMs, so there is no migration. The signing key keeps its fingerprint (its user ID still reads "callssh OS packages").
 

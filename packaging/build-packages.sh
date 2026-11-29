@@ -49,7 +49,7 @@ pkgs=(simurvan simurvan-keyring simurvan-snapshot)
 if ((QUICKSHELL)); then
     # makepkg runs with --nodeps as builder: install what it needs first.
     # shellcheck disable=SC2016
-    mapfile -t qdeps < <(bash -c 'source "$1"; printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$ROOT/packaging/quickshell/PKGBUILD" | grep -v '\.so$')
+    mapfile -t qdeps < <(bash -c 'source "$1"; printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$ROOT/packaging/quickshell/PKGBUILD" | grep -v '\.so$' | sed 's/[<>=].*//')
     pacman -S --needed --noconfirm "${qdeps[@]}" >/dev/null || die "cannot install Quickshell's build dependencies"
     pkgs+=(quickshell)
 fi

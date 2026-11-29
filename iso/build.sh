@@ -65,7 +65,7 @@ install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 qs_extra=--quickshell
 qs_ver=$(bash -c '. "$1"; echo "$pkgver-$pkgrel"' _ "$ROOT/packaging/quickshell/PKGBUILD")
 qs_file=quickshell-$qs_ver-x86_64.pkg.tar.zst
-# shellcheck source=../packaging/repo.conf
+# shellcheck source=../packaging/repo.conf disable=SC1091
 source "$ROOT/packaging/repo.conf"
 mkdir -p "$S/pkgs"
 if curl -fsSL -o "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&

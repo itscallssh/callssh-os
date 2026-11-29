@@ -17,6 +17,13 @@
 pkgname=quickshell
 pkgver=0.3.2
 pkgrel=1.1
+# The exact Qt this build links against: "qt6-base=6.12.1" (any pkgrel),
+# read when makepkg reads this file, after the build dependencies are in.
+_qt() {
+	local v
+	v=$(pacman -Q "$1" 2>/dev/null | awk '{ sub(/-[^-]*$/, "", $2); print $2 }')
+	printf '%s' "$1${v:+=$v}"
+}
 pkgdesc='Flexible toolkit for making desktop shells with QtQuick (Simurvan build)'
 arch=(x86_64 aarch64)
 url="https://git.outfoxxed.me/$pkgname/$pkgname"
@@ -34,10 +41,10 @@ depends=(cpptrace libcpptrace.so
          mesa
          pam libpam.so
          polkit
-         qt6-base
-         qt6-declarative
+         "$(_qt qt6-base)"
+         "$(_qt qt6-declarative)"
          qt6-svg
-         qt6-wayland
+         "$(_qt qt6-wayland)"
          wayland libwayland-client.so)
 makedepends=(cli11
              cmake
@@ -50,8 +57,6 @@ _archive="$pkgname-$pkgver"
 source=("$_archive.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('f14115a73c9fff6aa6399f924b632e88c3ce2cead2657f814a7825341f35baad')
 
-# The exact Qt (upstream version, any pkgrel) this build links against.
-_qt() { pacman -Q "$1" | awk '{ sub(/-[^-]*$/, "", $2); print $2 }'; }
 
 build() {
 	cd "$pkgname" || return 1
@@ -68,11 +73,9 @@ build() {
 }
 
 package() {
-	local p v
+	local p
 	for p in qt6-base qt6-declarative qt6-wayland; do
-		v=$(_qt "$p")
-		[[ -n $v ]] || { echo "$p is not installed" >&2; return 1; }
-		depends+=("$p=$v")
+		[[ " ${depends[*]} " == *" $p="* ]] || { echo "$p is not installed: its version is unknown" >&2; return 1; }
 	done
 	cd "$pkgname" || return 1
 	DESTDIR="$pkgdir" cmake --install build

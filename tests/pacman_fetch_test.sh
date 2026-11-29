@@ -81,7 +81,10 @@ B=beta-2.0-1-any.pkg.tar.zst
 mkdir -p "$w/www/archive/t" "$w/www/mirror/t"
 mkpkg alpha 1.0-1 "$w/www/archive/t"
 mkpkg beta 2.0-1 "$w/www/archive/t"
-repo-add -q "$w/www/archive/t/t.db.tar.gz" "$w/www/archive/t/$A" "$w/www/archive/t/$B" >/dev/null 2>&1
+# pacman 7 leaves signatures out of the database unless asked; Arch's has them.
+sigs=()
+repo-add --help 2>&1 | grep -q -- --include-sigs && sigs=(--include-sigs)
+repo-add -q "${sigs[@]}" "$w/www/archive/t/t.db.tar.gz" "$w/www/archive/t/$A" "$w/www/archive/t/$B" >/dev/null 2>&1
 check "the test database carries the signatures" bash -c "tar -xzOf '$w/www/archive/t/t.db.tar.gz' --wildcards '*/desc' | grep -c '^%PGPSIG%$' | grep -qx 2"
 
 # The live mirror: both packages, alpha's signature, beta's missing.

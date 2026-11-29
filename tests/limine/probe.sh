@@ -161,7 +161,10 @@ mcopy -i "$esp" "$W/broken.img" ::/broken.img
 disk=$W/disk.img
 rm -f "$disk"
 truncate -s 100M "$disk"
-sgdisk -q -n 1:2048:+96M -t 1:ef00 -c 1:ESP "$disk"
+# A new GPT (-o), then the ESP; checked, since the run before this one
+# printed an empty table and the firmware had nothing to boot.
+sgdisk -o -n 1:2048:+96M -t 1:ef00 -c 1:ESP "$disk"
+sgdisk -i 1 "$disk" | grep -q 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B' || die "the ESP partition was not created"
 dd if="$esp" of="$disk" bs=1M seek=1 conv=notrunc status=none
 cp "$vars" "$W/vars.fd"
 # What the firmware will see.

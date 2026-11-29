@@ -28,6 +28,7 @@ pub mod exec;
 pub mod fallback;
 pub mod journal;
 pub mod layout;
+pub mod limine;
 pub mod pkgfiles;
 pub mod rollback;
 pub mod snapper;

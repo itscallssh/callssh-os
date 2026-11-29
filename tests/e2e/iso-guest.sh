@@ -174,8 +174,91 @@ next_boot() { # end this boot's stage; the runner boots the next one
     exit 0
 }
 
+# ADR 0014: the machine boots quietly to Simurvan's own login screen, and
+# the password set at install time logs in to the desktop. The host types
+# it (qmp_shots.py) once this says E2E-GREETER-READY.
+login_screen() {
+    local entry gid i
+    entry=/boot/loader/entries/$(efivar LoaderEntrySelected)
+    grep -qx 'timeout 0' /boot/loader/loader.conf && grep -q '^options.* quiet loglevel=3' "$entry" &&
+        pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/loader/loader.conf; grep options "$entry")"
+    fc-list ':family=Libron H' family | grep -q 'Libron H' &&
+        pass "Libron is installed (the name on the login screen)" || fail "Libron font" "$(fc-list | grep -i libron)"
+    systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&
+        pass "greetd enabled with Simurvan's configuration" || fail "greetd" "$(systemctl status greetd 2>&1 | head -n5)"
+    gid=$(id -u greeter 2>/dev/null)
+    for i in $(seq 1 90); do
+        pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null && break
+        sleep 1
+    done
+    if pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null; then
+        pass "Simurvan's login screen is up ($((i))s after the guest test started)"
+    else
+        fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; tail -n 25 "/run/user/$gid/simurvan-greeter/hyprland.log" 2>&1)"
+        return
+    fi
+    sleep 3   # the field takes focus
+    say "E2E-GREETER-READY"
+    for i in $(seq 1 120); do
+        pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null && break
+        sleep 1
+    done
+    if pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null; then
+        pass "the password from the install logs in: saman's desktop and shell are running"
+    else
+        fail "login" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; pgrep -a -f 'Hyprland|quickshell|agreety')"
+    fi
+    # Running is not enough: the desktop must own the screen. Ask saman's
+    # Hyprland for its monitors and take a picture of what it shows.
+    local uid run sig mons
+    uid=$(id -u saman)
+    run=/run/user/$uid
+    sleep 10   # the shell draws
+    sig=$(find "$run/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | head -n1)
+    mons=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl monitors 2>&1)
+    if grep -q '^Monitor ' <<<"$mons" && grep -q 'dpmsStatus: 1' <<<"$mons" && ! grep -q 'disabled: true' <<<"$mons"; then
+        pass "the desktop owns the screen: $(grep -m1 '^Monitor ' <<<"$mons" | cut -d' ' -f2) $(grep -m1 -oE '[0-9]+x[0-9]+@' <<<"$mons" | tr -d @)"
+    else
+        fail "desktop on screen" "$mons; $(tail -n 30 "$run/hypr/$sig/hyprland.log" 2>&1); $(journalctl -b -t simurvan-session --no-pager 2>&1 | tail -n 20)"
+    fi
+    # The shell must be on it too: its island and rail are layer surfaces.
+    local layers
+    for _ in $(seq 1 30); do
+        layers=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl layers 2>&1)
+        grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers" && break
+        sleep 2
+    done
+    if grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers"; then
+        pass "the shell is on the desktop (island and rail layers)"
+    else
+        fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
+    fi
+    # ADR 0015: Simurvan's Quickshell, built against this Qt.
+    local qslog
+    qslog=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1)
+    pacman -Qi quickshell 2>/dev/null | grep -q 'Simurvan build' && ! grep -q 'was built against Qt' <<<"$qslog" &&
+        pass "Simurvan's Quickshell, built for this Qt ($(pacman -Q quickshell | cut -d' ' -f2), Qt $(pacman -Q qt6-base | cut -d' ' -f2))" ||
+        fail "quickshell build" "$(pacman -Qi quickshell | grep -E '^(Version|Description|Depends)'); $(grep 'built against' <<<"$qslog")"
+    {
+        echo "--- hyprctl layers"; printf '%s\n' "$layers"
+        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80
+        echo "--- saman's Hyprland log"; tail -n 80 "$run/hypr/$sig/hyprland.log" 2>&1
+    } >>"$STATE/log"
+    local wl
+    wl=$(find "$run" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -n1)
+    if runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$wl" grim /tmp/desktop.png 2>/dev/null; then
+        install -m644 /tmp/desktop.png "$STATE/desktop.png"
+        pass "picture of the desktop after the login (grim)"
+    else
+        fail "desktop picture" "grim failed on $wl"
+    fi
+    { journalctl -b -u greetd --no-pager; journalctl -b -t simurvan-session --no-pager; } >>"$STATE/log" 2>&1
+    pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
+}
+
 stage1() {
     say "boot 1: the fresh install"
+    login_screen
     local secs o doc
     secs=$(cat "$STATE/install-seconds" 2>/dev/null || echo 99999)
     ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"

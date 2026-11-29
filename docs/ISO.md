@@ -15,7 +15,7 @@ ls out/                      # simurvan-YYYY.MM.DD-x86_64.iso and .sha256
 `build.sh` copies archiso's `releng` profile, adds the overlay in
 `iso/profile`, builds the `simurvan` package (`packaging/build-packages.sh`;
 what it installs and where: `packaging/stage.sh`, from `system/`) and adds
-Vazirmatn (checksum-pinned), then runs `mkarchiso`. The installer puts
+Vazirmatn and Libron (iso/fetch-fonts.sh, checksum-pinned), then runs `mkarchiso`. The installer puts
 `simurvan` and `simurvan-keyring` into the new system with `pacman -U`, so
 pacman owns every file, and adds the signed `[simurvan]` repository to its
 `pacman.conf` (`packaging/pacman-repo.sh`): later updates come from there.
@@ -43,7 +43,9 @@ display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
 1. Boot the ISO, then run `simurvan-install` (try `--dry-run` first).
 2. Pick the virtual disk, set user and password, type the disk path to confirm.
 3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
-   boot again, log in on tty1. Hyprland starts with the Chini theme.
+   boot again: Simurvan opens at its login screen; log in with the password
+   you chose, and the desktop starts with the Chini theme. (Boot menu:
+   hold Space while the machine starts.)
 
 Unattended: `simurvan-install --answers FILE`, where FILE has `DISK=`,
 `USERNAME=`, `PASSWORD=`, `HOSTNAME=`, `TIMEZONE=` and `ERASE=` repeating

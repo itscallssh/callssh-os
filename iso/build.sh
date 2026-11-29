@@ -14,9 +14,6 @@ shopt -s inherit_errexit
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly ROOT
-readonly VAZIRMATN_URL=https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip
-readonly VAZIRMATN_SHA256=0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb
-
 BIN='' OUT="$ROOT/out" WORK=${SIMURVAN_ISO_WORK:-/var/tmp/simurvan-iso}
 while (($#)); do
     case $1 in
@@ -62,19 +59,38 @@ install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 
 # simurvan itself goes into the new system as its package, built here from
 # the same binary (packaging/build-packages.sh; files: packaging/stage.sh).
-say "building the simurvan package"
-"$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN"
+# Simurvan's Quickshell (ADR 0015): the published file when its version is
+# in the repository (one set of bytes everywhere, signature checked against
+# the repository key), otherwise built here against the snapshot's Qt.
+qs_extra=--quickshell
+qs_ver=$(bash -c '. "$1"; echo "$pkgver-$pkgrel"' _ "$ROOT/packaging/quickshell/PKGBUILD")
+qs_file=quickshell-$qs_ver-x86_64.pkg.tar.zst
+# shellcheck source=../packaging/repo.conf disable=SC1091
+source "$ROOT/packaging/repo.conf"
+mkdir -p "$S/pkgs"
+if curl -fsSL -o "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&
+    curl -fsSL -o "$WORK/qs.pkg.sig" "$REPO_URL/$REPO_CHANNEL/$qs_file.sig"; then
+    gnupg=$(mktemp -d)
+    gpg --homedir "$gnupg" --batch --quiet --import "$ROOT/packaging/simurvan-keyring/simurvan.asc" 2>/dev/null
+    if gpg --homedir "$gnupg" --batch --verify "$WORK/qs.pkg.sig" "$WORK/qs.pkg" 2>/dev/null; then
+        install -m644 "$WORK/qs.pkg" "$S/pkgs/$qs_file"
+        qs_extra=
+        say "using the published $qs_file"
+    else
+        die "the published $qs_file does not match its signature"
+    fi
+    rm -rf -- "$gnupg"
+fi
+
+say "building the simurvan packages"
+# shellcheck disable=SC2086  # empty or one word
+"$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN" $qs_extra
 compgen -G "$S/pkgs/simurvan-[0-9]*.pkg.tar.*" >/dev/null || die "no simurvan package was built"
 compgen -G "$S/pkgs/simurvan-keyring-*.pkg.tar.*" >/dev/null || die "no simurvan-keyring package was built"
+compgen -G "$S/pkgs/quickshell-*.pkg.tar.*" >/dev/null || die "no quickshell package was built"
 
-say "fetching Vazirmatn (OFL-1.1)"
-zip="$WORK/vazirmatn.zip"
-curl -fsSL --retry 3 -o "$zip" "$VAZIRMATN_URL"
-echo "$VAZIRMATN_SHA256  $zip" | sha256sum -c --quiet - || die "Vazirmatn checksum mismatch"
-fonts="$S/rootfs/usr/local/share/fonts/vazirmatn"
-install -d "$fonts"
-bsdtar -xf "$zip" -C "$WORK" 'fonts/ttf/*.ttf' OFL.txt
-install -m644 "$WORK"/fonts/ttf/*.ttf "$WORK/OFL.txt" "$fonts/"
+say "fetching Vazirmatn and Libron (OFL-1.1)"
+"$ROOT/iso/fetch-fonts.sh" "$S/rootfs/usr/local/share/fonts"
 
 say "running mkarchiso (this takes a while)"
 mkdir -p -- "$OUT"

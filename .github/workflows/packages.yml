@@ -25,16 +25,33 @@ jobs:
     timeout-minutes: 60
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git jq pacman-contrib gnupg curl
+      - run: pacman -Sy --noconfirm --needed git
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0   # pkgver counts commits, so versions only go up
+      # Built on Simurvan's Arch snapshot (ADR 0012): Quickshell must link
+      # the Qt installed systems have (ADR 0015).
+      - run: bash packaging/use-snapshot.sh
+      - run: pacman -S --noconfirm --needed base-devel rust git jq pacman-contrib gnupg curl
       - name: Import the signing key
         env:
           KEY: ${{ secrets.PKG_SIGNING_KEY }}
         run: bash packaging/import-signing-key.sh
-      - run: bash packaging/build-packages.sh out
+      # Quickshell takes minutes to build and a rebuild is never the same
+      # bytes: build it only when its version is not published yet.
+      - name: Build
+        run: |
+          set -eu
+          . packaging/repo.conf
+          v=$(bash -c '. packaging/quickshell/PKGBUILD; echo "$pkgver-$pkgrel"')
+          extra=--quickshell
+          if curl -fsSL -o testing.db "$REPO_URL/testing/$REPO_NAME.db" &&
+             tar -xzOf testing.db --wildcards '*/desc' | grep -qx "quickshell-$v-x86_64.pkg.tar.zst"; then
+            echo "quickshell $v is published; not rebuilt"
+            extra=
+          fi
+          bash packaging/build-packages.sh out $extra
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.PKGS_TOKEN }}

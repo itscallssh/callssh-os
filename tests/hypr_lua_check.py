@@ -24,6 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUBS = os.path.join(ROOT, "tests/fixtures/hyprland-0.57.2-stubs.lua")
 SYSTEM = os.path.join(ROOT, "system/usr/share/simurvan/hypr/simurvan.lua")
 USER_SKEL = os.path.join(ROOT, "system/usr/share/simurvan/skel/hypr/hyprland.lua")
+# The login screen's compositor (ADR 0014): checked the same way.
+GREETER = os.path.join(ROOT, "system/usr/share/simurvan/hypr/greeter.lua")
 
 
 def parse_stubs(text):
@@ -184,7 +186,7 @@ def main():
         return 1
 
     with tempfile.TemporaryDirectory() as tmp:
-        files = [SYSTEM]
+        files = [SYSTEM, GREETER]
         if simurvan:
             for name in ("chini", "lajvard"):
                 theme = os.path.join(tmp, f"theme-{name}.lua")

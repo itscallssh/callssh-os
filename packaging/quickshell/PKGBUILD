@@ -1,0 +1,83 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan's build of Quickshell (ADR 0015): Arch's PKGBUILD
+# (gitlab.archlinux.org/archlinux/packaging/packages/quickshell, 0.3.2-1),
+# built against the Qt of Simurvan's Arch snapshot and served from the
+# [simurvan] repository, which pacman reads before Arch's.
+#
+# Quickshell uses Qt's private QtQuick API, which may change between Qt
+# patch releases; Arch's 0.3.2-1 was built against Qt 6.12.0 and the
+# snapshot has 6.12.1 ("Quickshell was built against Qt 6.12.0 but the
+# system has updated to Qt 6.12.1 ... likely to cause crashes").
+#
+# The Qt it was built against is a dependency of the package
+# (qt6-base=<version>, any pkgrel), so pacman never lets the two drift
+# apart. Moving the snapshot to another Qt means a new pkgrel here
+# (Packages refuses to republish a version with other contents).
+
+pkgname=quickshell
+pkgver=0.3.2
+pkgrel=1.1
+# The exact Qt this build links against: "qt6-base=6.12.1" (any pkgrel),
+# read when makepkg reads this file, after the build dependencies are in.
+_qt() {
+	local v
+	v=$(pacman -Q "$1" 2>/dev/null | awk '{ sub(/-[^-]*$/, "", $2); print $2 }')
+	printf '%s' "$1${v:+=$v}"
+}
+pkgdesc='Flexible toolkit for making desktop shells with QtQuick (Simurvan build)'
+arch=(x86_64 aarch64)
+url="https://git.outfoxxed.me/$pkgname/$pkgname"
+license=(LGPL-3.0-only)
+depends=(cpptrace libcpptrace.so
+         glibc
+         hicolor-icon-theme
+         jemalloc libjemalloc.so
+         libdrm
+         libgcc libgcc_s.so
+         libglvnd libEGL.so libOpenGL.so
+         libpipewire libpipewire-0.3.so
+         libstdc++ libstdc++.so
+         libxcb
+         mesa
+         pam libpam.so
+         polkit
+         "$(_qt qt6-base)"
+         "$(_qt qt6-declarative)"
+         qt6-svg
+         "$(_qt qt6-wayland)"
+         wayland libwayland-client.so)
+makedepends=(cli11
+             cmake
+             ninja
+             qt6-shadertools
+             spirv-tools
+             vulkan-headers
+             wayland-protocols)
+_archive="$pkgname-$pkgver"
+source=("$_archive.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('f14115a73c9fff6aa6399f924b632e88c3ce2cead2657f814a7825341f35baad')
+
+
+build() {
+	cd "$pkgname" || return 1
+	local cmake_options=(
+		-D CMAKE_BUILD_TYPE=RelWithDebInfo
+		-D DISTRIBUTOR='Simurvan'
+		-D DISTRIBUTOR_DEBUGINFO_AVAILABLE=No
+		-D CRASH_REPORTER=Off
+		-D CMAKE_INSTALL_PREFIX=/usr
+		-D INSTALL_QML_PREFIX=lib/qt6/qml
+	)
+	cmake -G Ninja -B build -W no-dev "${cmake_options[@]}"
+	cmake --build build
+}
+
+package() {
+	local p
+	for p in qt6-base qt6-declarative qt6-wayland; do
+		[[ " ${depends[*]} " == *" $p="* ]] || { echo "$p is not installed: its version is unknown" >&2; return 1; }
+	done
+	cd "$pkgname" || return 1
+	DESTDIR="$pkgdir" cmake --install build
+	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
+}

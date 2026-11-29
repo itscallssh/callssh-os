@@ -220,15 +220,18 @@ run_archinstall() {
 # twice.
 post_install() {
     say "Adding simurvan..."
-    local pkg kr snap
+    local pkg kr snap qs
     pkg=$(compgen -G "$SHARE/pkgs/simurvan-[0-9]*.pkg.tar.*" | head -n1)
     [[ -n $pkg ]] || die "the simurvan package is missing from this ISO"
     kr=$(compgen -G "$SHARE/pkgs/simurvan-keyring-*.pkg.tar.*" | head -n1)
     [[ -n $kr ]] || die "the simurvan-keyring package is missing from this ISO"
     snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
     [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
+    # Simurvan's Quickshell, built against the snapshot's Qt (ADR 0015).
+    qs=$(compgen -G "$SHARE/pkgs/quickshell-*.pkg.tar.*" | head -n1)
+    [[ -n $qs ]] || die "the quickshell package is missing from this ISO"
     local f files=()
-    for f in "$kr" "$snap" "$pkg"; do
+    for f in "$kr" "$snap" "$qs" "$pkg"; do
         install -Dm644 -- "$f" "$MNT/var/tmp/$(basename -- "$f")"
         files+=("/var/tmp/$(basename -- "$f")")
     done
@@ -238,7 +241,7 @@ post_install() {
     arch-chroot "$MNT" pacman -U --noconfirm --needed "${files[@]}"
     for f in "${files[@]}"; do rm -f -- "$MNT$f"; done
     local qkk p
-    for p in simurvan simurvan-keyring simurvan-snapshot; do
+    for p in simurvan simurvan-keyring simurvan-snapshot quickshell; do
         if ! qkk=$(arch-chroot "$MNT" pacman -Qkk "$p" 2>&1); then
             printf '%s\n' "$qkk" >&2
             die "the $p package did not install cleanly"
@@ -248,7 +251,7 @@ post_install() {
     # (packaging/repo.conf), and Arch from the dated snapshot: the next
     # `simurvan update` syncs both.
     bash "$SHARE/packaging/pacman-repo.sh" "$MNT/etc/pacman.conf"
-    # Fonts that are not in the Arch repos (Vazirmatn).
+    # Fonts that are not in the Arch repos (Vazirmatn; Libron for the login screen).
     cp -rT -- "$SHARE/rootfs" "$MNT"
     # Snapper. archinstall skips this when it reads the layout from a config
     # file (4.5), so do it here; skip configs that exist.
@@ -265,6 +268,7 @@ post_install() {
     arch-chroot "$MNT" systemctl is-enabled --quiet simurvan-update-recover.service ||
         die "the recovery service is not enabled"
     arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
+    login_screen
     arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/lib/simurvan/setup-user
     ok "simurvan installed for $USERNAME"
 }
@@ -311,12 +315,34 @@ unpin_subvolumes() {
     ok "fstab and boot entries mount subvolumes by name"
 }
 
+# From the firmware logo straight to Simurvan's login screen (ADR 0014):
+# greetd with Simurvan's greeter on tty1, systemd-boot's menu only while
+# Space is held, and a boot that prints only errors.
+login_screen() {
+    arch-chroot "$MNT" systemctl enable greetd.service
+    arch-chroot "$MNT" systemctl is-enabled --quiet greetd.service || die "greetd is not enabled"
+    local conf=$MNT/boot/loader/loader.conf e
+    [[ -f $conf ]] || die "$conf is missing"
+    if grep -qE '^[[:space:]]*timeout[[:space:]]' -- "$conf"; then
+        sed -i -E 's/^[[:space:]]*timeout[[:space:]].*/timeout 0/' -- "$conf"
+    else
+        printf 'timeout 0\n' >>"$conf"
+    fi
+    for e in "$MNT"/boot/loader/entries/*.conf; do
+        [[ -f $e ]] || continue
+        grep -q '^options.* quiet' -- "$e" && continue
+        sed -i -E 's/^(options[[:space:]].*)$/\1 quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0/' -- "$e"
+    done
+    grep -qx 'timeout 0' -- "$conf" || die "could not set the boot menu timeout"
+    ok "boots straight to the Simurvan login screen"
+}
+
 finish() {
     sync
     umount -R "$MNT"
     echo
     ok "Done. Remove the ISO (in the VM: eject the CD) and run: reboot"
-    echo "    Log in as $USERNAME on tty1; the desktop starts by itself."
+    echo "    Simurvan starts at its login screen: log in as $USERNAME with the password you chose."
 }
 
 main() {

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The aarch64 base copy (ADR 0016, packaging/aarch64-snapshot.sh) against a
-# local stand-in for upstream, with throwaway keys: pacman resolves the
-# dependencies, every file is checked against upstream's database and key,
-# the copy is signed with our key only and pacman accepts it with
-# SigLevel = Required; a changed file, a foreign or missing signature, a
-# set over the asset limit and a version-gate failure all stop it. Runs as
-# root on Arch Linux (CI container); touches nothing outside a temporary
-# directory.
+# The aarch64 base copy (ADR 0016, 0017, packaging/aarch64-snapshot.sh)
+# against a local stand-in for upstream and for our releases, with
+# throwaway keys: `lock` resolves with pacman, checks every file against
+# upstream's database and key and writes the lock; `all` takes exactly the
+# lock's files (from our release when published, else upstream), signs them
+# with our key only, and pacman accepts the copy with SigLevel = Required.
+# A changed file, a foreign or missing signature, a set over the asset
+# limit, a version-gate failure, a lock for another date, a malformed lock
+# and a lock that is not the roots' closure all stop it. Runs as root on
+# Arch Linux (CI container); touches nothing outside a temporary directory.
 set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -46,7 +48,7 @@ gpg --armor --export "$UP_FPR" >"$work/upstream.asc"
 # The names resolve starts from: the installer's set and our packages'
 # dependencies, never our own packages.
 roots=$("${TOOL[@]}" roots)
-for n in base linux hyprland greetd snapper cpptrace qt6-declarative; do
+for n in base linux hyprland greetd snapper cpptrace qt6-declarative base-devel cargo cmake; do
     check "roots include $n" grep -qx -- "$n" <<<"$roots"
 done
 for n in simurvan simurvan-snapshot simurvan-keyring quickshell; do
@@ -117,12 +119,20 @@ conf() { # conf FILE [VAR=VALUE...]
     } >"$1"
 }
 conf "$work/ok.conf"
+LOCK=$work/test.lock
+SNAP=$(bash -c '. "$1"; echo "$SNAPSHOT"' _ "$ROOT/packaging/snapshot.conf")
 run() { # run CONF WORK CMD
-    AARCH64_CONF=$1 AARCH64_ROOTS=app X86_DB_URL=file://$x86 "${TOOL[@]}" "$3" "$2"
+    AARCH64_CONF=$1 AARCH64_ROOTS=${ROOTS:-app} AARCH64_LOCK=$LOCK AARCH64_PINNED_URL=file://$work/pinned \
+        X86_DB_URL=file://$x86 "${TOOL[@]}" "$3" "$2"
 }
 
 w=$work/w
-check "the whole copy" run "$work/ok.conf" "$w" all
+check "lock: resolve, gate and verify upstream" run "$work/ok.conf" "$work/wl" lock
+check "the lock names the date" grep -qx "date=$SNAP" "$LOCK"
+check "the lock has the three packages" bash -c "[[ \$(grep -cvE '^(#|date=)' '$LOCK') == 3 ]]"
+check "with app's file and SHA-256" grep -qxF "$(printf 'extra\tapp\t1.0-1\t%s\t%s' "$(basename "$a")" "$(sha256sum <"$a" | cut -d' ' -f1)")" "$LOCK"
+cp "$LOCK" "$work/good.lock"
+check "the whole copy from the lock" run "$work/ok.conf" "$w" all
 check "pacman pulled in the dependency and the provider" \
     bash -c "[[ \$(cut -f2 '$w/list.tsv' | tr '\n' ' ') == 'tool app widget ' ]]"
 check "nothing unrelated is copied" bash -c "! grep -q unrelated '$w/list.tsv'"
@@ -170,19 +180,57 @@ refuse "pacman refuses a changed copied package" 'signature|corrupted|invalid' c
 # Upstream problems stop the copy.
 cp "$a" "$work/a.good"
 printf 'x' | dd of="$a" bs=1 seek=100 conv=notrunc status=none
-refuse "a file that differs from upstream's database" 'SHA-256 does not match' run "$work/ok.conf" "$work/w2" all
+refuse "a file that differs from upstream's database" 'SHA-256 does not match' run "$work/ok.conf" "$work/w2" lock
 cp "$work/a.good" "$a"
 mv "$a.sig" "$work/a.sig.good"
-refuse "a file without a signature" 'download failed|no valid signature' run "$work/ok.conf" "$work/w3" all
+refuse "a file without a signature" 'download failed|no valid signature' run "$work/ok.conf" "$work/w3" lock
 gpg --batch --yes --local-user "$OTHER_FPR" --detach-sign --no-armor --output "$a.sig" "$a"
-refuse "a file signed by another key" 'no valid signature' run "$work/ok.conf" "$work/w4" all
+refuse "a file signed by another key" 'no valid signature' run "$work/ok.conf" "$work/w4" lock
+refuse "the same, taken from the lock" 'no valid signature' run "$work/ok.conf" "$work/w4b" all
 mv "$work/a.sig.good" "$a.sig"
 check "the good upstream copies again" run "$work/ok.conf" "$work/w5" all
+check "and the lock it writes is the same" bash -c "cp '$LOCK' '$work/l.tmp' && AARCH64_CONF='$work/ok.conf' AARCH64_ROOTS=app AARCH64_LOCK='$work/l.tmp' X86_DB_URL='file://$x86' ${TOOL[*]} lock '$work/w5b' && cmp '$work/l.tmp' '$work/good.lock'"
+
+# The lock is the copy (ADR 0017).
+cp "$a" "$work/a.good"
+printf 'x' | dd of="$a" bs=1 seek=100 conv=notrunc status=none
+gpg --batch --yes --local-user "$UP_FPR" --detach-sign --no-armor --output "$a.sig" "$a"
+refuse "upstream changed a locked file (validly signed)" "does not match the lock" run "$work/ok.conf" "$work/w9" all
+cp "$work/a.good" "$a"
+gpg --batch --yes --local-user "$UP_FPR" --detach-sign --no-armor --output "$a.sig" "$a"
+sed "s/^date=.*/date=1999\/01\/01/" "$work/good.lock" >"$LOCK"
+refuse "a lock for another date" 'the lock is for 1999/01/01' run "$work/ok.conf" "$work/w10" all
+sed '3a extra\tbroken' "$work/good.lock" >"$LOCK"
+refuse "a malformed lock" 'malformed' run "$work/ok.conf" "$work/w11" all
+cp "$work/good.lock" "$LOCK"
+ROOTS="app unrelated" refuse "a root added without a new lock" 'do not resolve|not exactly' run "$work/ok.conf" "$work/w12" all
+printf 'extra\tunrelated\t1.0-1\t%s\t%s\n' "$(basename "$u")" "$(sha256sum <"$u" | cut -d' ' -f1)" >>"$LOCK"
+refuse "a lock with a package the roots do not need" 'not exactly' run "$work/ok.conf" "$work/w13" all
+cp "$work/good.lock" "$LOCK"
+
+# Once a date is published, its files come from our release, not upstream
+# (which may have moved on): here upstream no longer has app at all.
+tag_of() { AARCH64_CONF=$work/ok.conf "${TOOL[@]}" tag "$1"; }
+for r in core extra; do
+    d=$work/pinned/$(tag_of "$r")
+    mkdir -p -- "$d"
+    cp -- "$work/w5/repo/$r/"* "$d/"
+    cp -- "$work/w5/repo/$r/simurvan-$r.db.tar.gz" "$d/simurvan-$r.db"
+done
+mv "$a" "$work/a.moved"
+check "a published date copies from our release" run "$work/ok.conf" "$work/w14" all
+check "the same bytes as before" cmp "$work/a.moved" "$work/w14/repo/extra/$(basename "$a")"
+printf 'x' >>"$work/pinned/$(tag_of extra)/$(basename "$a")"
+refuse "our release with a changed file" 'does not match the lock' run "$work/ok.conf" "$work/w15" all
+rm -rf "$work/pinned"
+refuse "neither our release nor upstream has a locked file" 'download failed' run "$work/ok.conf" "$work/w16" all
+mv "$work/a.moved" "$a"
 
 conf "$work/small.conf" AARCH64_ASSET_LIMIT=5
 refuse "a repository over the asset limit" 'over 5' run "$work/small.conf" "$work/w6" all
 conf "$work/gate.conf" 'AARCH64_GATE="app widget"'
-refuse "a gated package with another version on x86_64" 'GATE widget' run "$work/gate.conf" "$work/w7" all
+refuse "a gated package with another version on x86_64" 'GATE widget' run "$work/gate.conf" "$work/w7" lock
+refuse "the same, from the lock" 'GATE widget' run "$work/gate.conf" "$work/w7b" all
 refuse "a name upstream does not have" 'cannot resolve' \
     env AARCH64_CONF="$work/ok.conf" AARCH64_ROOTS=nosuchpackage X86_DB_URL="file://$x86" "${TOOL[@]}" resolve "$work/w8"
 

@@ -1,6 +1,6 @@
 # 0017. aarch64: a lock file for the copy, and how it is published
 
-- Status: proposed
+- Status: accepted (2026-11-29)
 - Date: 2026-11-29
 - Extends: [0016](0016-aarch64-packages.md) (the aarch64 copy)
 

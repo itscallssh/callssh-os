@@ -1,0 +1,48 @@
+name: aarch64 publish
+
+# Publish the aarch64 copy (ADR 0016, 0017): the files packaging/aarch64.lock
+# names, checked against it, signed with the repository key, as the
+# releases aarch64-core-YYYY.MM.DD and aarch64-extra-YYYY.MM.DD of the
+# package repository (packaging/repo.conf). Only from main, after the pull
+# request that changed the lock passed CI and E2E on exactly these files.
+# A published date is never changed; a second run only checks it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - packaging/aarch64.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aarch64-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the aarch64 copy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 120
+    steps:
+      - run: pacman -Syu --noconfirm --needed git curl jq gnupg
+      - uses: actions/checkout@v4
+      - name: Import the signing key
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: bash packaging/import-signing-key.sh
+      - name: The copy, from the lock
+        run: |
+          set -eu
+          . packaging/repo.conf
+          KEY_FPR=$REPO_KEY_FPR bash packaging/aarch64-snapshot.sh all /tmp/a64
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
+          bash packaging/publish-aarch64.sh /tmp/a64

@@ -5,20 +5,32 @@
 # signed again with ours into two repositories, simurvan-core and
 # simurvan-extra.
 #
-#   packaging/aarch64-snapshot.sh resolve WORK   WORK/list.tsv: repo, name, version, file
-#   packaging/aarch64-snapshot.sh fetch WORK     WORK/pool: the files, verified
-#   KEY_FPR=... packaging/aarch64-snapshot.sh repos WORK
-#                                                WORK/repo/<repo>: signed repositories
-#   packaging/aarch64-snapshot.sh gate WORK      versions against the x86_64 snapshot
+# The copy is packaging/aarch64.lock (ADR 0017): written from upstream by
+# `lock` in a pull request, and read by everything else, which never
+# resolves upstream again.
+#
+#   packaging/aarch64-snapshot.sh lock WORK      resolve upstream, gate, verify,
+#                                                write packaging/aarch64.lock
 #   KEY_FPR=... packaging/aarch64-snapshot.sh all WORK
+#                                                the lock's files (from our
+#                                                release when published, else
+#                                                upstream), checked against the
+#                                                lock, gated, signed into
+#                                                WORK/repo/<repo>, closure checked
 #   packaging/aarch64-snapshot.sh roots          the package names resolve starts from
+#   packaging/aarch64-snapshot.sh tag REPO       the release tag of REPO for the date
+#
+# Steps on their own: resolve (upstream into WORK/list.tsv: repo, name,
+# version, file), fetch (WORK/pool, verified), repos, gate, closure.
 #
 # Settings: packaging/aarch64.conf, the date: packaging/snapshot.conf.
-# For tests: AARCH64_CONF (another settings file), AARCH64_ROOTS (names to
-# resolve instead of roots) and X86_DB_URL (the x86_64 databases' base,
-# normally the archive's day). resolve needs
-# pacman (Arch Linux) and root (pacman -Sy, into WORK only: the machine's
-# own pacman database and configuration are not touched).
+# For tests: AARCH64_CONF (another settings file), AARCH64_LOCK (another
+# lock), AARCH64_ROOTS (names to resolve instead of roots), X86_DB_URL (the
+# x86_64 databases' base, normally the archive's day) and
+# AARCH64_PINNED_URL (where our releases are, normally REPO_URL). resolve,
+# lock and all need pacman (Arch Linux) and root (pacman -Sy, into WORK
+# only: the machine's own pacman database and configuration are not
+# touched).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -29,6 +41,10 @@ ROOT=$(cd -- "$HERE/.." && pwd)
 source "${AARCH64_CONF:-$HERE/aarch64.conf}"
 # shellcheck source=snapshot.conf
 source "$HERE/snapshot.conf"
+# shellcheck source=repo.conf
+source "$HERE/repo.conf"
+LOCK=${AARCH64_LOCK:-$HERE/aarch64.lock}
+PINNED_URL=${AARCH64_PINNED_URL:-$REPO_URL}
 die() { printf 'aarch64-snapshot: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
@@ -41,7 +57,7 @@ pkgbuild_vars() {
     set +eu
     # shellcheck disable=SC2034  # read by the PKGBUILD
     CARCH=aarch64
-    depends=() depends_aarch64=()
+    depends=() depends_aarch64=() makedepends=() makedepends_aarch64=()
     # shellcheck disable=SC1090
     source "$1" >/dev/null 2>&1 || die "cannot read $1"
     set -eu
@@ -60,21 +76,24 @@ own_names() {
 }
 
 # The packages to resolve: AARCH64_BASE, the installer's list, the extra
-# list, and the dependencies of our own packages (not the packages, which
-# [simurvan] serves). Version constraints are dropped: the version is the
-# snapshot's, and the gate compares what matters.
+# list, AARCH64_BUILD and the dependencies and build dependencies of our
+# own packages (not the packages, which [simurvan] serves), so [simurvan]
+# builds on aarch64 against the same copy (ADR 0017). Version constraints
+# are dropped: the version is the snapshot's, and the gate compares what
+# matters.
 roots() {
     local own b
     own=$(own_names)
     {
         # shellcheck disable=SC2086  # a word list
-        printf '%s\n' $AARCH64_BASE
+        printf '%s\n' $AARCH64_BASE ${AARCH64_BUILD:-}
         sed -e 's/#.*//' "$ROOT"/installer/packages/*.txt "$HERE/aarch64-extra.txt"
         for b in "$HERE"/*/PKGBUILD; do
             (
                 pkgbuild_vars "$b"
                 # shellcheck disable=SC2154
-                printf '%s\n' "${depends[@]}" "${depends_aarch64[@]}"
+                # shellcheck disable=SC2154
+                printf '%s\n' "${depends[@]}" "${depends_aarch64[@]}" "${makedepends[@]}" "${makedepends_aarch64[@]}"
             )
         done
     } | sed -E 's/[<>=].*//; s/[[:space:]]+//g' | grep -v '^$' | sort -u | grep -vxF -f <(printf '%s\n' "$own")
@@ -130,7 +149,7 @@ desc_of() { # desc_of WORK REPO NAME VERSION
     printf '%s/%s-%s/desc' "$d" "$3" "$4"
 }
 
-fetch() {
+fetch_live() {
     local w=$1 repo name ver file desc sum gh
     [[ -s $w/list.tsv ]] || die "run resolve first"
     mkdir -p -- "$w/pool"
@@ -156,6 +175,124 @@ fetch() {
             die "$file: no valid signature by $AARCH64_UPSTREAM_KEY"
     done <"$w/list.tsv"
     say "verified $(wc -l <"$w/list.tsv") packages: SHA-256 and upstream signature"
+}
+
+# The release tag of a repository for the date: aarch64-core-2026.11.28.
+tag() { printf 'aarch64-%s-%s\n' "$1" "${SNAPSHOT//\//.}"; }
+
+# Write the lock (ADR 0017) from a resolved, fetched and verified WORK.
+write_lock() {
+    local w=$1 repo name ver file
+    {
+        printf '# The aarch64 copy (ADR 0017). Written by packaging/aarch64-snapshot.sh lock;\n'
+        printf '# never edit by hand. repo, name, version, file, SHA-256 (tab-separated).\n'
+        printf 'date=%s\n' "$SNAPSHOT"
+        while IFS=$'\t' read -r repo name ver file; do
+            printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$name" "$ver" "$file" "$(sha256sum <"$w/pool/$file" | cut -d' ' -f1)"
+        done <"$w/list.tsv"
+    } >"$LOCK.new"
+    mv -- "$LOCK.new" "$LOCK"
+    say "wrote $LOCK: $(wc -l <"$w/list.tsv") packages for $SNAPSHOT"
+}
+
+# Read and check the lock: WORK/list.tsv and WORK/lock.sums from it, and
+# WORK/locked, which makes fetch and gate use it instead of upstream.
+read_lock() {
+    local w=$1 d
+    [[ -f $LOCK ]] || die "no lock ($LOCK): write it with \`$0 lock WORK\` in a pull request"
+    awk -F'\t' -v repos=" $AARCH64_REPOS " '
+        /^#/ || /^$/ { next }
+        /^date=/ { dates++; next }
+        NF != 5 || index(repos, " " $1 " ") == 0 || $2 !~ /^[a-z0-9@._+-]+$/ || $3 == "" ||
+        $4 !~ /^[^\/[:space:]]+\.pkg\.tar\.[a-z0-9]+$/ || $5 !~ /^[0-9a-f]{64}$/ {
+            printf "bad lock line %d: %s\n", NR, $0 > "/dev/stderr"; bad = 1; next }
+        seen_name[$2]++ || seen_file[$4]++ { printf "duplicate in lock: %s\n", $0 > "/dev/stderr"; bad = 1 }
+        { n++ }
+        END { if (dates != 1) { print "the lock needs exactly one date= line" > "/dev/stderr"; bad = 1 }
+              if (n == 0) { print "the lock names no packages" > "/dev/stderr"; bad = 1 }
+              exit bad }' "$LOCK" || die "the lock is malformed"
+    d=$(sed -n 's/^date=//p' "$LOCK")
+    [[ $d == "$SNAPSHOT" ]] || die "the lock is for $d, the snapshot is $SNAPSHOT: write a new lock"
+    grep -vE '^(#|date=|$)' "$LOCK" | cut -f1-4 | sort -t$'\t' -k1,1 -k2,2 >"$w/list.tsv"
+    grep -vE '^(#|date=|$)' "$LOCK" | awk -F'\t' '{ print $5 "  " $4 }' >"$w/lock.sums"
+    : >"$w/locked"
+    say "lock: $(wc -l <"$w/list.tsv") packages for $SNAPSHOT"
+}
+
+# The lock's files: from our release for the date when it is published,
+# else from upstream (with upstream's signature). Either way every file
+# must have the lock's SHA-256.
+fetch_locked() {
+    local w=$1 r base gh=''
+    mkdir -p -- "$w/pool"
+    for r in $AARCH64_REPOS; do
+        grep -q "^$r	" "$w/list.tsv" || continue
+        base=$PINNED_URL/$(tag "$r")
+        if curl -fsSL --retry 3 -o /dev/null "$base/simurvan-$r.db" 2>/dev/null; then
+            say "simurvan-$r: from our release $(tag "$r")"
+            # URL and destination, two lines per file; sh expands $1 and $2.
+            # shellcheck disable=SC2016
+            awk -F'\t' -v r="$r" '$1 == r { print $4 }' "$w/list.tsv" | while read -r f; do
+                printf '%s/%s\n%s\n' "$base" "$(safe_name "$f")" "$w/pool/$f"
+            done | xargs -r -d '\n' -n2 -P8 sh -c 'curl -fsSL --retry 5 --retry-all-errors -o "$2" "$1"' _ ||
+                die "a download from $(tag "$r") failed"
+        else
+            say "simurvan-$r: from upstream (not published yet)"
+            if [[ -z $gh ]]; then
+                gh=$(mktemp -d)
+                GNUPGHOME=$gh gpg --batch --quiet --import "$AARCH64_UPSTREAM_KEYFILE" 2>/dev/null || die "cannot import the upstream key"
+            fi
+            awk -F'\t' -v r="$r" -v u="$AARCH64_UPSTREAM" '$1 == r { print u "/" $1 "/os/aarch64/" $4 }' "$w/list.tsv" |
+                sed 'p; s/$/.sig/' |
+                (cd "$w/pool" && xargs -r -n1 -P8 curl -fsSLO --retry 5 --retry-all-errors) ||
+                die "a download failed (upstream no longer has a locked file? then a new lock and date)"
+            while read -r f; do
+                GNUPGHOME=$gh gpg --batch --status-fd 1 --verify "$w/pool/$f.sig" "$w/pool/$f" 2>/dev/null |
+                    awk -v k="$AARCH64_UPSTREAM_KEY" '$2 == "VALIDSIG" && $NF == k { ok = 1 } END { exit !ok }' ||
+                    die "$f: no valid signature by $AARCH64_UPSTREAM_KEY"
+            done < <(awk -F'\t' -v r="$r" '$1 == r { print $4 }' "$w/list.tsv")
+        fi
+    done
+    [[ -z $gh ]] || rm -rf -- "$gh"
+    (cd "$w/pool" && sha256sum --quiet --strict -c "$w/lock.sums") >&2 || die "a file does not match the lock's SHA-256"
+    say "verified $(wc -l <"$w/list.tsv") packages against the lock"
+}
+
+fetch() { if [[ -f $1/locked ]]; then fetch_locked "$1"; else fetch_live "$1"; fi; }
+
+# pacman, against the built repositories alone, must pick exactly the
+# lock's packages for the roots (ADR 0017): nothing missing, nothing extra.
+closure() {
+    local w=$1 c=$1/closure r want
+    command -v pacman >/dev/null || die "closure needs pacman"
+    rm -rf -- "$c"
+    mkdir -p -- "$c/db" "$c/cache"
+    {
+        printf '[options]\nArchitecture = aarch64\nSigLevel = Never\n'
+        for r in $AARCH64_REPOS; do
+            if [[ -d $w/repo/$r ]]; then
+                printf '[simurvan-%s]\nServer = file://%s/repo/%s\n' "$r" "$w" "$r"
+            fi
+        done
+    } >"$c/pacman.conf"
+    local p=(pacman --config "$c/pacman.conf" --dbpath "$c/db" --cachedir "$c/cache" --noconfirm --disable-sandbox)
+    "${p[@]}" -Sy >/dev/null || die "cannot read the built repositories"
+    if [[ -n ${AARCH64_ROOTS:-} ]]; then
+        read -ra want <<<"$AARCH64_ROOTS"
+    else
+        mapfile -t want < <(roots)
+    fi
+    "${p[@]}" -Sp --print-format '%r	%n	%v' "${want[@]}" | LC_ALL=C sort >"$c/got" ||
+        die "the roots do not resolve against the copy (a root added without a new lock?)"
+    awk -F'\t' 'BEGIN { OFS = "\t" } { print "simurvan-" $1, $2, $3 }' "$w/list.tsv" | LC_ALL=C sort >"$c/want"
+    # comm, not diff or cmp: coreutils is in every image this runs in.
+    local d
+    d=$(LC_ALL=C comm -3 -- "$c/want" "$c/got")
+    if [[ -n $d ]]; then
+        sed 's/^\t/  resolved, not in the lock: /; t; s/^/  in the lock, not resolved: /' <<<"$d" >&2
+        die "the copy is not exactly the roots' closure: write a new lock"
+    fi
+    say "closure: the roots resolve to exactly the lock's $(wc -l <"$c/want") packages"
 }
 
 # A file name in the set GitHub keeps as uploaded: [A-Za-z0-9._-].
@@ -191,8 +328,9 @@ repos() {
 
 gate() {
     local w=$1 r base n av xv bad=0
-    local x=$w/x86
-    [[ -d $w/db/sync ]] || die "run resolve first"
+    local x=$w/x86 locked=0
+    [[ -f $w/locked ]] && locked=1
+    ((locked)) || [[ -d $w/db/sync ]] || die "run resolve first"
     base=${X86_DB_URL:-$ARCHIVE_URL/$SNAPSHOT}
     mkdir -p -- "$x"
     for r in $AARCH64_REPOS; do
@@ -205,13 +343,21 @@ gate() {
                 /^%NAME%$/ { getline; n = $0 } /^%VERSION%$/ { getline; print n "\t" $0 }'
         done | awk -F'\t' '!seen[$1]++' | sort
     }
-    vers "$w/db/sync" >"$w/aarch64.versions"
+    # From the lock, only what the copy holds is gated; from upstream (when
+    # the lock is written), its whole database.
+    if ((locked)); then
+        cut -f2,3 "$w/list.tsv" | sort >"$w/aarch64.versions"
+    else
+        vers "$w/db/sync" >"$w/aarch64.versions"
+    fi
     vers "$x" >"$x/versions"
     for n in $AARCH64_GATE; do
         av=$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' "$w/aarch64.versions")
         xv=$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' "$x/versions")
         if [[ -n $av && $av == "$xv" ]]; then
             say "gate $n $av"
+        elif ((locked)) && [[ -z $av ]]; then
+            say "gate $n: not in the copy"
         else
             printf 'GATE %s: aarch64 %s, x86_64 %s\n' "$n" "${av:-missing}" "${xv:-missing}" >&2
             bad=1
@@ -228,16 +374,31 @@ gate() {
 }
 
 cmd=${1:-}
-if [[ $cmd == roots ]]; then
-    roots
-    exit
-fi
+case $cmd in
+roots) roots; exit ;;
+tag) tag "${2:?REPO}"; exit ;;
+esac
 w=${2:-}
-[[ -n $w ]] || die "usage: $0 resolve|fetch|repos|gate|all WORK"
+[[ -n $w ]] || die "usage: $0 lock|all|resolve|fetch|repos|gate|closure WORK"
 mkdir -p -- "$w"
 w=$(cd -- "$w" && pwd)
 case $cmd in
-resolve | fetch | repos | gate) "$cmd" "$w" ;;
-all) resolve "$w" && gate "$w" && fetch "$w" && repos "$w" ;;
+resolve | fetch | repos | gate | closure) "$cmd" "$w" ;;
+# One step per statement: errexit does not reach into a function that is
+# part of an && list.
+lock)
+    rm -f -- "$w/locked"
+    resolve "$w"
+    gate "$w"
+    fetch_live "$w"
+    write_lock "$w"
+    ;;
+all)
+    read_lock "$w"
+    gate "$w"
+    fetch_locked "$w"
+    repos "$w"
+    closure "$w"
+    ;;
 *) die "unknown command: $cmd" ;;
 esac

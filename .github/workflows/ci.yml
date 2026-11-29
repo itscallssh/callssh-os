@@ -88,16 +88,19 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git python pacman-contrib
+      - run: pacman -Syu --noconfirm --needed base-devel rust git python pacman-contrib jq
       - uses: actions/checkout@v4
       # Install from a signed repository; refuse a changed package, a changed
       # database, an unsigned package and an untrusted key.
       - run: bash tests/repo_test.sh
       # Promotion to stable (ADR 0013): the lock file and the exact repository.
       - run: bash tests/promote_test.sh
-      # The aarch64 base copy (ADR 0016): pacman resolves, upstream checks,
-      # our signature, the asset limit and the version gate.
+      # The aarch64 base copy (ADR 0016, 0017): the lock, pacman resolves,
+      # upstream checks, our signature, the asset limit, the version gate
+      # and the closure.
       - run: bash tests/aarch64_snapshot_test.sh
+      # Publishing it (ADR 0017) against a stand-in for GitHub's API.
+      - run: bash tests/aarch64_publish_test.sh
       # A pull request that changes the stable lock: the files it names are
       # in candidates, unchanged, signed by the repository key, and no
       # version goes back from the lock on main.

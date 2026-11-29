@@ -35,6 +35,8 @@ prepare() {
     local s=${ROOTFS:?}
     say "slimming the rootfs and adding the kernel modules ($KVER)"
     rm -rf -- "${s:?}/usr/lib/firmware/"* "${s:?}/usr/lib/modules/"* "${s:?}/boot/"*
+    # No kernel package in the pinned rootfs, so no modules directory yet.
+    install -d "$s/usr/lib/modules" "$s/boot"
     cp -a "/usr/lib/modules/$KVER" "$s/usr/lib/modules/"
     echo linux >"$s/usr/lib/modules/$KVER/pkgbase"
     install -d "$s/root/e2e/boot" "$s/root/e2e/pool"

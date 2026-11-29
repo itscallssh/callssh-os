@@ -95,6 +95,9 @@ jobs:
       - run: bash tests/repo_test.sh
       # Promotion to stable (ADR 0013): the lock file and the exact repository.
       - run: bash tests/promote_test.sh
+      # The aarch64 base copy (ADR 0016): pacman resolves, upstream checks,
+      # our signature, the asset limit and the version gate.
+      - run: bash tests/aarch64_snapshot_test.sh
       # A pull request that changes the stable lock: the files it names are
       # in candidates, unchanged, signed by the repository key, and no
       # version goes back from the lock on main.

@@ -1,0 +1,51 @@
+name: aarch64 base
+
+# The aarch64 base copy (ADR 0016) against the real upstream, signed with a
+# throwaway key: proves that the set resolves, that every file matches
+# upstream's database and key, that the repositories fit the asset limit
+# and that the version gate passes for the current snapshot date. Uploads
+# nothing to the package repository; the list and the differences are
+# kept as an artifact.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/aarch64*
+      - packaging/aarch64/**
+      - packaging/snapshot.conf
+      - packaging/make-repo.sh
+      - packaging/*/PKGBUILD
+      - installer/packages/**
+      - .github/workflows/aarch64-base.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aarch64-base-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copy:
+    name: aarch64 base copy (throwaway key)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 60
+    steps:
+      - run: pacman -Syu --noconfirm --needed git curl
+      - uses: actions/checkout@v4
+      - name: Copy, verify, sign, gate
+        run: |
+          export GNUPGHOME=$(mktemp -d)
+          gpg --batch --quick-gen-key --passphrase '' 'throwaway <ci@simurvan.invalid>' ed25519 sign never
+          KEY_FPR=$(gpg --with-colons --list-keys ci@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
+          export KEY_FPR
+          bash packaging/aarch64-snapshot.sh all /tmp/a64
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-base
+          path: |
+            /tmp/a64/list.tsv
+            /tmp/a64/differences
+          if-no-files-found: ignore

@@ -68,7 +68,7 @@ fi
 # the mirror has moved yet at that point (packages come before databases,
 # and only files the database names are uploaded).
 stale() {
-    printf 'mirror-sync: %s: %s is named by the database but missing (a database cached from before the last publish?)\n' "$ch" "$1" >&2
+    printf 'mirror-sync: %s: %s: missing or not matching (a file cached from before the last publish?)\n' "$ch" "$1" >&2
     exit 3
 }
 sync_channel() {
@@ -80,8 +80,11 @@ sync_channel() {
         for s in "" .sig; do
             get "$SRC/$ch/$REPO_NAME.$n$s" "$d/$REPO_NAME.$n$s" || die "$ch: cannot download $REPO_NAME.$n$s from $SRC"
         done
+        # A mismatch is most often one of the pair cached from before the
+        # last publish (seen 2026-11-30, Packages (aarch64) run 46315236235): stale, so tried
+        # again; a real forgery fails every try and is never copied.
         gpg --batch --verify "$d/$REPO_NAME.$n.sig" "$d/$REPO_NAME.$n" 2>/dev/null ||
-            die "$ch: $REPO_NAME.$n from $SRC does not match its signature"
+            stale "$REPO_NAME.$n (does not match its signature)"
     done
     # FILENAME, SHA256SUM and CSIZE of every package, as the signed
     # database has them (one desc file per package).
@@ -115,9 +118,9 @@ sync_channel() {
     have=$(assets)
     asize() { awk -F'\t' -v n="$1" '$2 == n { print $3; exit }' <<<"$have"; }
     while IFS=$'\t' read -r b sum size; do
-        get "$SRC/$ch/$b.sig" "$d/$b.sig" || stale "$b.sig"
+        get "$SRC/$ch/$b.sig" "$d/$b.sig" || stale "$b.sig (named by the database)"
         [[ $(asize "$b") == "$size" && $(asize "$b.sig") == "$(stat -c %s "$d/$b.sig")" ]] && continue
-        get "$SRC/$ch/$b" "$d/$b" || stale "$b"
+        get "$SRC/$ch/$b" "$d/$b" || stale "$b (named by the database)"
         [[ $(sha256sum "$d/$b" | cut -d' ' -f1) == "$sum" ]] || die "$ch: $b does not match the database's SHA-256"
         up "$d/$b" "$b"
         up "$d/$b.sig" "$b.sig"

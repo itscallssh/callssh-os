@@ -85,7 +85,7 @@ check "the old version is removed, the new one is there" bash -c "[[ \"\$(jq -r 
 before=$(cat "$work/fj/state.json")
 cp "$src/simurvan.db" "$work/good.db"
 printf 'x' >>"$src/simurvan.db"
-check "a database that fails its signature is refused" fails sync testing
+check "a database that fails its signature is refused" fails env MIRROR_TRIES=2 MIRROR_WAIT=0 bash "$ROOT/packaging/mirror-sync.sh" testing
 check "and the mirror is untouched" bash -c "[[ \"\$(cat '$work/fj/state.json')\" == '$before' ]]"
 cp "$work/good.db" "$src/simurvan.db"
 

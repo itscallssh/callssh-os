@@ -11,6 +11,12 @@
 # a package that is not there yet. Package files the database no longer
 # names are deleted afterwards. GH_TOKEN needs Contents: write on
 # $REPO_GITHUB and nothing else.
+#
+# A channel is a pacman repository, not a release of Simurvan: a release
+# this script creates is never marked "latest" (GitHub marks a new release
+# latest unless told otherwise), and one that exists is left as it is.
+# PUBLISH_API, PUBLISH_UPLOADS and PUBLISH_REPO_URL point it at a stand-in
+# for GitHub (tests/publish_github_test.sh).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -26,8 +32,9 @@ shift
 # aarch64 has its own channels (ADR 0018); candidates is x86_64 only for now.
 [[ $CHANNEL =~ ^(testing|stable|candidates|testing-aarch64|stable-aarch64)$ ]] || die "unknown channel: $CHANNEL"
 [[ -n ${GH_TOKEN:-} ]] || die "GH_TOKEN is not set"
-API=https://api.github.com/repos/$REPO_GITHUB
-UPLOADS=https://uploads.github.com/repos/$REPO_GITHUB
+API=${PUBLISH_API:-https://api.github.com}/repos/$REPO_GITHUB
+UPLOADS=${PUBLISH_UPLOADS:-https://uploads.github.com}/repos/$REPO_GITHUB
+REPO_URL=${PUBLISH_REPO_URL:-$REPO_URL}
 
 gh_api() { # gh_api METHOD URL [curl args...]
     local m=$1 u=$2
@@ -40,7 +47,8 @@ release=$(gh_api GET "$API/releases/tags/$CHANNEL" 2>/dev/null || true)
 if [[ -z $release ]]; then
     say "creating the $CHANNEL release"
     release=$(gh_api POST "$API/releases" -d "$(jq -n --arg t "$CHANNEL" \
-        '{tag_name: $t, name: ("simurvan " + $t), body: "pacman repository channel. Do not edit by hand: CI publishes here."}')")
+        '{tag_name: $t, name: ("simurvan " + $t), make_latest: "false",
+          body: "pacman repository channel. Do not edit by hand: CI publishes here."}')")
 fi
 rid=$(jq -r .id <<<"$release")
 [[ $rid =~ ^[0-9]+$ ]] || die "no release id for $CHANNEL"

@@ -72,6 +72,19 @@ jobs:
           arch-chroot "$r" pacman-key --populate simurvan
           arch-chroot "$r" bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf
           sed -n '/^# BEGIN simurvan/,/^# END simurvan/p' "$r/etc/pacman.conf"
+          # A pull request that moves the snapshot day names a copy that
+          # aarch64-publish only publishes after the merge: nothing to sync
+          # against yet (the aarch64 base job checked the copy itself).
+          . packaging/repo.conf
+          tag=$(bash packaging/aarch64-snapshot.sh tag core)
+          if ! curl -fsSL -o /dev/null "$REPO_URL/$tag/simurvan-core.db"; then
+            echo "::notice::$tag is not published yet (aarch64-publish publishes it after the merge); after it, run E2E on main (Actions, Run workflow) to check the published databases"
+            rm -f "$r"/var/lib/pacman/sync/*
+            exit 0
+          fi
+          # The root filesystem's own databases (signed with the throwaway
+          # key) must not stand in for the published ones.
+          rm -f "$r"/var/lib/pacman/sync/*
           arch-chroot "$r" pacman -Sy --noconfirm
           repo_of() { arch-chroot "$r" pacman -Si "$1" | awk '/^Repository/ { print $3; exit }'; }
           [ "$(repo_of simurvan)" = simurvan ] || { echo "::error::simurvan is not served by [simurvan]"; exit 1; }

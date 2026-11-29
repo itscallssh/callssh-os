@@ -18,6 +18,10 @@ workflow does steps 1 and 2 below, writes the aarch64 lock for the same day
 (`aarch64-snapshot.sh lock`, ADR 0017) and pushes a `snapshot/<day>` branch;
 open its draft pull request by hand if Actions may not. The aarch64 copy
 must move at least every 45 days (`simurvan doctor`, `arch-snapshot`).
+After the merge, aarch64-publish publishes the new day's copy; then run E2E
+on main by hand once (Actions → E2E → Run workflow): in the pull request the
+day was not published yet, so its check against the published databases
+was skipped.
 
 1. Pick the day: the newest complete one in https://archive.archlinux.org/repos/
    (yesterday, UTC).

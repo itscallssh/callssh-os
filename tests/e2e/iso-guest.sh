@@ -174,8 +174,44 @@ next_boot() { # end this boot's stage; the runner boots the next one
     exit 0
 }
 
+# ADR 0014: the machine boots quietly to Simurvan's own login screen, and
+# the password set at install time logs in to the desktop. The host types
+# it (qmp_shots.py) once this says E2E-GREETER-READY.
+login_screen() {
+    local entry gid i
+    entry=/boot/loader/entries/$(efivar LoaderEntrySelected)
+    grep -qx 'timeout 0' /boot/loader/loader.conf && grep -q '^options.* quiet loglevel=3' "$entry" &&
+        pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/loader/loader.conf; grep options "$entry")"
+    systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&
+        pass "greetd enabled with Simurvan's configuration" || fail "greetd" "$(systemctl status greetd 2>&1 | head -n5)"
+    gid=$(id -u greeter 2>/dev/null)
+    for i in $(seq 1 90); do
+        pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null && break
+        sleep 1
+    done
+    if pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null; then
+        pass "Simurvan's login screen is up ($((i))s after the guest test started)"
+    else
+        fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; tail -n 25 "/run/user/$gid/simurvan-greeter/hyprland.log" 2>&1)"
+        return
+    fi
+    sleep 3   # the field takes focus
+    say "E2E-GREETER-READY"
+    for i in $(seq 1 120); do
+        pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null && break
+        sleep 1
+    done
+    if pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null; then
+        pass "the password from the install logs in: saman's desktop and shell are running"
+    else
+        fail "login" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; pgrep -a -f 'Hyprland|quickshell|agreety')"
+    fi
+    pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
+}
+
 stage1() {
     say "boot 1: the fresh install"
+    login_screen
     local secs o doc
     secs=$(cat "$STATE/install-seconds" 2>/dev/null || echo 99999)
     ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"

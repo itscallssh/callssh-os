@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0014)
+- Graphical login: Simurvan's own login screen (`shell/greeter.qml`: a breathing girih lattice, large clock with the Solar Hijri date, one password pill) on greetd, in a minimal Hyprland (`hypr/greeter.lua`); after the password greetd starts the desktop. Falls back to greetd's text login when graphics fail. systemd-boot menu hidden (hold Space), quiet kernel and systemd output. ISO E2E types the install password on the login screen and checks the desktop starts.
+
 ### Added (phase 1, ADR 0013)
 - Stable channel by promotion: `packaging/channels/stable.lock` (file + SHA-256 per package, `soak_until`), `packaging/channel-lock.sh` (cut, verify, due, files, same), Promote workflow (weekly cut into the `candidates` release + draft pull request; daily reconcile publishes exactly the lock to stable). Stable serves testing's bytes and signatures; versions only go forward unless `rollback=yes`.
 

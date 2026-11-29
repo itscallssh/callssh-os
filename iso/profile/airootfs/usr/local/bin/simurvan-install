@@ -265,6 +265,7 @@ post_install() {
     arch-chroot "$MNT" systemctl is-enabled --quiet simurvan-update-recover.service ||
         die "the recovery service is not enabled"
     arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
+    login_screen
     arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/lib/simurvan/setup-user
     ok "simurvan installed for $USERNAME"
 }
@@ -311,12 +312,34 @@ unpin_subvolumes() {
     ok "fstab and boot entries mount subvolumes by name"
 }
 
+# From the firmware logo straight to Simurvan's login screen (ADR 0014):
+# greetd with Simurvan's greeter on tty1, systemd-boot's menu only while
+# Space is held, and a boot that prints only errors.
+login_screen() {
+    arch-chroot "$MNT" systemctl enable greetd.service
+    arch-chroot "$MNT" systemctl is-enabled --quiet greetd.service || die "greetd is not enabled"
+    local conf=$MNT/boot/loader/loader.conf e
+    [[ -f $conf ]] || die "$conf is missing"
+    if grep -qE '^[[:space:]]*timeout[[:space:]]' -- "$conf"; then
+        sed -i -E 's/^[[:space:]]*timeout[[:space:]].*/timeout 0/' -- "$conf"
+    else
+        printf 'timeout 0\n' >>"$conf"
+    fi
+    for e in "$MNT"/boot/loader/entries/*.conf; do
+        [[ -f $e ]] || continue
+        grep -q '^options.* quiet' -- "$e" && continue
+        sed -i -E 's/^(options[[:space:]].*)$/\1 quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0/' -- "$e"
+    done
+    grep -qx 'timeout 0' -- "$conf" || die "could not set the boot menu timeout"
+    ok "boots straight to the Simurvan login screen"
+}
+
 finish() {
     sync
     umount -R "$MNT"
     echo
     ok "Done. Remove the ISO (in the VM: eject the CD) and run: reboot"
-    echo "    Log in as $USERNAME on tty1; the desktop starts by itself."
+    echo "    Simurvan starts at its login screen: log in as $USERNAME with the password you chose."
 }
 
 main() {

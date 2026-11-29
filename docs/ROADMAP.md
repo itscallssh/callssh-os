@@ -31,6 +31,7 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] pacman hook keeping a copy of `/boot` in every snapshot
 - [x] Simurvan pacman repository, signed (ADR 0004, 0011)
 - [x] Hyprland, Quickshell and Qt only move after tests: all of Arch pinned by date per channel (ADR 0012)
+- [x] Graphical login: greetd + Simurvan's own Quickshell greeter, quiet boot, text-login fallback (ADR 0014)
 - [x] Stable channel by promotion: lock file, same bytes, 7-day time gate (ADR 0013)
 - [ ] First promotion reconciled to stable; ISO end-to-end test installs from stable; new installs on stable
 - [x] Installed systems use the signed repository: keyring + `[simurvan]` first in pacman.conf (ISO installer, install.sh; checked in iso-e2e)

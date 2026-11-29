@@ -43,7 +43,9 @@ display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
 1. Boot the ISO, then run `simurvan-install` (try `--dry-run` first).
 2. Pick the virtual disk, set user and password, type the disk path to confirm.
 3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
-   boot again, log in on tty1. Hyprland starts with the Chini theme.
+   boot again: Simurvan opens at its login screen; log in with the password
+   you chose, and the desktop starts with the Chini theme. (Boot menu:
+   hold Space while the machine starts.)
 
 Unattended: `simurvan-install --answers FILE`, where FILE has `DISK=`,
 `USERNAME=`, `PASSWORD=`, `HOSTNAME=`, `TIMEZONE=` and `ERASE=` repeating

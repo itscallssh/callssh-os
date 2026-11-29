@@ -50,6 +50,7 @@ jobs:
       - run: shellcheck -x -P packaging packaging/*.sh packaging/*/*.install && shellcheck -x -P . packaging/*/PKGBUILD
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
+      - run: bash tests/greeter_test.sh
 
   arch:
     name: Build and test on Arch Linux
@@ -122,6 +123,13 @@ jobs:
           exit $fail
       # Start the shell with no display and keep its log. Not gating yet:
       # promote it once the expected offscreen messages are known.
+      # The login screen (ADR 0014) must load without QML errors; with no
+      # greetd it shows its "not running" state and nothing else.
+      - name: Login screen loads offscreen
+        run: |
+          QT_QPA_PLATFORM=offscreen timeout 10 qs -p shell/greeter.qml --no-duplicate >greeter.log 2>&1 || true
+          cat greeter.log
+          ! grep -Ei 'failed to load|is not a type|not installed|ReferenceError|TypeError|SyntaxError|Cannot assign' greeter.log
       - name: Offscreen start (informational)
         continue-on-error: true
         run: |

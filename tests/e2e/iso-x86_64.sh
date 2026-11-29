@@ -49,11 +49,13 @@ cp -r -- "$HERE/../../installer" "$WORK/www/guest/installer"
 cp -- "$HERE/../../packaging/repo.conf" "$WORK/www/guest/repo.conf"
 cp -- "$POOL"/e2e-canary-*.pkg.tar.gz "$WORK/www/guest/pool/"
 tar -C "$WORK/www/guest" -cf "$WORK/www/guest.tar" .
-cat >"$WORK/www/answers" <<'ANS'
+# The password the installer sets, and the login screen test types.
+E2E_PASSWORD=simurvan-e2e
+cat >"$WORK/www/answers" <<ANS
 DISK=/dev/vda
 ERASE=/dev/vda
 USERNAME=saman
-PASSWORD=simurvan-e2e
+PASSWORD=$E2E_PASSWORD
 HOSTNAME=simurvan-e2e
 TIMEZONE=UTC
 ANS
@@ -75,7 +77,10 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift
     rm -f -- "$sock"
-    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" &
+    # When the guest says its login screen is up, type the password on it
+    # (iso-guest.sh checks the desktop starts).
+    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+        "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
         -qmp "unix:$sock,server,nowait" \

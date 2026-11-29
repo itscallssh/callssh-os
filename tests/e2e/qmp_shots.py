@@ -5,7 +5,10 @@ Every INTERVAL seconds the screen is dumped as PNG; a frame identical to
 the previous one is dropped, so what is kept is the screen each time it
 changed (boot menu, kernel messages, consoles). Stops when the VM exits.
 
-Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL]
+With LOG MARKER TEXT it also types: once MARKER appears in the serial log
+LOG, TEXT and Enter are sent as key presses (the login screen test).
+
+Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
 """
 
 import hashlib
@@ -16,6 +19,9 @@ import sys
 import time
 
 MAX_FRAMES = 400
+# Characters TEXT may hold, as QEMU key codes.
+QCODES = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
+QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None})
 
 
 def connect(path: str, wait: float = 60.0) -> socket.socket:
@@ -32,11 +38,15 @@ def connect(path: str, wait: float = 60.0) -> socket.socket:
 
 
 def main() -> int:
-    if len(sys.argv) not in (4, 5):
+    if len(sys.argv) not in (4, 5, 8):
         print(__doc__, file=sys.stderr)
         return 2
     path, out, prefix = sys.argv[1:4]
-    interval = float(sys.argv[4]) if len(sys.argv) == 5 else 1.0
+    interval = float(sys.argv[4]) if len(sys.argv) >= 5 else 1.0
+    typing = sys.argv[5:8] if len(sys.argv) == 8 else None
+    if typing and any(QCODES.get(c) is None for c in typing[2]):
+        print("qmp_shots: TEXT may only hold a-z, 0-9, '-', '.', ' '", file=sys.stderr)
+        return 2
     os.makedirs(out, exist_ok=True)
     try:
         s = connect(path)
@@ -60,7 +70,27 @@ def main() -> int:
         call({"execute": "qmp_capabilities"})
         last, n, t0 = None, 0, time.time()
         tmp = os.path.join(out, f".{prefix}.tmp.png")
-        while n < MAX_FRAMES:
+        typed = False
+        while True:
+            if typing and not typed:
+                log, marker, text = typing
+                try:
+                    with open(log, "rb") as lf:
+                        seen = marker.encode() in lf.read()
+                except OSError:
+                    seen = False
+                if seen:
+                    time.sleep(2)  # let the field take focus
+                    for c in list(text) + ["ret"]:
+                        key = "ret" if c == "ret" else QCODES[c]
+                        call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}})
+                        time.sleep(0.08)
+                    typed = True
+            if n >= MAX_FRAMES:
+                if not typing or typed:
+                    break
+                time.sleep(interval)
+                continue
             r = call({"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}})
             if "return" in r and os.path.exists(tmp):
                 data = open(tmp, "rb").read()

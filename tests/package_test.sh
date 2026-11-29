@@ -56,7 +56,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/lib/systemd/system/simurvan-firstboot.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /etc/snapper/filters/simurvan.txt \
-    /usr/lib/simurvan/greeter /usr/lib/simurvan/session \
+    /usr/lib/simurvan/greeter /usr/lib/simurvan/session /usr/lib/simurvan/pacman-fetch \
     /usr/share/simurvan/greetd.toml /usr/share/simurvan/hypr/greeter.lua \
     /usr/share/simurvan/shell/greeter.qml /usr/share/simurvan/shell/components/Light.qml \
     /usr/lib/systemd/system/greetd.service.d/simurvan.conf \

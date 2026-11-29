@@ -31,6 +31,7 @@ c_info=$'\e[38;2;29;68;194m' c_ok=$'\e[38;2;35;119;74m' c_err=$'\e[38;2;179;38;3
 [[ -t 1 ]] || c_info='' c_ok='' c_err='' c_off=''
 say() { printf '%s==>%s %s\n' "$c_info" "$c_off" "$*"; }
 ok() { printf '%s ok%s %s\n' "$c_ok" "$c_off" "$*"; }
+warn() { printf '%s !!%s %s\n' "$c_info" "$c_off" "$*"; }
 die() { printf '%serror:%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
 
 trap 'die "unexpected failure on line $LINENO; nothing after this point ran"' ERR
@@ -240,12 +241,53 @@ use_snapshot() {
     ok "installing Arch as of $(sed -nE 's|^Server = .*/([0-9]{4}/[0-9]{2}/[0-9]{2})/.*|\1|p' <<<"$list" | head -n1)"
 }
 
+# ADR 0019: download the new system's packages before archinstall. pacman
+# takes a package's .sig only from the server the package came from, so a
+# live mirror that still has a package but no longer its signature would
+# fail archinstall half way; pacman-fetch downloads again from the archive
+# alone in that case. The download goes to the live system's cache (RAM),
+# resolved as for an empty system, and archinstall's pacstrap reads it
+# through a file:// cache server put first in the server list. With too
+# little RAM for that, archinstall downloads as before.
+prefetch() {
+    local root=$WORK/fetch-root cache=/var/cache/pacman/pkg bytes avail need list
+    local -a pkgs
+    mapfile -t pkgs < <(python3 -c '
+import json, sys
+c = json.load(open(sys.argv[1]))
+for p in c.get("packages", []) + c.get("kernels", []):
+    print(p)
+' "$WORK/config.json"; printf '%s\n' base linux-firmware btrfs-progs efibootmgr networkmanager)
+    mkdir -p "$root/var/lib/pacman/local"
+    cp -a /var/lib/pacman/sync "$root/var/lib/pacman/"
+    bytes=$(pacman --root "$root" -Sp --print-format '%s' "${pkgs[@]}" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+    avail=$(awk '/^MemAvailable:/ { print $2 * 1024 }' /proc/meminfo)
+    need=$((bytes + 1024 ** 3))
+    if ((bytes == 0 || avail < need)); then
+        warn "not downloading ahead: $((bytes / 1024 ** 2)) MiB of packages, $((avail / 1024 ** 2)) MiB of memory free; archinstall downloads them itself"
+        return 0
+    fi
+    # The live system writes to a tmpfs of fixed size (archiso cow_spacesize).
+    mount -o remount,size=$(($(df -B1 --output=used /run/archiso/cowspace | tail -n1) + bytes + 512 * 1024 ** 2)) /run/archiso/cowspace ||
+        die "cannot make room for the download in /run/archiso/cowspace"
+    say "Downloading $((bytes / 1024 ** 2)) MiB of packages before the install..."
+    bash "$SHARE/packaging/pacman-fetch.sh" --root "$root" --cachedir "$cache" "${pkgs[@]}" ||
+        die "the packages could not be downloaded, from the package caches nor from the archive; nothing on the disk was changed"
+    list=$(cat /etc/pacman.d/mirrorlist)
+    printf 'CacheServer = file://%s\n%s\n' "$cache" "$list" >/etc/pacman.d/mirrorlist
+    rm -rf -- "$root"
+    ok "packages downloaded before the install ($((bytes / 1024 ** 2)) MiB)"
+}
+
 run_archinstall() {
     say "Installing with archinstall (10-20 minutes, depends on mirrors)..."
     archinstall --config "$WORK/config.json" --creds "$WORK/creds.json" \
         --mountpoint "$MNT" --silent
     shred -u -- "$WORK/creds.json" 2>/dev/null || rm -f -- "$WORK/creds.json"
     [[ -f $MNT/etc/os-release ]] || die "archinstall did not leave a system at $MNT"
+    # archinstall copies the live server list; the live download cache it
+    # names is not the new system's.
+    [[ -f $MNT/etc/pacman.d/mirrorlist ]] && sed -i '\|^CacheServer = file:///var/cache/pacman/pkg$|d' -- "$MNT/etc/pacman.d/mirrorlist"
     ok "base system installed"
 }
 
@@ -397,6 +439,7 @@ main() {
         return 0
     fi
     use_snapshot
+    prefetch
     run_archinstall
     post_install
     finish

@@ -99,6 +99,10 @@ vm install -cdrom "$ISO" \
     -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+# ADR 0019: the installer downloads the new system's packages first (the
+# VM has the memory for it), through pacman-fetch.
+grep -aq 'packages downloaded before the install' "$WORK/install.log" ||
+    die "the installer did not download the packages before archinstall (ADR 0019)"
 
 for n in 1 2 3 4; do
     say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"

@@ -1,6 +1,6 @@
 # 0019. A signature missing on a package cache: fetch it again from the archive
 
-- Status: proposed
+- Status: accepted (2026-11-29; the build side in PR #26, the installer and `simurvan update` after it)
 - Date: 2026-11-29
 - Amends: [0012](0012-dated-arch-snapshots.md) (package caches)
 
@@ -68,6 +68,19 @@ without `%PGPSIG%` install unsigned packages, so it is not an option.
    installer (before archinstall, for its package list) and
    `simurvan update`, together with shipping `/usr/lib/simurvan/pacman-fetch`
    in the `simurvan` package.
+
+## Implementation notes (installer, `simurvan update`)
+- The installer resolves the new system's packages as for an empty root
+  (`pacman --root` with a copy of the synced databases), downloads them with
+  pacman-fetch into the live system's cache (RAM: the archiso overlay is
+  grown for it), and puts `CacheServer = file:///var/cache/pacman/pkg`
+  first in the live server list, which archinstall's pacstrap reads; the
+  line is removed from the new system's copy. When free memory is less
+  than the download plus 1 GiB, it says so and archinstall downloads as
+  before.
+- `simurvan update` runs `/usr/lib/simurvan/pacman-fetch -u` after syncing
+  and before the snapshot; a system whose simurvan predates it skips the
+  step.
 
 ## Consequences
 - One missing signature on a live mirror costs one more download from the

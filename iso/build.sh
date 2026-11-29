@@ -55,6 +55,7 @@ cp "$ROOT/installer/packages/base.txt" "$S/packages/base.txt"
 cp -r "$ROOT/installer" "$S/installer"
 # The simurvan repository section for the new system's pacman.conf.
 install -Dm755 "$ROOT/packaging/pacman-repo.sh" "$S/packaging/pacman-repo.sh"
+install -Dm755 "$ROOT/packaging/pacman-fetch.sh" "$S/packaging/pacman-fetch.sh"
 install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 
 # simurvan itself goes into the new system as its package, built here from

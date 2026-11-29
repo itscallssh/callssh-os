@@ -50,9 +50,11 @@ comes from one consistent moment, and that moment is the one the tests ran.
 - Security fixes reach a channel when its date moves: about a week for
   testing, about two for stable. A fix that cannot wait moves the date
   early (same pull request, same tests).
-- The Arch Linux Archive is one host and not meant as a mass mirror.
-  `ARCHIVE_MIRRORS` in snapshot.conf takes more hosts; before many users,
-  we run our own copy of the days we ship.
+- The Arch Linux Archive is one host and not meant as a mass mirror; one
+  stalled file fails a whole install (seen in the ISO end-to-end test,
+  2026-11-29). `ARCHIVE_MIRRORS` lists Arch's official archive mirror
+  (umea.archive.pkgbuild.com), which pacman uses for any file the first
+  host fails on. Before many users, we run our own copy of the days we ship.
 - `simurvan doctor` (`arch-snapshot`) fails if pacman.conf names the list
   and the list is gone, warns on live mirrors or a snapshot older than 45
   days.

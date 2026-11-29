@@ -33,7 +33,7 @@ check "a package was built" test -n "$pkg"
 # shellcheck source=../packaging/snapshot.conf
 source "$ROOT/packaging/snapshot.conf"
 check "the snapshot package was built" test -n "$snap"
-check "its version is the testing date" bash -c "[[ \$(basename '$snap') == simurvan-snapshot-${SNAPSHOT_testing//\//.}-1-any.pkg.tar.* ]]"
+check "its version is the testing date" bash -c "[[ \$(basename '$snap') == simurvan-snapshot-${SNAPSHOT_testing//\//.}-[0-9]*-any.pkg.tar.* ]]"
 check "it installs (simurvan depends on it)" pacman -U --noconfirm "$snap"
 check "its list names the archive for that day" grep -qxF "Server = $ARCHIVE_URL/$SNAPSHOT_testing/\$repo/os/\$arch" /etc/pacman.d/simurvan-archive
 check "and nothing else" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-archive) == $((1 + $(wc -w <<<"$ARCHIVE_MIRRORS"))) ]]"

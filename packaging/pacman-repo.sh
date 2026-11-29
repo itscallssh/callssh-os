@@ -23,6 +23,18 @@
 # somewhere to go. Mixing the archive with live mirrors in one repository is
 # never done (the Arch Linux Archive warns against it). The repository and its database must be signed by the key the
 # simurvan-keyring package makes pacman trust: install that package first.
+#
+# On aarch64 (pacman's Architecture, else the machine's; ADR 0018, decision
+# 5) Arch has no server at all, so the block also holds Simurvan's pinned
+# copy of the base, [simurvan-core] and [simurvan-extra], each including the
+# server list the simurvan-snapshot package owns
+# (/etc/pacman.d/simurvan-aarch64-core, -extra); [simurvan] reads the
+# channel's aarch64 release (<channel>-aarch64); and Arch's [core], [extra]
+# and [multilib] sections are switched off line by line ("#aarch64-off: "),
+# since a live Ports mirror next to the copy would be a partial upgrade.
+# Without both server lists nothing changes and the run fails, saying why.
+# On every other architecture the output is what it always was
+# (tests/iso_test.sh compares it with tests/fixtures/pacman-repo).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -48,27 +60,55 @@ for u in "$REPO_URL" ${REPO_MIRRORS:-}; do
     [[ $u == https://* || $u == file:///* ]] || die "repository URL is not https:// (or file:///): $u"
 done
 
+# The architecture pacman.conf (or, with "auto" or none, the machine)
+# installs for; only its first word matters (x86_64 x86_64_v3).
+target_arch() { # target_arch [PACMAN_CONF]
+    local a=''
+    if [[ -n ${1:-} ]]; then
+        a=$(awk '
+            /^[[:space:]]*\[[^]]+\][[:space:]]*$/ { opt = ($0 ~ /^[[:space:]]*\[options\]/); next }
+            opt && /^[[:space:]]*Architecture[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); split($0, w, /[[:space:]]+/); print w[1]; exit }
+        ' "$1")
+    fi
+    [[ -n $a && $a != auto ]] || a=${SIMURVAN_MACHINE:-$(uname -m)}
+    printf '%s' "$a"
+}
+OFF='#aarch64-off: '
+A64_CORE=/etc/pacman.d/simurvan-aarch64-core
+A64_EXTRA=/etc/pacman.d/simurvan-aarch64-extra
+
 BEGIN_MARK="# BEGIN simurvan repository (written by simurvan; edits inside are replaced)"
 END_MARK="# END simurvan repository"
-section() {
+section() { # section ARCH
+    local u ch=$CHANNEL r
+    [[ $1 == aarch64 ]] && ch=${CHANNEL%-aarch64}-aarch64
     printf '%s\n' "$BEGIN_MARK"
     printf '[%s]\n' "$REPO_NAME"
     printf 'SigLevel = Required DatabaseRequired\n'
-    local u
     # pacman tries the servers in order: the main host, then each mirror.
     for u in "$REPO_URL" ${REPO_MIRRORS:-}; do
-        printf 'Server = %s/%s\n' "$u" "$CHANNEL"
+        printf 'Server = %s/%s\n' "$u" "$ch"
     done
+    if [[ $1 == aarch64 ]]; then
+        for r in core extra; do
+            printf '\n[%s-%s]\nSigLevel = Required DatabaseRequired\nInclude = /etc/pacman.d/simurvan-aarch64-%s\n' "$REPO_NAME" "$r" "$r"
+        done
+    fi
     printf '%s\n\n' "$END_MARK"
 }
 
 case ${1:-} in
-    --print) section; exit 0 ;;
+    --print) section "$(target_arch)"; exit 0 ;;
     '' | -*) die "usage: bash pacman-repo.sh [--channel C] PACMAN_CONF | --print" ;;
 esac
 CONF=$1
 [[ -f $CONF ]] || die "$CONF does not exist"
-grep -qE '^[[:space:]]*\[core\][[:space:]]*$' -- "$CONF" || die "$CONF has no [core] section"
+ARCH=$(target_arch "$CONF")
+if [[ $ARCH == aarch64 ]]; then
+    grep -qE "^[[:space:]]*(${OFF})?\\[core\\][[:space:]]*\$" -- "$CONF" || die "$CONF has no [core] section"
+else
+    grep -qE '^[[:space:]]*\[core\][[:space:]]*$' -- "$CONF" || die "$CONF has no [core] section"
+fi
 
 # The archive list as pacman.conf names it, and where it is on this disk
 # (the config may belong to a system mounted elsewhere, as in the installer).
@@ -77,22 +117,44 @@ root=''
 case $CONF in */etc/pacman.conf) root=${CONF%/etc/pacman.conf} ;; esac
 ARCHIVE_FILE=${SIMURVAN_ARCHIVE_FILE:-$root$ARCHIVE_PATH}
 use_archive=0
-if [[ -f $ARCHIVE_FILE ]] && grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$ARCHIVE_FILE"; then
+if [[ $ARCH != aarch64 ]] && [[ -f $ARCHIVE_FILE ]] && grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$ARCHIVE_FILE"; then
     use_archive=1
 fi
+if [[ $ARCH == aarch64 ]]; then
+    for f in "$root$A64_CORE" "$root$A64_EXTRA"; do
+        if [[ ! -f $f ]] || ! grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$f"; then
+            die "aarch64: $f is missing or names no server (it comes with simurvan-snapshot); $CONF is unchanged"
+        fi
+    done
+fi
+
+base_from() {
+    if [[ $ARCH == aarch64 ]]; then echo "aarch64: the base from [$REPO_NAME-core] and [$REPO_NAME-extra] only"
+    elif [[ $use_archive == 1 ]]; then echo "Arch from the dated snapshot"
+    else echo "Arch from the mirrorlist"; fi
+}
 
 # Write next to the file and rename over it: a cut-off run never leaves a
 # half-written pacman.conf. Mode and owner are kept.
 tmp=$(mktemp -- "$CONF.simurvan.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
-block=$(section; printf x)
+block=$(section "$ARCH"; printf x)
 block=${block%x}
 # Drop the old block (marked, or a hand-written [simurvan] section), then put the current one before the
 # first repository section (testing repositories, when enabled, come before
 # [core]).
-awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_archive="$use_archive" '
+awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_archive="$use_archive" \
+    -v a64="$([[ $ARCH == aarch64 ]] && echo 1 || echo 0)" -v off="$OFF" '
     function is_header(l) { return l ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/ }
     is_header($0) { sec = $0; gsub(/[][[:space:]]/, "", sec) }
+    # aarch64: the copy only. A section switched off earlier is a comment
+    # now; its header still marks where the block goes.
+    a64 && !inblock && (sec == "core" || sec == "extra" || sec == "multilib") && !/^[[:space:]]*(#|$)/ {
+        if (!done) { printf "%s", block; done = 1 }
+        inold = 0; print off $0; next
+    }
+    a64 && !inblock && index($0, off "[") == 1 && !done { printf "%s", block; done = 1 }
+    a64 && !inblock && $0 ~ ("^[[:space:]]*\\[" name "-(core|extra)\\][[:space:]]*$") { inold = 1; sec = ""; next }
     (sec == "core" || sec == "extra" || sec == "multilib") && /^[[:space:]]*Include[[:space:]]*=/ {
         if (use_archive == 1) { $0 = "Include = " archive }
         else if (index($0, archive) > 0) { $0 = "Include = /etc/pacman.d/mirrorlist" }
@@ -106,11 +168,12 @@ awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_arc
     { skipblank = 0 }
     !done && is_header($0) && $0 !~ /^[[:space:]]*\[options\]/ { printf "%s", block; done = 1 }
     { print }
+    END { if (a64 && !done) printf "\n%s", block }
 ' "$CONF" >"$tmp"
 if cmp -s -- "$tmp" "$CONF"; then
     rm -f -- "$tmp"
     trap - EXIT
-    printf 'pacman-repo: %s already up to date ([%s] %s, Arch from %s); unchanged\n' "$CONF" "$REPO_NAME" "$CHANNEL" "$([[ $use_archive == 1 ]] && echo "the dated snapshot" || echo "the mirrorlist")"
+    printf 'pacman-repo: %s already up to date ([%s] %s, %s); unchanged\n' "$CONF" "$REPO_NAME" "$CHANNEL" "$(base_from)"
     exit 0
 fi
 grep -qxF "[$REPO_NAME]" -- "$tmp" || die "could not place [$REPO_NAME] in $CONF"
@@ -119,4 +182,4 @@ chown --reference="$CONF" -- "$tmp" 2>/dev/null || true
 sync -- "$tmp" 2>/dev/null || true
 mv -f -- "$tmp" "$CONF"
 trap - EXIT
-printf 'pacman-repo: [%s] (%s) set in %s; Arch from %s\n' "$REPO_NAME" "$CHANNEL" "$CONF" "$([[ $use_archive == 1 ]] && echo "the dated snapshot" || echo "the mirrorlist")"
+printf 'pacman-repo: [%s] (%s) set in %s; %s\n' "$REPO_NAME" "$CHANNEL" "$CONF" "$(base_from)"

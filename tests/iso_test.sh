@@ -57,6 +57,7 @@ PY
 # install.sh add to the new system's pacman.conf.
 REPOSH="$ROOT/packaging/pacman-repo.sh"
 export SIMURVAN_REPO_LOCAL_CONF=/nonexistent  # this machine's own choices must not leak into the test
+export SIMURVAN_MACHINE=x86_64  # "Architecture = auto" means x86_64 here, whatever runs the test
 pc="$tmp/pacman.conf"
 printf '[options]\nArchitecture = auto\n\n#[core-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n' >"$pc"
 chmod 640 "$pc"
@@ -104,6 +105,52 @@ bash "$REPOSH" "$tmp/root/etc/pacman.conf" >/dev/null
 expect 1 "the list gone: back to the mirrorlist, pacman still works" grep -q 'simurvan-archive' "$tmp/root/etc/pacman.conf"
 expect 1 "needs a file" bash "$REPOSH"
 expect 0 "--print" bash "$REPOSH" --print
+
+# x86_64 output is byte for byte what it was before aarch64 (ADR 0018,
+# decision 5): tests/fixtures/pacman-repo/*.expected were written by the
+# script as of main ae22f94, with @REPO_URL@ for repo.conf's REPO_URL.
+FX="$ROOT/tests/fixtures/pacman-repo"
+REPO_URL_NOW=$(. "$ROOT/packaging/repo.conf"; printf '%s' "$REPO_URL")
+# shellcheck disable=SC2016  # $repo and $arch are pacman's
+printf 'Server = https://archive.archlinux.org/repos/2026/11/28/$repo/os/$arch\n' >"$tmp/list"
+golden() { # golden <input> <expected> <channel> <archive list or ''>
+    cp "$FX/$1" "$tmp/g.conf"
+    SIMURVAN_MACHINE=x86_64 SIMURVAN_ARCHIVE_FILE=${4:-$tmp/no-list} bash "$REPOSH" --channel "$3" "$tmp/g.conf" &&
+        sed "s|@REPO_URL@|$REPO_URL_NOW|g" "$FX/$2" | cmp -s - "$tmp/g.conf"
+}
+expect 0 "x86_64: unchanged output, mirrorlist" golden arch-default.conf arch-default.x86_64.expected testing ''
+expect 0 "x86_64: unchanged output, dated snapshot" golden arch-default.conf arch-default.x86_64-snapshot.expected testing "$tmp/list"
+expect 0 "x86_64: unchanged output, hand-written section, stable" golden x86-handwritten.conf x86-handwritten.x86_64.expected stable ''
+
+# aarch64 (ADR 0018, decision 5): the pinned copy and nothing from Arch.
+a="$tmp/a64"
+mkdir -p "$a/etc/pacman.d"
+sed 's/^Architecture = auto$/Architecture = aarch64/' "$FX/arch-default.conf" >"$a/etc/pacman.conf"
+cp "$a/etc/pacman.conf" "$tmp/a64.before"
+expect 1 "aarch64 without the copy's server lists: refused" bash "$REPOSH" "$a/etc/pacman.conf"
+expect 0 "and nothing changed" cmp -s "$a/etc/pacman.conf" "$tmp/a64.before"
+for r in core extra; do printf 'Server = %s/aarch64-%s-2026.11.28\n' "$REPO_URL_NOW" "$r" >"$a/etc/pacman.d/simurvan-aarch64-$r"; done
+expect 0 "aarch64 with them" bash "$REPOSH" "$a/etc/pacman.conf"
+sections() { grep -E '^[[:space:]]*\[[^]]+\][[:space:]]*$' "$1" | tr -d ' ' | tr '\n' ' '; }
+expect 0 "only [options] and Simurvan's repositories, in order" test "$(sections "$a/etc/pacman.conf")" = "[options] [simurvan] [simurvan-core] [simurvan-extra] "
+expect 0 "[simurvan] reads the channel's aarch64 release" grep -qx "Server = $REPO_URL_NOW/testing-aarch64" "$a/etc/pacman.conf"
+expect 0 "the copy comes from the snapshot package's lists" test "$(grep -c '^Include = /etc/pacman.d/simurvan-aarch64-\(core\|extra\)$' "$a/etc/pacman.conf")" = 2
+expect 0 "every repository requires signatures" test "$(grep -c '^SigLevel = Required DatabaseRequired$' "$a/etc/pacman.conf")" = 3
+expect 0 "Arch's [core] and [extra] are switched off" test "$(grep -c '^#aarch64-off: \[\(core\|extra\)\]$' "$a/etc/pacman.conf")" = 2
+expect 1 "no live mirror is left" grep -qE '^[[:space:]]*(Include|Server)[[:space:]]*=.*mirrorlist' "$a/etc/pacman.conf"
+cp "$a/etc/pacman.conf" "$tmp/a64.once"
+expect 0 "a second run" bash "$REPOSH" "$a/etc/pacman.conf"
+expect 0 "changes nothing" cmp -s "$a/etc/pacman.conf" "$tmp/a64.once"
+expect 0 "a channel change" bash "$REPOSH" --channel stable "$a/etc/pacman.conf"
+expect 0 "moves only [simurvan]" bash -c "diff '$tmp/a64.once' '$a/etc/pacman.conf' | grep '^[<>]' | tr '\n' ' ' | grep -qx '< Server = $REPO_URL_NOW/testing-aarch64 > Server = $REPO_URL_NOW/stable-aarch64 '"
+expect 0 "a channel already named for aarch64 is not doubled" bash -c "bash '$REPOSH' --channel testing-aarch64 '$a/etc/pacman.conf' >/dev/null && grep -qx 'Server = $REPO_URL_NOW/testing-aarch64' '$a/etc/pacman.conf'"
+# "auto" means the machine; a hand-written [simurvan-core] is replaced.
+printf '[options]\nArchitecture = auto\n\n[simurvan-core]\nServer = file:///old\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[mine]\nServer = file:///srv/mine\n' >"$a/etc/pacman.conf"
+expect 0 "auto on an aarch64 machine" env SIMURVAN_MACHINE=aarch64 bash "$REPOSH" "$a/etc/pacman.conf"
+expect 0 "one [simurvan-core], the marked one" test "$(grep -c '^\[simurvan-core\]$' "$a/etc/pacman.conf")" = 1
+expect 1 "with the old server gone" grep -q 'file:///old' "$a/etc/pacman.conf"
+expect 0 "other repositories are left alone" bash -c "sed -n '/^\[mine\]/,\$p' '$a/etc/pacman.conf' | grep -qx 'Server = file:///srv/mine'"
+expect 0 "--print on aarch64" bash -c "SIMURVAN_MACHINE=aarch64 bash '$REPOSH' --print | grep -qx '\[simurvan-extra\]'"
 
 # setup-user: needs a simurvan binary (SIMURVAN_BIN, or simurvan on PATH).
 SETUP="$ROOT/system/usr/lib/simurvan/setup-user"

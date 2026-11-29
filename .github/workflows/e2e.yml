@@ -40,20 +40,48 @@ jobs:
             libarchive-tools curl ca-certificates python3 git build-essential \
             pacman-package-manager makepkg arch-install-scripts gnupg
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked -p simurvan-cli
+        with:
+          fetch-depth: 0   # simurvan's version counts commits (build-aarch64.sh)
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       # ADR 0016: the base from the pinned, verified copy, signed here with
       # a throwaway key (pacstrap requires it), never an unpinned tarball.
-      - name: Root filesystem from the pinned aarch64 copy
+      # ADR 0018, step 5: simurvan is built for aarch64 against that copy
+      # (as Packages (aarch64) builds it) and installed from [simurvan].
+      - name: Root filesystem from the pinned aarch64 copy, simurvan from [simurvan]
         run: |
-          export GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME=/tmp/gnupg-e2e
+          mkdir -m700 -p "$GNUPGHOME"
           gpg --batch --quick-gen-key --passphrase '' 'throwaway <e2e@simurvan.invalid>' ed25519 sign never
           KEY_FPR=$(gpg --with-colons --list-keys e2e@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
           export KEY_FPR
           bash packaging/aarch64-snapshot.sh all /tmp/a64
-          bash packaging/aarch64-rootfs.sh /tmp/a64 /tmp/rootfs base snapper btrfs-progs pacman-contrib fakeroot
+          bash packaging/build-aarch64.sh /tmp/a64 /tmp/pkgs
+          bash packaging/make-repo.sh /tmp/a64/repo/simurvan /tmp/pkgs/*.pkg.tar.zst
+          SIMURVAN_REPO=/tmp/a64/repo/simurvan bash packaging/aarch64-rootfs.sh /tmp/a64 /tmp/rootfs \
+            base snapper btrfs-progs pacman-contrib fakeroot simurvan simurvan-keyring
+      # What an installed aarch64 machine does: trust the repository key
+      # (simurvan-keyring), let pacman-repo.sh write pacman.conf, and sync
+      # the published databases with it: [simurvan] from testing-aarch64,
+      # the base from the copy's releases for the snapshot day, nothing
+      # from Arch. Every database must carry the repository key's signature.
+      - name: pacman.conf on aarch64 against the published repositories
+        run: |
+          set -eu
+          r=/tmp/rootfs
+          arch-chroot "$r" pacman-key --init >/dev/null 2>&1
+          arch-chroot "$r" pacman-key --populate simurvan
+          arch-chroot "$r" bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf
+          sed -n '/^# BEGIN simurvan/,/^# END simurvan/p' "$r/etc/pacman.conf"
+          arch-chroot "$r" pacman -Sy --noconfirm
+          repo_of() { arch-chroot "$r" pacman -Si "$1" | awk '/^Repository/ { print $3; exit }'; }
+          [ "$(repo_of simurvan)" = simurvan ] || { echo "::error::simurvan is not served by [simurvan]"; exit 1; }
+          [ "$(repo_of glibc)" = simurvan-core ] || { echo "::error::glibc is not served by [simurvan-core]"; exit 1; }
+          [ "$(repo_of hyprland)" = simurvan-extra ] || { echo "::error::hyprland is not served by [simurvan-extra]"; exit 1; }
+          if arch-chroot "$r" pacman -Sl core >/dev/null 2>&1; then echo "::error::Arch's [core] is still on"; exit 1; fi
+          # arch-chroot lent the host's resolver; the VM needs no sync databases.
+          rm -f "$r"/var/lib/pacman/sync/*
       - name: Run the VM test
-        run: E2E_TIMEOUT=5400 tests/e2e/run-aarch64.sh /tmp/rootfs target/release/simurvan /tmp/e2e
+        run: E2E_TIMEOUT=5400 bash tests/e2e/run-aarch64.sh /tmp/rootfs --installed /tmp/e2e
       - if: always()
         uses: actions/upload-artifact@v4
         with:

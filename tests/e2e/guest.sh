@@ -76,6 +76,21 @@ stage1() {
         pacman -Q snapper btrfs-progs pacman-contrib fakeroot
     pacman -Q snapper >/dev/null 2>&1 || finish
 
+    # ADR 0018, step 5: simurvan comes from [simurvan] as built for aarch64,
+    # and pacman.conf is what pacman-repo.sh writes on aarch64 (the pinned
+    # copy and the channel's aarch64 release, no Arch server), which doctor
+    # accepts. Checked before the test swaps pacman.conf for its own.
+    check "simurvan is the aarch64 package" bash -c "pacman -Qi simurvan | grep -qE '^Architecture +: aarch64\$'"
+    check "every simurvan file as packaged" pacman -Qkk simurvan
+    check "pacman.conf: [simurvan] reads testing-aarch64" grep -qE '^Server = .*/testing-aarch64$' /etc/pacman.conf
+    check "pacman.conf: the base from the pinned copy only" bash -c \
+        "grep -qx '\[simurvan-core\]' /etc/pacman.conf && grep -qx '\[simurvan-extra\]' /etc/pacman.conf && ! grep -qE '^[[:space:]]*\[(core|extra|multilib)\]' /etc/pacman.conf"
+    local d0
+    d0=$(simurvan doctor 2>&1)
+    printf '%s\n' "$d0" >>"$STATE/log"
+    grep -qE '^\[ ok \] arch-snapshot.*aarch64' <<<"$d0" && pass "doctor: the aarch64 base from the pinned copy" ||
+        fail "doctor: arch-snapshot on aarch64" "$(grep arch-snapshot <<<"$d0")"
+
     # The installer's setup_snapper_root (Arch wiki: Configuration of snapper
     # and mount point), on the live system.
     umount /.snapshots && rmdir /.snapshots &&

@@ -7,15 +7,27 @@
 //! or empty (pacman cannot sync at all); warns when Arch is read from live
 //! mirrors instead (a partial upgrade against the tested set), or when the
 //! snapshot is so old that updates have evidently stopped.
+//!
+//! On aarch64 (ADR 0018) the base is Simurvan's pinned copy instead:
+//! `[simurvan-core]` and `[simurvan-extra]` include
+//! `/etc/pacman.d/simurvan-aarch64-core` and `-extra` (same package), whose
+//! servers name the copy's release for the day (`aarch64-core-2026.11.28`),
+//! and Arch's own sections are switched off. The same checks apply: a list
+//! pacman.conf reads must name a server, an Arch section left on next to
+//! the copy is a partial upgrade, and the day must not be too old.
 
 use crate::{CheckResult, Host, fail, pass, warn};
 
 const ID: &str = "arch-snapshot";
 const ARCHIVE: &str = "/etc/pacman.d/simurvan-archive";
 const OLD_DAYS: i64 = 45;
+const A64_LISTS: [&str; 2] = [
+    "/etc/pacman.d/simurvan-aarch64-core",
+    "/etc/pacman.d/simurvan-aarch64-extra",
+];
 
-/// The Include values of the official repository sections.
-fn official_includes(conf: &str) -> Vec<String> {
+/// The Include values of the sections `want` accepts.
+fn includes_of(conf: &str, want: impl Fn(&str) -> bool) -> Vec<String> {
     let mut sec = String::new();
     let mut out = Vec::new();
     for line in conf.lines() {
@@ -24,7 +36,7 @@ fn official_includes(conf: &str) -> Vec<String> {
             l[1..l.len() - 1].clone_into(&mut sec);
             continue;
         }
-        if matches!(sec.as_str(), "core" | "extra" | "multilib")
+        if want(&sec)
             && let Some(v) = l.strip_prefix("Include")
             && let Some(v) = v.trim_start().strip_prefix('=')
         {
@@ -32,6 +44,16 @@ fn official_includes(conf: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The Include values of the official repository sections.
+fn official_includes(conf: &str) -> Vec<String> {
+    includes_of(conf, |s| matches!(s, "core" | "extra" | "multilib"))
+}
+
+/// Whether a server list names at least one server.
+fn has_server(list: Option<&str>) -> bool {
+    list.is_some_and(|l| l.lines().any(|x| x.trim_start().starts_with("Server")))
 }
 
 /// Days since 1970-01-01 for a YYYY/MM/DD date.
@@ -70,6 +92,75 @@ fn snapshot_date(list: &str) -> Option<String> {
     })
 }
 
+/// The day of the aarch64 copy named by a list's first server: its last
+/// path element is `aarch64-<repo>-YYYY.MM.DD`.
+fn copy_date(list: &str) -> Option<String> {
+    list.lines().find_map(|l| {
+        let url = l
+            .trim()
+            .strip_prefix("Server")?
+            .trim_start()
+            .strip_prefix('=')?
+            .trim();
+        let tag = url.trim_end_matches('/').rsplit('/').next()?;
+        let d = tag.rsplit('-').next()?.replace('.', "/");
+        (tag.starts_with("aarch64-") && days(&d).is_some()).then_some(d)
+    })
+}
+
+fn age_result(what: &str, date: &str, now_days: i64) -> CheckResult {
+    let age = days(date).map_or(0, |d| now_days - d);
+    if age > OLD_DAYS {
+        return warn(
+            ID,
+            format!("{what} is from {date}, {age} days ago: updates have not moved for a while"),
+            "update: sudo simurvan update (if it brings nothing new, the channel is stuck: report it)",
+        );
+    }
+    pass(
+        ID,
+        format!("{what} from the snapshot of {date} ({age} days old)"),
+    )
+}
+
+/// aarch64: the base from Simurvan's pinned copy only.
+fn check_aarch64(host: &Host, conf: &str, now_days: i64) -> CheckResult {
+    let reads = includes_of(conf, |s| matches!(s, "simurvan-core" | "simurvan-extra"));
+    for list in A64_LISTS {
+        if reads.iter().any(|i| i == list) && !has_server(host.read(list).as_deref()) {
+            return fail(
+                ID,
+                format!(
+                    "pacman.conf reads the aarch64 base from {list}, which is missing or names no server: pacman cannot sync"
+                ),
+                "reinstall it: sudo pacman -U the simurvan-snapshot package from https://github.com/simurlabs/pkgs/releases",
+            );
+        }
+    }
+    if reads.len() != A64_LISTS.len() || !A64_LISTS.iter().all(|l| reads.iter().any(|i| i == l)) {
+        return warn(
+            ID,
+            "the aarch64 base is not read from the pinned copy's lists",
+            "let simurvan set them again: sudo bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf",
+        );
+    }
+    if !official_includes(conf).is_empty() {
+        return warn(
+            ID,
+            "an Arch repository is on next to the pinned aarch64 copy: a partial upgrade",
+            "let simurvan set them again: sudo bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf",
+        );
+    }
+    let Some(date) = host.read(A64_LISTS[0]).as_deref().and_then(copy_date) else {
+        return warn(
+            ID,
+            format!("{} names no snapshot date", A64_LISTS[0]),
+            "sudo simurvan update",
+        );
+    };
+    age_result("the aarch64 base", &date, now_days)
+}
+
 pub(crate) fn check(host: &Host, now_days: i64) -> CheckResult {
     let Some(conf) = host.read("/etc/pacman.conf") else {
         return pass(ID, "no pacman.conf; nothing to check");
@@ -80,12 +171,13 @@ pub(crate) fn check(host: &Host, now_days: i64) -> CheckResult {
             "the Simurvan repository is not in pacman.conf; nothing to check",
         );
     }
+    if conf.lines().any(|l| l.trim() == "[simurvan-core]") {
+        return check_aarch64(host, &conf, now_days);
+    }
     let includes = official_includes(&conf);
     let on_archive = !includes.is_empty() && includes.iter().all(|i| i == ARCHIVE);
     let list = host.read(ARCHIVE);
-    let servers = list
-        .as_deref()
-        .is_some_and(|l| l.lines().any(|x| x.trim_start().starts_with("Server")));
+    let servers = has_server(list.as_deref());
     if includes.iter().any(|i| i == ARCHIVE) && !servers {
         return fail(
             ID,
@@ -109,18 +201,7 @@ pub(crate) fn check(host: &Host, now_days: i64) -> CheckResult {
             "sudo simurvan update",
         );
     };
-    let age = days(&date).map_or(0, |d| now_days - d);
-    if age > OLD_DAYS {
-        return warn(
-            ID,
-            format!("Arch is from {date}, {age} days ago: updates have not moved for a while"),
-            "update: sudo simurvan update (if it brings nothing new, the channel is stuck: report it)",
-        );
-    }
-    pass(
-        ID,
-        format!("Arch from the snapshot of {date} ({age} days old)"),
-    )
+    age_result("Arch", &date, now_days)
 }
 
 #[cfg(test)]
@@ -195,6 +276,77 @@ mod tests {
             return;
         };
         assert_eq!(check(&h, today() + 60).status, Status::Warn);
+    }
+
+    const A64_CONF: &str = "[options]\nArchitecture = aarch64\n# BEGIN simurvan repository\n[simurvan]\nServer = x/testing-aarch64\n\n[simurvan-core]\nInclude = /etc/pacman.d/simurvan-aarch64-core\n\n[simurvan-extra]\nInclude = /etc/pacman.d/simurvan-aarch64-extra\n# END simurvan repository\n\n#aarch64-off: [core]\n#aarch64-off: Include = /etc/pacman.d/mirrorlist\n";
+
+    fn a64_host(conf: &str, core: Option<&str>) -> Option<(tempfile::TempDir, Host)> {
+        let (t, h) = host(conf, None)?;
+        if let Some(c) = core {
+            std::fs::write(t.path().join("etc/pacman.d/simurvan-aarch64-core"), c).ok()?;
+        }
+        std::fs::write(
+            t.path().join("etc/pacman.d/simurvan-aarch64-extra"),
+            "Server = https://github.com/simurlabs/pkgs/releases/download/aarch64-extra-2026.11.28\n",
+        )
+        .ok()?;
+        Some((t, h))
+    }
+    const A64_CORE: &str = "# Written by simurvan-snapshot\nServer = https://github.com/simurlabs/pkgs/releases/download/aarch64-core-2026.11.28\n";
+
+    #[test]
+    fn aarch64_dates() {
+        assert_eq!(copy_date(A64_CORE).as_deref(), Some("2026/11/28"));
+        assert_eq!(copy_date("Server = https://x/testing\n"), None);
+    }
+
+    #[test]
+    fn aarch64_on_the_copy_passes() {
+        let Some((_t, h)) = a64_host(A64_CONF, Some(A64_CORE)) else {
+            return;
+        };
+        let r = check(&h, today());
+        assert_eq!(r.status, Status::Pass, "{r}");
+        assert!(
+            r.summary.contains("aarch64") && r.summary.contains("2026/11/28"),
+            "{r}"
+        );
+        assert_eq!(check(&h, today() + 60).status, Status::Warn);
+    }
+
+    #[test]
+    fn aarch64_a_missing_list_fails() {
+        let Some((_t, h)) = a64_host(A64_CONF, None) else {
+            return;
+        };
+        assert_eq!(check(&h, today()).status, Status::Fail);
+        let Some((_t, h)) = a64_host(A64_CONF, Some("# empty\n")) else {
+            return;
+        };
+        assert_eq!(check(&h, today()).status, Status::Fail);
+    }
+
+    #[test]
+    fn aarch64_an_arch_section_left_on_warns() {
+        let conf = format!("{A64_CONF}\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n");
+        let Some((_t, h)) = a64_host(&conf, Some(A64_CORE)) else {
+            return;
+        };
+        let r = check(&h, today());
+        assert_eq!(r.status, Status::Warn, "{r}");
+        assert!(r.summary.contains("partial upgrade"), "{r}");
+    }
+
+    #[test]
+    fn aarch64_a_list_not_read_warns() {
+        let conf = A64_CONF.replace(
+            "Include = /etc/pacman.d/simurvan-aarch64-extra",
+            "Server = file:///x",
+        );
+        let Some((_t, h)) = a64_host(&conf, Some(A64_CORE)) else {
+            return;
+        };
+        assert_eq!(check(&h, today()).status, Status::Warn);
     }
 
     #[test]

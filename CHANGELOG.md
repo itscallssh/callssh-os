@@ -5,6 +5,11 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (phase 1, ADR 0018, step 5)
+- aarch64 machines read only Simurvan's repositories: `simurvan-snapshot` (2026.11.28-2) ships `/etc/pacman.d/simurvan-aarch64-core` and `-extra`, the copy's releases for the snapshot day on the repository host and its mirrors; on aarch64 `pacman-repo.sh` writes `[simurvan]` (`<channel>-aarch64`), `[simurvan-core]` and `[simurvan-extra]`, all signature-required, and switches Arch's `[core]`, `[extra]` and `[multilib]` off (`#aarch64-off: `). Without the two lists it changes nothing and fails. x86_64 output is unchanged, byte for byte (`tests/fixtures/pacman-repo`).
+- `simurvan doctor` (`arch-snapshot`) checks the aarch64 base: lists present with a server, no Arch section next to the copy, the day not too old.
+- e2e (aarch64 VM) installs `simurvan` from `[simurvan]` as built for aarch64 against the copy instead of copying the binary in, and syncs the published aarch64 databases with the repository key before the VM runs.
+
 ### Added (phase 1, ADR 0018, step 4)
 - `[simurvan]` for aarch64: `packaging/build-aarch64.sh` builds `simurvan`, Simurvan's Quickshell and the `any` packages on an arm64 runner inside an Arch root pacstrapped only from the pinned copy (`packaging/aarch64.lock`), with the copy as its only repositories; every output is `aarch64` or `any`. The Packages (aarch64) workflow builds on pull requests that touch the build and, after CI passes on main, signs and publishes to the new `testing-aarch64` channel (`publish-github.sh` accepts `testing-aarch64` and `stable-aarch64`). Nothing reads that channel until step 5.
 ### Fixed

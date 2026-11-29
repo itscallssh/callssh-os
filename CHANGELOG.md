@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- Installer: the network check said "no network" while ping worked: it only tried geo.mirror.pkgbuild.com for 10 s. It now asks each host the install downloads from (the snapshot's Server and CacheServer lines) for its core.db, twice, passes while one archive Server answers, and names every failing host with its reason (DNS, no route, timeout, TLS with the clock shown, HTTP status) (`lib/simurvan/netcheck`, tests/netcheck_test.sh).
+
 ### Added (phase 1, ADR 0018, step 5)
 - aarch64 machines read only Simurvan's repositories: `simurvan-snapshot` (2026.11.28-2) ships `/etc/pacman.d/simurvan-aarch64-core` and `-extra`, the copy's releases for the snapshot day on the repository host and its mirrors; on aarch64 `pacman-repo.sh` writes `[simurvan]` (`<channel>-aarch64`), `[simurvan-core]` and `[simurvan-extra]`, all signature-required, and switches Arch's `[core]`, `[extra]` and `[multilib]` off (`#aarch64-off: `). Without the two lists it changes nothing and fails. x86_64 output is unchanged, byte for byte (`tests/fixtures/pacman-repo`).
 - `simurvan doctor` (`arch-snapshot`) checks the aarch64 base: lists present with a server, no Arch section next to the copy, the day not too old.

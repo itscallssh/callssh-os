@@ -708,6 +708,15 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
         return Err(Error::Invalid(format!("{CONFIG} has no `{entry}` entry")));
     }
     vars.set(&m.exec, "LoaderEntryDefault", entry)?;
+    // A trial still pending from an earlier update is for the kernel this
+    // update is about to replace: the slot just filled holds that kernel,
+    // and booting it as a one-shot while pacman rewrites it could start a
+    // half-written one. The end of this update decides afresh.
+    vars.remove(&m.exec, "LoaderEntryOneShot")?;
+    let trial = esp.join(TRIAL);
+    if trial.exists() {
+        std::fs::remove_file(&trial).map_err(io_err(&trial))?;
+    }
     crate::write_atomic(&esp.join(ARMED), format!("{entry}\n").as_bytes())?;
     Ok(true)
 }
@@ -1213,6 +1222,39 @@ mod tests {
             EfiVars::of(&mm).get("LoaderEntryDefault").as_deref(),
             Some(ENTRY_PREVIOUS_A)
         );
+    }
+
+    #[test]
+    fn a_new_update_cancels_a_pending_trial_before_pacman_runs() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join("vmlinuz-linux"), "K2").is_ok());
+        assert!(disarm(&mm).is_ok());
+        assert!(esp.join(TRIAL).exists());
+        // Another update before any reboot: the trial of K2 is called off,
+        // K2 goes into the other slot and becomes the default.
+        assert_eq!(arm(&mm).ok(), Some(true));
+        let v = EfiVars::of(&mm);
+        assert_eq!(v.get("LoaderEntryOneShot"), None);
+        assert!(!esp.join(TRIAL).exists());
+        assert_eq!(
+            v.get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_B)
+        );
+        assert_eq!(slot_ok(&esp, SLOT_B), Ok(()));
+        assert!(crate::boot::same_file(
+            &esp.join("vmlinuz-linux"),
+            &esp.join(SLOT_B).join("vmlinuz-linux")
+        ));
     }
 
     #[test]

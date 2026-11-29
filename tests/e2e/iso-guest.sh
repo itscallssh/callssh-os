@@ -231,11 +231,11 @@ login_screen() {
     if grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers"; then
         pass "the shell is on the desktop (island and rail layers)"
     else
-        fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
+        fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
     fi
     {
         echo "--- hyprctl layers"; printf '%s\n' "$layers"
-        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80
+        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80
         echo "--- saman's Hyprland log"; tail -n 80 "$run/hypr/$sig/hyprland.log" 2>&1
     } >>"$STATE/log"
     local wl

@@ -15,6 +15,12 @@ BIN=${1:?simurvan binary}
 OUT=${2:?OUT.png}
 die() { printf 'greeter_shot: %s\n' "$*" >&2; exit 1; }
 
+# The greeter lists the people who can log in (/etc/passwd, uid >= 1000);
+# a bare container has none, so give it the one an install has.
+if ((EUID == 0)) && ! awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { f = 1 } END { exit !f }' /etc/passwd; then
+    useradd -m -c Saman -s /bin/bash saman
+fi
+
 work=$(mktemp -d)
 qs=
 export XDG_RUNTIME_DIR=$work/run HOME=$work/home

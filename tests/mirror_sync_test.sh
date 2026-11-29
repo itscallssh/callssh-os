@@ -115,6 +115,24 @@ EOF
 out=$(sync testing 2>&1)
 check "a package of the wrong size is uploaded again" grep -q 'uploaded tool-1.3-1-x86_64.pkg.tar.zst' <<<"$out"
 
+# A database that names a file the source no longer has (GitHub serving a
+# cached database after a publish): tried again, then refused; the mirror's
+# database does not move.
+make_channel tool-1.4-1
+rm "$src/tool-1.4-1-x86_64.pkg.tar.zst.sig"
+out=$(MIRROR_TRIES=2 MIRROR_WAIT=0 bash "$ROOT/packaging/mirror-sync.sh" testing 2>&1)
+check "a stale database is tried again" grep -q 'trying again in 0s (1 of 2)' <<<"$out"
+check "then refused" grep -q 'still stale after 2 tries' <<<"$out"
+check "and the mirror still serves the last good channel" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | tar -xzO --wildcards '*/desc' | grep -qx 'tool-1.3-1-x86_64.pkg.tar.zst'"
+# The cache catches up while waiting: the second try copies it.
+make_channel tool-1.5-1
+mv "$src/tool-1.5-1-x86_64.pkg.tar.zst.sig" "$work/held.sig"
+( sleep 2; mv "$work/held.sig" "$src/tool-1.5-1-x86_64.pkg.tar.zst.sig" ) &
+mover=$!
+check "a database that catches up is copied on a later try" env MIRROR_TRIES=5 MIRROR_WAIT=1 bash "$ROOT/packaging/mirror-sync.sh" testing
+wait "$mover"
+check "now the same bytes, again" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | cmp -s - '$src/simurvan.db'"
+
 check "channels the mirror does not carry are refused" fails sync candidates
 check "a missing token is refused" fails env -u MIRROR_TOKEN bash "$ROOT/packaging/mirror-sync.sh" testing
 

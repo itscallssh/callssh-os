@@ -6,7 +6,7 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Added (ADR 0020)
-- A second host for the simurvan channels: codeberg.org/simurlabs/pkgs. `[simurvan]` gets it as a second `Server` after GitHub (`CHANNEL_MIRRORS` in `packaging/repo.conf`), so updates keep working when GitHub is unreachable. `packaging/mirror-sync.sh` copies each channel byte for byte (verified against the repository key and the database's SHA-256; packages, then databases, then clean-up; ends by comparing the databases) after every publish and daily (Promote). The aarch64 base copy stays on GitHub only (Codeberg's quota). tests/mirror_sync_test.sh runs it against a Forgejo stand-in.
+- A second host for the simurvan channels: codeberg.org/simurlabs/pkgs. `[simurvan]` gets it as a second `Server` after GitHub (`CHANNEL_MIRRORS` in `packaging/repo.conf`), so updates keep working when GitHub is unreachable. `packaging/mirror-sync.sh` copies each channel byte for byte (verified against the repository key and the database's SHA-256; packages, then databases, then clean-up; ends by comparing the databases) after every publish and daily (Promote). The aarch64 base copy stays on GitHub only (Codeberg's quota). tests/mirror_sync_test.sh runs it against a Forgejo stand-in. A database GitHub still serves from before the last publish (naming deleted files) is downloaded again, up to 10 times 30 s apart, before the mirror moves.
 
 ### Changed
 - installer/install.sh builds only simurvan-keyring (`build-packages.sh --only`) to trust the repository, without installing Rust or compiling simurvan.

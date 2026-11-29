@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+- Move snapshot workflow (Mondays, or by hand with a day): `packaging/move-snapshot.sh` moves `SNAPSHOT` and `simurvan-snapshot` forward (and quickshell's pkgrel when Qt changed), then the aarch64 lock is written for the same day and a `snapshot/<day>` branch is pushed for a pull request. Keeps the aarch64 copy inside doctor's 45 days. tests/move_snapshot_test.sh.
+
 ### Added (ADR 0020)
 - A second host for the simurvan channels: codeberg.org/simurlabs/pkgs. `[simurvan]` gets it as a second `Server` after GitHub (`CHANNEL_MIRRORS` in `packaging/repo.conf`), so updates keep working when GitHub is unreachable. `packaging/mirror-sync.sh` copies each channel byte for byte (verified against the repository key and the database's SHA-256; packages, then databases, then clean-up; ends by comparing the databases) after every publish and daily (Promote). The aarch64 base copy stays on GitHub only (Codeberg's quota). tests/mirror_sync_test.sh runs it against a Forgejo stand-in. A database GitHub still serves from before the last publish (naming deleted files) is downloaded again, up to 10 times 30 s apart, before the mirror moves.
 

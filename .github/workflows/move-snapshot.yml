@@ -1,0 +1,70 @@
+name: Move snapshot
+
+# The weekly move of the Arch snapshot (ADR 0012, 0013; docs/RELEASING.md):
+# a branch snapshot/<day> with SNAPSHOT, simurvan-snapshot's pkgver,
+# quickshell's pkgrel when Qt changed (packaging/move-snapshot.sh), and the
+# aarch64 lock for the same day (packaging/aarch64-snapshot.sh lock, ADR
+# 0017), so the aarch64 copy never ages past doctor's 45 days. It only
+# prepares the change: the pull request runs every test on the new day,
+# and only a green one is merged.
+on:
+  schedule:
+    - cron: "7 2 * * 1"   # Mondays, before Promote's cut
+  workflow_dispatch:
+    inputs:
+      day:
+        description: Day to move to (YYYY/MM/DD; empty = yesterday, UTC)
+        type: string
+        default: ""
+
+permissions:
+  contents: write        # push the snapshot/ branch
+  pull-requests: write   # open its draft pull request
+
+concurrency:
+  group: move-snapshot
+  cancel-in-progress: false
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git curl jq gnupg pacman-contrib libarchive
+      - uses: actions/checkout@v4
+      - name: Move the x86_64 day
+        id: day
+        run: |
+          set -eu
+          bash packaging/move-snapshot.sh ${{ inputs.day }} | tee move.txt
+          . packaging/snapshot.conf
+          echo "day=$SNAPSHOT" >>"$GITHUB_OUTPUT"
+      - name: Write the aarch64 lock for the day
+        run: bash packaging/aarch64-snapshot.sh lock /tmp/a64 | tee -a move.txt
+      - name: Push the branch and open the draft pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config --global --add safe.directory "$PWD"
+          day="${{ steps.day.outputs.day }}"
+          b="snapshot/${day//\//-}"
+          if git ls-remote --exit-code origin "refs/heads/$b" >/dev/null; then
+            echo "::warning::branch $b exists already; nothing pushed"
+            exit 0
+          fi
+          git checkout -b "$b"
+          git add packaging/snapshot.conf packaging/simurvan-snapshot/PKGBUILD packaging/quickshell/PKGBUILD packaging/aarch64.lock
+          git -c user.name="simurvan snapshot" -c user.email="noreply@github.com" \
+            commit -m "snapshot: move to $day (ADR 0012)" -m "$(cat move.txt)"
+          git push origin "$b"
+          code=$(curl -sS -o pr.json -w '%{http_code}' -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pulls" \
+            -d "$(jq -n --arg h "$b" --arg t "snapshot: move to $day" --arg b "$(cat move.txt)" \
+                  '{head: $h, base: "main", title: $t, body: $b, draft: true}')")
+          case $code in
+            201) echo "opened $(jq -r .html_url pr.json)" ;;
+            403) echo "::warning::branch $b is ready; open its pull request by hand (Actions may not open pull requests in this repository)" ;;
+            *) echo "::error::could not open the pull request (HTTP $code): $(cat pr.json)"; exit 1 ;;
+          esac

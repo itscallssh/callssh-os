@@ -165,7 +165,17 @@ jobs:
           git push origin "$b"
           body=$(printf 'Cut from testing. Stable serves these files from %s on, once merged.\n\n```\n%s\n```\n\nChecked: %s\n' \
             "$(sed -n 's/^soak_until=//p' new.lock)" "$(grep -E '^[0-9a-f]{64}  ' new.lock)" "$(cat verify.txt)")
-          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+          code=$(curl -sS -o pr.json -w '%{http_code}' -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/pulls" \
             -d "$(jq -n --arg h "$b" --arg t "stable: promote $(date -u +%Y-%m-%d)" --arg b "$body" \
-                  '{head: $h, base: "main", title: $t, body: $b, draft: true}')" | jq -r .html_url
+                  '{head: $h, base: "main", title: $t, body: $b, draft: true}')")
+          case $code in
+            201) echo "opened $(jq -r .html_url pr.json)" ;;
+            403)
+              # The cut itself is done (candidates stored, branch pushed);
+              # only the pull request needs a person: the repository does
+              # not let Actions open one.
+              echo "::warning::branch $b is ready; open its pull request by hand, or allow it once: Settings > Actions > General > Workflow permissions > Allow GitHub Actions to create and approve pull requests"
+              ;;
+            *) echo "::error::could not open the pull request (HTTP $code): $(cat pr.json)"; exit 1 ;;
+          esac

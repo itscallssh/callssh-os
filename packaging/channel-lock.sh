@@ -7,6 +7,7 @@
 #   channel-lock.sh due LOCK NOW                 exit 0 once soak_until has passed
 #   channel-lock.sh files LOCK                   the locked file names
 #   channel-lock.sh same LOCK DB                 exit 0 if the database serves exactly the lock
+#   channel-lock.sh contents PACKAGE             what it installs, without build time and packager
 #
 # NOW is seconds since 1970 (date +%s). The lock is plain text:
 #
@@ -101,5 +102,19 @@ same)
         END { if (f != "" && s != "") print s "  " f }' | sort)
     [[ $want == "$have" ]]
     ;;
-*) die "usage: channel-lock.sh cut|verify|due|files|same ..." ;;
+contents)
+    # Two builds of one version differ in bytes (build time); what they
+    # install must not. Compared before a published version is kept.
+    pkg=${1:?PACKAGE}
+    d=$(mktemp -d)
+    bsdtar -xf "$pkg" -C "$d"
+    (
+        cd "$d"
+        grep -vE '^(builddate|packager) = ' .PKGINFO
+        find . -mindepth 1 ! -name .PKGINFO ! -name .BUILDINFO ! -name .MTREE -printf '%P %y %m %l\n' | sort
+        find . -type f ! -name .PKGINFO ! -name .BUILDINFO ! -name .MTREE -print0 | sort -z | xargs -0r sha256sum
+    )
+    rm -rf -- "$d"
+    ;;
+*) die "usage: channel-lock.sh cut|verify|due|files|same|contents ..." ;;
 esac

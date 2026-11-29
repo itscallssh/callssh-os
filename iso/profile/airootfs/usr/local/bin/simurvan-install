@@ -67,12 +67,28 @@ preflight() {
     if ! report=$(/usr/local/lib/simurvan/netcheck "$list"); then
         printf '%s\n' "$report"
         rm -f -- "$list"
-        die "none of the Arch snapshot servers answers. No connection: plug in a cable or run iwctl for Wi-Fi. DNS or TLS failing above: check the network's DNS and that the clock is right (timedatectl). Then try again."
+        net_hint
+        die "none of the Arch snapshot servers answers; see the reasons above, then try again"
     fi
     printf '%s\n' "$report"
     rm -f -- "$list"
     ok "network: the snapshot servers answer"
     command -v archinstall >/dev/null || die "archinstall is missing from this ISO"
+}
+
+# What to do when the download servers do not answer, for this machine:
+# Wi-Fi advice only where there is a Wi-Fi device (a VM has none).
+net_hint() {
+    local wifi=0 up=0 d
+    for d in /sys/class/net/*; do
+        [[ ${d##*/} == lo ]] && continue
+        [[ -d $d/wireless || -e $d/phy80211 ]] && wifi=1
+        [[ $(cat "$d/operstate" 2>/dev/null) == up ]] && up=1
+    done
+    echo "   Network devices: $(ip -br address 2>/dev/null | grep -v '^lo ' | tr -s ' ' | tr '\n' ';')"
+    ((up)) || echo "   No device is connected: plug in a cable$( ((wifi)) && printf ', or join Wi-Fi with iwctl')."
+    echo "   Some hosts answer and others not: a filter or firewall on this network blocks them."
+    echo "   DNS failing: check the network's DNS. TLS failing: check the clock (timedatectl)."
 }
 
 # The disk the ISO itself is on, so it is never offered.

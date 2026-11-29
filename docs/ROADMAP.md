@@ -44,7 +44,7 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] Unattended install (`simurvan-install --answers`)
 - [x] Same test in CI on x86_64 from the ISO (iso-e2e.yml: unattended install in about 2 minutes, 4 boots, power cut)
 - [ ] `stable` channel, promoted from `testing` after CI and a week of use (ADR 0004)
-- [ ] aarch64 packages in the repository
+- [x] aarch64 packages in the repository (ADR 0016-0018: pinned base copy, `testing-aarch64`; preview, `stable-aarch64` with promotion later)
 - [ ] 30 days of daily use with zero breakage (exit criterion)
 - [ ] Tag `v0.1.0`: the ISO attached to its GitHub release (ADR 0011)
 

@@ -15,13 +15,19 @@
 
 1. Pick the day: the newest complete one in https://archive.archlinux.org/repos/
    (yesterday, UTC).
-2. Change `SNAPSHOT` in `packaging/snapshot.conf` in a pull request. CI and
+2. Change `SNAPSHOT` in `packaging/snapshot.conf`, and `pkgver` (the same
+   date with dots) with `pkgrel=1` in `packaging/simurvan-snapshot/PKGBUILD`,
+   in a pull request; the build refuses the two disagreeing. CI and
    the ISO end-to-end test install and update from that day; only a green
    run is merged.
 3. After the merge the Packages workflow publishes `simurvan-snapshot` with
    the new date to testing; stable gets it by promotion (below).
 
 A security fix that cannot wait for the weekly move: the same steps, now.
+
+A package version, once published, never changes: Packages refuses to
+publish a rebuild of a published version that installs anything different.
+Changing what a package installs means bumping its `pkgrel` (or `pkgver`).
 
 ## Promoting to stable (ADR 0013)
 

@@ -109,12 +109,18 @@ fi
 # changes: a rebuild of an unchanged version (the keyring, the snapshot
 # package) would be other bytes under the same name, which a client that
 # cached the first one rejects. Such packages are left as published.
+contents() { "$HERE/channel-lock.sh" contents "$1"; }
 if [[ -f $repo/$REPO_NAME.db.tar.gz ]]; then
     published=$(tar -xzOf "$repo/$REPO_NAME.db.tar.gz" --wildcards '*/desc' | awk '/^%FILENAME%$/ { getline; print }')
     new=()
     for p in "$@"; do
         if grep -qxF -- "$(basename -- "$p")" <<<"$published"; then
-            say "kept $(basename -- "$p") (this version is already published)"
+            b=$(basename -- "$p")
+            curl -fsSL --retry 3 -o "$work/published.pkg" "$REPO_URL/$CHANNEL/$b" ||
+                die "$b is in the $CHANNEL database but cannot be downloaded"
+            [[ $(contents "$work/published.pkg") == "$(contents "$p")" ]] ||
+                die "$b is already published with other contents: bump its pkgrel (or pkgver)"
+            say "kept $b (this version is already published, same contents)"
         else
             new+=("$p")
         fi

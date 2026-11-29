@@ -103,5 +103,22 @@ expect 1 "and not the older lock" "$LOCK" same "$work/older.lock" "$r/simurvan.d
 KEEP_SIGS=1 "$ROOT/packaging/make-repo.sh" "$r" "$o/simurvan-0.0.1.r60.g111-1-any.pkg.tar.zst" >/dev/null 2>&1
 expect 1 "a database that differs is noticed" "$LOCK" same "$work/stable.lock" "$r/simurvan.db.tar.gz"
 
+# A published version is kept only when a rebuild installs the same thing.
+mkpkgat() { # mkpkgat DIR BUILDDATE CONTENT: one version, built at another time
+    local s
+    s=$(mktemp -d)
+    printf 'pkgname = k\npkgbase = k\npkgver = 1-1\npkgdesc = test\nurl = x\nbuilddate = %s\npackager = test\nsize = 0\narch = any\n' "$2" >"$s/.PKGINFO"
+    mkdir -p "$s/usr/share/k" && echo "$3" >"$s/usr/share/k/v"
+    mkdir -p "$1" && (cd "$s" && bsdtar --zstd -cf "$1/k-1-1-any.pkg.tar.zst" .PKGINFO usr)
+    rm -rf -- "$s"
+}
+mkpkgat "$work/b1" 100 same
+sleep 1
+mkpkgat "$work/b2" 200 same
+mkpkgat "$work/b3" 300 other
+expect 1 "two builds are different bytes" cmp -s "$work/b1/k-1-1-any.pkg.tar.zst" "$work/b2/k-1-1-any.pkg.tar.zst"
+expect 0 "but the same contents" bash -c "[[ \$('$LOCK' contents '$work/b1/k-1-1-any.pkg.tar.zst') == \$('$LOCK' contents '$work/b2/k-1-1-any.pkg.tar.zst') ]]"
+expect 1 "a changed file is other contents" bash -c "[[ \$('$LOCK' contents '$work/b1/k-1-1-any.pkg.tar.zst') == \$('$LOCK' contents '$work/b3/k-1-1-any.pkg.tar.zst') ]]"
+
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

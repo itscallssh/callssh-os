@@ -9,7 +9,9 @@ versioning: [SemVer](https://semver.org).
 - Stable channel by promotion: `packaging/channels/stable.lock` (file + SHA-256 per package, `soak_until`), `packaging/channel-lock.sh` (cut, verify, due, files, same), Promote workflow (weekly cut into the `candidates` release + draft pull request; daily reconcile publishes exactly the lock to stable). Stable serves testing's bytes and signatures; versions only go forward unless `rollback=yes`.
 
 ### Changed (ADR 0013)
-- Published package files are immutable: a rebuild of a version already in the channel is not uploaded again (it would be other bytes under the same name).
+- Published package files are immutable: a rebuild of a version already in the channel is not uploaded again (it would be other bytes under the same name), and is refused if it installs anything different (bump pkgrel).
+- simurvan-snapshot: pkgver is the date written out (makepkg reset pkgrel to 1 under a computed pkgver, so pkgrel bumps never took effect); the build checks it against snapshot.conf.
+- Promote: when the repository does not let Actions open pull requests, the cut ends with a warning naming the ready branch instead of failing.
 - One Arch snapshot date (`SNAPSHOT` in packaging/snapshot.conf) instead of one per channel; `build-packages.sh --channel` removed.
 
 ### Added (phase 1, ADR 0012)

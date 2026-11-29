@@ -9,9 +9,13 @@ PASS=0 FAIL=0
 check() { # check <name> <cmd...>
     local name=$1
     shift
-    if "$@" >/dev/null 2>&1; then PASS=$((PASS + 1)); else
+    local log
+    log=$(mktemp)
+    if "$@" >"$log" 2>&1; then PASS=$((PASS + 1)); else
         FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$name"
+        tail -n 15 "$log" | sed 's/^/    | /'
     fi
+    rm -f "$log"
 }
 
 ((EUID == 0)) || { echo "run as root" >&2; exit 2; }

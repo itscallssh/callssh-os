@@ -8,7 +8,7 @@ included. So the key is watched, and extended long before.
 
 | | |
 |---|---|
-| Key | `FEC6E0257688FDFC46736FAA83138652895DEFF6` (ed25519, "callssh OS packages") |
+| Key | `FEC6E0257688FDFC46736FAA83138652895DEFF6` (ed25519; its user ID still reads "callssh OS packages", from before the rename: the fingerprint is what pacman checks) |
 | Expires | 2028-11-27 |
 | Secret half | with Saman (offline backup) and in the `PKG_SIGNING_KEY` Actions secret, nowhere else |
 | Public half | `packaging/simurvan-keyring/simurvan.asc`, shipped by `simurvan-keyring` |

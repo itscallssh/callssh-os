@@ -104,6 +104,9 @@ jobs:
       - run: bash tests/aarch64_publish_test.sh
       # Channel releases are never created as "latest".
       - run: bash tests/publish_github_test.sh
+      # Copying the channels to the Codeberg mirror (ADR 0020), against a
+      # stand-in for Forgejo's API.
+      - run: bash tests/mirror_sync_test.sh
       # A live mirror with a package but not its .sig (ADR 0019): the
       # download falls back to the archive; trust is unchanged.
       - run: bash tests/pacman_fetch_test.sh

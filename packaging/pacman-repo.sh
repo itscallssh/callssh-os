@@ -56,7 +56,7 @@ if [[ ${1:-} == --channel ]]; then
     shift 2 || die "--channel needs a value"
 fi
 [[ $CHANNEL =~ ^[a-z0-9_-]+$ ]] || die "bad channel: $CHANNEL"
-for u in "$REPO_URL" ${REPO_MIRRORS:-}; do
+for u in "$REPO_URL" ${REPO_MIRRORS:-} ${CHANNEL_MIRRORS:-}; do
     [[ $u == https://* || $u == file:///* ]] || die "repository URL is not https:// (or file:///): $u"
 done
 
@@ -85,8 +85,9 @@ section() { # section ARCH
     printf '%s\n' "$BEGIN_MARK"
     printf '[%s]\n' "$REPO_NAME"
     printf 'SigLevel = Required DatabaseRequired\n'
-    # pacman tries the servers in order: the main host, then each mirror.
-    for u in "$REPO_URL" ${REPO_MIRRORS:-}; do
+    # pacman tries the servers in order: the main host, then each mirror,
+    # then the hosts that carry the channels only (ADR 0020).
+    for u in "$REPO_URL" ${REPO_MIRRORS:-} ${CHANNEL_MIRRORS:-}; do
         printf 'Server = %s/%s\n' "$u" "$ch"
     done
     if [[ $1 == aarch64 ]]; then

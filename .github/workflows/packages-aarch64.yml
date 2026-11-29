@@ -98,3 +98,11 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
           . packaging/repo.conf
           KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh testing-aarch64 out/*.pkg.tar.zst
+      - name: Copy to the Codeberg mirror (ADR 0020)
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_run' || github.ref == 'refs/heads/main')
+        env:
+          MIRROR_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$MIRROR_TOKEN" ] || { echo "::error::the CODEBERG_TOKEN secret is missing"; exit 1; }
+          bash packaging/mirror-sync.sh testing-aarch64

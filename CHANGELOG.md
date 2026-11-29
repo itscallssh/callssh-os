@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0020)
+- A second host for the simurvan channels: codeberg.org/simurlabs/pkgs. `[simurvan]` gets it as a second `Server` after GitHub (`CHANNEL_MIRRORS` in `packaging/repo.conf`), so updates keep working when GitHub is unreachable. `packaging/mirror-sync.sh` copies each channel byte for byte (verified against the repository key and the database's SHA-256; packages, then databases, then clean-up; ends by comparing the databases) after every publish and daily (Promote). The aarch64 base copy stays on GitHub only (Codeberg's quota). tests/mirror_sync_test.sh runs it against a Forgejo stand-in.
+
 ### Changed
 - installer/install.sh builds only simurvan-keyring (`build-packages.sh --only`) to trust the repository, without installing Rust or compiling simurvan.
 - Quickshell 0.3.2-1.2: no debug split package (`options=(!debug)`); `packaging/retired.txt` names packages no longer built, which publishing removes from a channel's database (and so their files), starting with quickshell-debug.

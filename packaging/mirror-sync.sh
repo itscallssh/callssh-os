@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Copy simurvan channels from the GitHub releases (REPO_URL) to the Forgejo
+# mirror (MIRROR_API, MIRROR_REPO in packaging/repo.conf): ADR 0020.
+#
+#   MIRROR_TOKEN=... packaging/mirror-sync.sh CHANNEL...
+#
+# Byte-for-byte: nothing is signed or rebuilt. For each channel the GitHub
+# database is verified against the repository key, package files the mirror
+# lacks are downloaded, checked against the database's SHA-256 and uploaded
+# with their .sig, then the databases, then files the database no longer
+# names are deleted (the order publish-github.sh uses, so the mirror's
+# database never names a missing file), and last the mirror's database must
+# be the same bytes as GitHub's. GitHub is only read.
+#
+# SYNC_API, SYNC_REPO, MIRROR_SOURCE_URL, MIRROR_DOWNLOAD_URL and
+# MIRROR_KEYFILE point it at stand-ins (tests/mirror_sync_test.sh).
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=repo.conf
+source "$HERE/repo.conf"
+die() { printf 'mirror-sync: %s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
+
+(($#)) || die "usage: mirror-sync.sh CHANNEL..."
+[[ -n ${MIRROR_TOKEN:-} ]] || die "MIRROR_TOKEN is not set"
+for t in curl jq gpg sha256sum tar; do command -v "$t" >/dev/null || die "$t is missing"; done
+SRC=${MIRROR_SOURCE_URL:-$REPO_URL}
+DL=${MIRROR_DOWNLOAD_URL:-${CHANNEL_MIRRORS%% *}}
+API=${SYNC_API:-${MIRROR_API:?}}/repos/${SYNC_REPO:-${MIRROR_REPO:?}}
+KEYFILE=${MIRROR_KEYFILE:-$HERE/simurvan-keyring/simurvan.asc}
+[[ -n $DL ]] || die "CHANNEL_MIRRORS is empty in repo.conf"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export GNUPGHOME=$work/gnupg
+mkdir -m700 -- "$GNUPGHOME"
+gpg --batch --quiet --import "$KEYFILE" 2>/dev/null || die "cannot import $KEYFILE"
+
+fj() { # fj METHOD URL [curl args...]
+    local m=$1 u=$2
+    shift 2
+    curl -fsS --retry 3 -X "$m" -H "Authorization: token $MIRROR_TOKEN" -H "Accept: application/json" "$@" "$u"
+}
+get() { curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"; }
+
+# A Forgejo release needs a tag, and a tag needs a commit: an empty
+# repository gets one README first.
+if [[ $(fj GET "$API" | jq -r .empty) == true ]]; then
+    say "the mirror repository is empty: adding a README"
+    readme="Signed pacman repository for Simurvan: a copy of the simurvan channels of
+github.com/simurlabs/pkgs, made by CI (packaging/mirror-sync.sh in
+github.com/simurlabs/os). Do not edit by hand."
+    fj POST "$API/contents/README.md" -H "Content-Type: application/json" \
+        -d "$(jq -n --arg c "$(printf '%s\n' "$readme" | base64 -w0)" '{content: $c, message: "README"}')" >/dev/null
+fi
+
+sync_channel() {
+    local ch=$1 d=$work/$1 rel rid n s want name id b sum size f
+    [[ $ch =~ ^(testing|stable)(-aarch64)?$ ]] || die "not a channel the mirror carries: $ch"
+    mkdir -p -- "$d"
+    for n in db files; do
+        for s in "" .sig; do
+            get "$SRC/$ch/$REPO_NAME.$n$s" "$d/$REPO_NAME.$n$s" || die "$ch: cannot download $REPO_NAME.$n$s from $SRC"
+        done
+        gpg --batch --verify "$d/$REPO_NAME.$n.sig" "$d/$REPO_NAME.$n" 2>/dev/null ||
+            die "$ch: $REPO_NAME.$n from $SRC does not match its signature"
+    done
+    # FILENAME, SHA256SUM and CSIZE of every package, as the signed
+    # database has them (one desc file per package).
+    : >"$d/pkgs.tsv"
+    while IFS= read -r -d '' f; do
+        awk '/^%FILENAME%$/ { getline; f = $0 } /^%SHA256SUM%$/ { getline; h = $0 }
+             /^%CSIZE%$/ { getline; z = $0 } END { print f "\t" h "\t" z }' "$f" >>"$d/pkgs.tsv"
+    done < <(mkdir -p "$d/db" && tar -xzf "$d/$REPO_NAME.db" -C "$d/db" && find "$d/db" -name desc -print0 | sort -z)
+    awk -F'\t' 'NF != 3 || $1 == "" || $2 !~ /^[0-9a-f]{64}$/ || $3 !~ /^[0-9]+$/ { exit 1 }' "$d/pkgs.tsv" ||
+        die "$ch: a package in the database lacks its file name, SHA-256 or size"
+
+    rel=$(fj GET "$API/releases/tags/$ch" 2>/dev/null || true)
+    if [[ -z $rel ]]; then
+        say "$ch: creating the release"
+        rel=$(fj POST "$API/releases" -H "Content-Type: application/json" -d "$(jq -n --arg t "$ch" \
+            '{tag_name: $t, name: ("simurvan " + $t), body: "pacman repository channel, copied from github.com/simurlabs/pkgs by CI. Do not edit by hand."}')")
+    fi
+    rid=$(jq -r .id <<<"$rel")
+    [[ $rid =~ ^[0-9]+$ ]] || die "$ch: no release id"
+    assets() { fj GET "$API/releases/$rid" | jq -r '.assets[] | [.id, .name, .size] | @tsv'; }
+    up() { # up FILE NAME: replace NAME with FILE
+        local i
+        while read -r i; do fj DELETE "$API/releases/$rid/assets/$i" >/dev/null; done < <(assets | awk -F'\t' -v n="$2" '$2 == n { print $1 }')
+        fj POST "$API/releases/$rid/assets?name=$2" -F "attachment=@$1" >/dev/null || die "$ch: upload of $2 failed"
+        say "$ch: uploaded $2"
+    }
+
+    # Packages first. A file of the same name and size is the same file
+    # (package names carry their version and are never rebuilt in place).
+    local have
+    have=$(assets)
+    asize() { awk -F'\t' -v n="$1" '$2 == n { print $3; exit }' <<<"$have"; }
+    while IFS=$'\t' read -r b sum size; do
+        get "$SRC/$ch/$b.sig" "$d/$b.sig" || die "$ch: cannot download $b.sig"
+        [[ $(asize "$b") == "$size" && $(asize "$b.sig") == "$(stat -c %s "$d/$b.sig")" ]] && continue
+        get "$SRC/$ch/$b" "$d/$b" || die "$ch: cannot download $b"
+        [[ $(sha256sum "$d/$b" | cut -d' ' -f1) == "$sum" ]] || die "$ch: $b does not match the database's SHA-256"
+        up "$d/$b" "$b"
+        up "$d/$b.sig" "$b.sig"
+        rm -f -- "$d/$b"
+    done <"$d/pkgs.tsv"
+    # Then the databases, unless the mirror already has these bytes.
+    for n in db db.sig files files.sig; do
+        if get "$DL/$ch/$REPO_NAME.$n" "$d/mirror.$n" 2>/dev/null && cmp -s "$d/mirror.$n" "$d/$REPO_NAME.$n"; then continue; fi
+        up "$d/$REPO_NAME.$n" "$REPO_NAME.$n"
+    done
+    # Then whatever the database no longer names.
+    want=$(cut -f1 "$d/pkgs.tsv" | awk '{ print; print $0 ".sig" }'; printf '%s\n' "$REPO_NAME".{db,db.sig,files,files.sig})
+    while IFS=$'\t' read -r id name _; do
+        grep -qxF -- "$name" <<<"$want" && continue
+        fj DELETE "$API/releases/$rid/assets/$id" >/dev/null
+        say "$ch: removed $name (no longer in the database)"
+    done < <(assets)
+    # Last: what a client reads from the mirror is what GitHub serves.
+    get "$DL/$ch/$REPO_NAME.db" "$d/check.db" || die "$ch: the mirror does not serve $REPO_NAME.db"
+    cmp -s "$d/check.db" "$d/$REPO_NAME.db" || die "$ch: the mirror's database differs from GitHub's"
+    say "$ch: mirror in step ($(wc -l <"$d/pkgs.tsv") packages)"
+}
+
+for c in "$@"; do sync_channel "$c"; done

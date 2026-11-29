@@ -60,3 +60,10 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
           . packaging/repo.conf
           KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh testing out/*.pkg.tar.zst
+      - name: Copy to the Codeberg mirror (ADR 0020)
+        env:
+          MIRROR_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$MIRROR_TOKEN" ] || { echo "::error::the CODEBERG_TOKEN secret is missing"; exit 1; }
+          bash packaging/mirror-sync.sh testing

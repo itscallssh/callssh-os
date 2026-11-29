@@ -108,15 +108,18 @@ expect 0 "--print" bash "$REPOSH" --print
 
 # x86_64 output is byte for byte what it was before aarch64 (ADR 0018,
 # decision 5): tests/fixtures/pacman-repo/*.expected were written by the
-# script as of main ae22f94, with @REPO_URL@ for repo.conf's REPO_URL.
+# script as of main ae22f94, with @REPO_URL@ for repo.conf's REPO_URL; the
+# only change since is the channel mirror's Server line (ADR 0020),
+# @CHANNEL_MIRROR@ for repo.conf's CHANNEL_MIRRORS (one host).
 FX="$ROOT/tests/fixtures/pacman-repo"
 REPO_URL_NOW=$(. "$ROOT/packaging/repo.conf"; printf '%s' "$REPO_URL")
+CHANNEL_MIRROR_NOW=$(. "$ROOT/packaging/repo.conf"; printf '%s' "$CHANNEL_MIRRORS")
 # shellcheck disable=SC2016  # $repo and $arch are pacman's
 printf 'Server = https://archive.archlinux.org/repos/2026/11/28/$repo/os/$arch\n' >"$tmp/list"
 golden() { # golden <input> <expected> <channel> <archive list or ''>
     cp "$FX/$1" "$tmp/g.conf"
     SIMURVAN_MACHINE=x86_64 SIMURVAN_ARCHIVE_FILE=${4:-$tmp/no-list} bash "$REPOSH" --channel "$3" "$tmp/g.conf" &&
-        sed "s|@REPO_URL@|$REPO_URL_NOW|g" "$FX/$2" | cmp -s - "$tmp/g.conf"
+        sed -e "s|@REPO_URL@|$REPO_URL_NOW|g" -e "s|@CHANNEL_MIRROR@|$CHANNEL_MIRROR_NOW|g" "$FX/$2" | cmp -s - "$tmp/g.conf"
 }
 expect 0 "x86_64: unchanged output, mirrorlist" golden arch-default.conf arch-default.x86_64.expected testing ''
 expect 0 "x86_64: unchanged output, dated snapshot" golden arch-default.conf arch-default.x86_64-snapshot.expected testing "$tmp/list"
@@ -142,7 +145,7 @@ cp "$a/etc/pacman.conf" "$tmp/a64.once"
 expect 0 "a second run" bash "$REPOSH" "$a/etc/pacman.conf"
 expect 0 "changes nothing" cmp -s "$a/etc/pacman.conf" "$tmp/a64.once"
 expect 0 "a channel change" bash "$REPOSH" --channel stable "$a/etc/pacman.conf"
-expect 0 "moves only [simurvan]" bash -c "diff '$tmp/a64.once' '$a/etc/pacman.conf' | grep '^[<>]' | tr '\n' ' ' | grep -qx '< Server = $REPO_URL_NOW/testing-aarch64 > Server = $REPO_URL_NOW/stable-aarch64 '"
+expect 0 "moves only [simurvan]" bash -c "diff '$tmp/a64.once' '$a/etc/pacman.conf' | grep '^[<>]' | tr '\n' ' ' | grep -qx '< Server = $REPO_URL_NOW/testing-aarch64 < Server = $CHANNEL_MIRROR_NOW/testing-aarch64 > Server = $REPO_URL_NOW/stable-aarch64 > Server = $CHANNEL_MIRROR_NOW/stable-aarch64 '"
 expect 0 "a channel already named for aarch64 is not doubled" bash -c "bash '$REPOSH' --channel testing-aarch64 '$a/etc/pacman.conf' >/dev/null && grep -qx 'Server = $REPO_URL_NOW/testing-aarch64' '$a/etc/pacman.conf'"
 # "auto" means the machine; a hand-written [simurvan-core] is replaced.
 printf '[options]\nArchitecture = auto\n\n[simurvan-core]\nServer = file:///old\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[mine]\nServer = file:///srv/mine\n' >"$a/etc/pacman.conf"

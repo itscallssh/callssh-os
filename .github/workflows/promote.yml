@@ -9,6 +9,8 @@ name: Promote
 # - reconcile: once the lock on main is due and stable differs from it,
 #   publish exactly the locked files to stable. Daily, and when the lock
 #   changes on main.
+# - mirror: copy every channel to the Codeberg mirror (ADR 0020), daily and
+#   after a reconcile, so a missed copy heals within a day.
 on:
   schedule:
     - cron: "17 3 * * *"   # reconcile daily; cut on Mondays
@@ -179,3 +181,28 @@ jobs:
               ;;
             *) echo "::error::could not open the pull request (HTTP $code): $(cat pr.json)"; exit 1 ;;
           esac
+
+  mirror:
+    needs: [plan, reconcile]
+    if: always() && !cancelled() && needs.reconcile.result != 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed jq gnupg curl
+      - uses: actions/checkout@v4
+      - name: Copy every channel to the Codeberg mirror
+        env:
+          MIRROR_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$MIRROR_TOKEN" ] || { echo "::error::the CODEBERG_TOKEN secret is missing"; exit 1; }
+          . packaging/repo.conf
+          chs=''
+          for c in testing stable testing-aarch64 stable-aarch64; do
+            # A channel not published yet (stable before its first lock) has
+            # nothing to copy.
+            if curl -fsSL -o /dev/null "$REPO_URL/$c/$REPO_NAME.db"; then chs="$chs $c"; else echo "$c: not published; skipped"; fi
+          done
+          # shellcheck disable=SC2086
+          bash packaging/mirror-sync.sh $chs

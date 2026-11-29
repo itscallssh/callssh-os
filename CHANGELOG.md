@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Planned (ADR 0021, 0022)
+- ROADMAP phase 1A: Limine as the boot loader (UEFI x86_64), with a static config, two fallback slots, a trial boot for new kernels and doctor checks; phase 1B: Simurvan's own installer on the ISO (Rust core, terminal interface). Nothing implemented yet; systemd-boot (ADR 0010) and archinstall (ADR 0007) stay until both lists are done.
+
 ### Added
 - Move snapshot workflow (Mondays, or by hand with a day): `packaging/move-snapshot.sh` moves `SNAPSHOT` and `simurvan-snapshot` forward (and quickshell's pkgrel when Qt changed), then the aarch64 lock is written for the same day and a `snapshot/<day>` branch is pushed for a pull request. Keeps the aarch64 copy inside doctor's 45 days. tests/move_snapshot_test.sh.
 

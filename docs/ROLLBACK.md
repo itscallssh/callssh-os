@@ -60,6 +60,8 @@ half-finished update. Design: [ADR 0009](adr/0009-update-journal.md).
 
 ### When `/boot` itself is half written
 
+> Planned (ADR 0021, ROADMAP phase 1A): with Limine, the fallback becomes two fixed slots on the ESP chosen through `LoaderEntryDefault`, and the first boot of a new kernel becomes a trial that falls back to the previous kernel by itself. Until phase 1A is done, what follows describes the running system.
+
 The recovery service needs a machine that boots. While an update runs, the
 default systemd-boot entry is `simurvan-fallback-<hash>.conf`: a copy of the kernel,
 microcode and initramfs from before the update, on the EFI partition, with

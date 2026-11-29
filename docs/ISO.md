@@ -71,3 +71,7 @@ Report anything else as an issue with `simurvan doctor` output and
 - The desktop is Hyprland with the Chini theme; the Chini shell (rail,
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.
+
+## Planned: Simurvan's own installer (ADR 0022)
+
+ROADMAP phase 1B replaces `simurvan-install` and archinstall with a Rust installer (terminal interface on tty1, `--answers` for unattended installs) that installs Limine (ADR 0021). Until then this page describes the ISO as it is.

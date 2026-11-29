@@ -61,8 +61,19 @@ github.com/simurlabs/os). Do not edit by hand."
         -d "$(jq -n --arg c "$(printf '%s\n' "$readme" | base64 -w0)" '{content: $c, message: "README"}')" >/dev/null
 fi
 
+# GitHub's download links can serve the previous database for a few
+# minutes after a publish, naming files the publish already deleted. Such a
+# miss is "stale" (exit 3): the channel is copied again from a fresh
+# download, up to MIRROR_TRIES times, MIRROR_WAIT seconds apart. Nothing on
+# the mirror has moved yet at that point (packages come before databases,
+# and only files the database names are uploaded).
+stale() {
+    printf 'mirror-sync: %s: %s is named by the database but missing (a database cached from before the last publish?)\n' "$ch" "$1" >&2
+    exit 3
+}
 sync_channel() {
-    local ch=$1 d=$work/$1 rel rid n s want name id b sum size f
+    local ch=$1 d=$work/$1
+    rm -rf -- "$d" rel rid n s want name id b sum size f
     [[ $ch =~ ^(testing|stable)(-aarch64)?$ ]] || die "not a channel the mirror carries: $ch"
     mkdir -p -- "$d"
     for n in db files; do
@@ -104,9 +115,9 @@ sync_channel() {
     have=$(assets)
     asize() { awk -F'\t' -v n="$1" '$2 == n { print $3; exit }' <<<"$have"; }
     while IFS=$'\t' read -r b sum size; do
-        get "$SRC/$ch/$b.sig" "$d/$b.sig" || die "$ch: cannot download $b.sig"
+        get "$SRC/$ch/$b.sig" "$d/$b.sig" || stale "$b.sig"
         [[ $(asize "$b") == "$size" && $(asize "$b.sig") == "$(stat -c %s "$d/$b.sig")" ]] && continue
-        get "$SRC/$ch/$b" "$d/$b" || die "$ch: cannot download $b"
+        get "$SRC/$ch/$b" "$d/$b" || stale "$b"
         [[ $(sha256sum "$d/$b" | cut -d' ' -f1) == "$sum" ]] || die "$ch: $b does not match the database's SHA-256"
         up "$d/$b" "$b"
         up "$d/$b.sig" "$b.sig"
@@ -130,4 +141,16 @@ sync_channel() {
     say "$ch: mirror in step ($(wc -l <"$d/pkgs.tsv") packages)"
 }
 
-for c in "$@"; do sync_channel "$c"; done
+TRIES=${MIRROR_TRIES:-10}
+WAIT=${MIRROR_WAIT:-30}
+for c in "$@"; do
+    for ((try = 1; ; try++)); do
+        # In the background so errexit holds inside it (it would not in an
+        # if or ||); its exit status comes back through wait.
+        sync_channel "$c" &
+        if wait $!; then break; else rc=$?; fi
+        ((rc == 3 && try < TRIES)) || die "$c: not copied$( ((rc == 3)) && printf ' (still stale after %d tries)' "$TRIES")"
+        say "$c: trying again in ${WAIT}s ($try of $TRIES)"
+        sleep "$WAIT"
+    done
+done

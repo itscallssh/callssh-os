@@ -98,7 +98,7 @@ say "fetching Vazirmatn and Libron (OFL-1.1)"
 say "downloading the ISO's packages"
 mapfile -t iso_pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$P/packages.x86_64" | grep -v '^$')
 ((${#iso_pkgs[@]})) || die "$P/packages.x86_64 lists no packages"
-"$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
+bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
 
 say "running mkarchiso (this takes a while)"
 mkdir -p -- "$OUT"

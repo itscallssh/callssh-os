@@ -1,0 +1,50 @@
+//! Simurvan's installer, without its interface (ADR 0022).
+//!
+//! * [`preflight`]: may this machine be installed to at all (live ISO,
+//!   UEFI, `x86_64`, memory)?
+//! * [`disks`]: the disks, and which of them may be erased: never the one
+//!   the ISO runs from, never one with a mounted, swap or device-mapper
+//!   partition, never one under [`disks::MIN_SIZE`].
+//! * [`answers`]: what the user chose, checked; read from the interface or
+//!   from an `--answers` file.
+//! * [`plan`]: everything that will happen, in words, and the only way to a
+//!   [`plan::Confirmed`] plan: typing the disk's path back.
+//! * [`steps`]: the install itself, step by step through
+//!   [`simurvan_system::Exec`], so every step is tested against a script of
+//!   expected commands. Limine goes in through [`simurvan_system::limine`],
+//!   the same module `simurvan update` and doctor use (ADR 0021).
+
+pub mod answers;
+pub mod disks;
+pub mod plan;
+pub mod preflight;
+pub mod steps;
+
+#[cfg(test)]
+pub(crate) mod fake;
+
+/// Everything that can stop an install, in words the interface shows.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    System(#[from] simurvan_system::Error),
+    /// The machine cannot be installed to (not UEFI, not the live ISO...).
+    #[error("{0}")]
+    Preflight(String),
+    /// An answer is not acceptable; nothing was changed.
+    #[error("{0}")]
+    Answer(String),
+    /// The disk cannot be used; nothing was changed.
+    #[error("{0}")]
+    Disk(String),
+    /// A step failed; the message names it.
+    #[error("{step}: {message}")]
+    Step { step: &'static str, message: String },
+}
+
+pub(crate) fn step_err(step: &'static str) -> impl FnOnce(simurvan_system::Error) -> Error {
+    move |e| Error::Step {
+        step,
+        message: e.to_string(),
+    }
+}

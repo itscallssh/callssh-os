@@ -2,7 +2,7 @@
 # Make this Arch machine (a CI container, a build host) follow Simurvan's
 # Arch snapshot (ADR 0012): its mirrorlist becomes the snapshot's server
 # list, and every package moves to that day's version, down or up
-# (pacman -Syyuu). Builds made here then link exactly what installed
+# (pacman -Syyuu, its downloads through packaging/pacman-fetch.sh). Builds made here then link exactly what installed
 # Simurvan systems run, which Simurvan's Quickshell needs (ADR 0015).
 #
 #   packaging/use-snapshot.sh            as root; changes this machine
@@ -27,8 +27,11 @@ die() { printf 'use-snapshot: %s\n' "$*" >&2; exit 1; }
         printf 'Server = %s/%s/$repo/os/$arch\n' "$u" "$SNAPSHOT"
     done
 } >/etc/pacman.d/mirrorlist
+# Download first (ADR 0019): a live mirror that has a package but not its
+# signature fails pacman's download outright; pacman-fetch then takes it
+# from the archive. The transaction itself then reads the cache.
 for _ in 1 2 3; do
-    pacman -Syyuu --noconfirm && exit 0
+    pacman -Syy --noconfirm && bash "$HERE/pacman-fetch.sh" -uu && pacman -Suu --noconfirm && exit 0
     sleep 10
 done
-die "pacman -Syyuu against the snapshot failed"
+die "moving this machine to the snapshot failed"

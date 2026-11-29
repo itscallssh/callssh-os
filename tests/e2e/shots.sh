@@ -7,7 +7,7 @@ IPC="qs -p /usr/share/simurvan/shell ipc call shell"
 step() { sleep "$1"; grim "$D/$2.png" 2>>"$D/shots.log"; echo "shot $2" >>"$D/shots.log"; }
 
 step "${SHOT_WAIT:-300}" 1-desktop
-foot -e sh -c 'simurvan doctor; echo; simurvan status | jq .; exec sleep 3600' &
+foot -e sh -c 'simurvan doctor; echo; simurvan status; exec sleep 3600' &
 step 90 2-terminal
 $IPC toggle quick; step 60 3-quick-settings; $IPC close
 $IPC toggle power; step 60 4-power; $IPC close

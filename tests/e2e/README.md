@@ -30,10 +30,24 @@ the island, a terminal, quick settings, power, the project switcher and the
 Lajvard theme. Use `SHOT_STEP=build|start|collect` on runners that cannot
 wait for the whole run in one command.
 
+The root filesystem is the pinned aarch64 copy (ADR 0016), built the way
+the E2E workflow builds it; the guest installs the desktop from the
+published `[simurvan]`, `[simurvan-core]` and `[simurvan-extra]` (ADR 0018),
+so it needs network.
+
 ```sh
-# Debian arm64 host, as root:
-apt install qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64
-mkdir rootfs && tar -xpzf ArchLinuxARM-aarch64-latest.tar.gz -C rootfs
+# Debian arm64 host, as root (Arch's pacman and makepkg from Debian's
+# pacman-package-manager and makepkg packages):
+apt install qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64 \
+  libarchive-tools pacman-package-manager makepkg arch-install-scripts gnupg
+export GNUPGHOME=$(mktemp -d)   # a throwaway key: pacstrap wants the copy signed
+gpg --batch --quick-gen-key --passphrase '' 'throwaway <shot@simurvan.invalid>' ed25519 sign never
+export KEY_FPR=$(gpg --with-colons --list-keys shot@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
+bash packaging/aarch64-snapshot.sh all /tmp/a64
+bash packaging/build-aarch64.sh /tmp/a64 /tmp/pkgs
+bash packaging/make-repo.sh /tmp/a64/repo/simurvan /tmp/pkgs/*.pkg.tar.zst
+SIMURVAN_REPO=/tmp/a64/repo/simurvan bash packaging/aarch64-rootfs.sh /tmp/a64 "$PWD/rootfs" \
+  base snapper btrfs-progs pacman-contrib fakeroot simurvan simurvan-keyring
 cargo build --release -p simurvan-cli
 tests/e2e/run-aarch64.sh "$PWD/rootfs" target/release/simurvan /tmp/e2e
 tests/e2e/screenshot-aarch64.sh "$PWD/rootfs" target/release/simurvan /tmp/shot

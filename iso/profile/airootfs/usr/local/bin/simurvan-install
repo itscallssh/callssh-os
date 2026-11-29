@@ -57,10 +57,21 @@ preflight() {
     [[ -d /run/archiso ]] || die "this only runs from the Simurvan live ISO"
     [[ -d /sys/firmware/efi ]] || die "boot the ISO in UEFI mode (in the VM: enable EFI firmware)"
     ok "live ISO, UEFI"
-    if ! curl -fsSI --max-time 10 https://geo.mirror.pkgbuild.com >/dev/null; then
-        die "no network: plug in a cable, or run iwctl for Wi-Fi, then try again"
+    # The network check asks the hosts the install really downloads from
+    # (the snapshot's servers), not a stand-in, and says which failed and
+    # why (/usr/local/lib/simurvan/netcheck).
+    local list report
+    list=$(mktemp)
+    snapshot_list >"$list"
+    say "Checking the download servers..."
+    if ! report=$(/usr/local/lib/simurvan/netcheck "$list"); then
+        printf '%s\n' "$report"
+        rm -f -- "$list"
+        die "none of the Arch snapshot servers answers. No connection: plug in a cable or run iwctl for Wi-Fi. DNS or TLS failing above: check the network's DNS and that the clock is right (timedatectl). Then try again."
     fi
-    ok "network"
+    printf '%s\n' "$report"
+    rm -f -- "$list"
+    ok "network: the snapshot servers answer"
     command -v archinstall >/dev/null || die "archinstall is missing from this ISO"
 }
 
@@ -193,13 +204,20 @@ write_config() {
 # mirrorlist becomes the archive's servers for that day, taken from the
 # simurvan-snapshot package on this ISO, so the new system starts on the
 # same packages the tests ran. reflector must not rewrite it meanwhile.
-use_snapshot() {
+# The snapshot's server list, from the simurvan-snapshot package on this ISO.
+snapshot_list() {
     local snap list
     snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
     [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
     list=$(bsdtar -xOf "$snap" etc/pacman.d/simurvan-archive) ||
         die "cannot read the snapshot server list from $snap"
     grep -qE '^Server = https://' <<<"$list" || die "the snapshot server list names no server"
+    printf '%s\n' "$list"
+}
+
+use_snapshot() {
+    local list
+    list=$(snapshot_list) || exit 1
     systemctl stop reflector.service reflector.timer 2>/dev/null || true
     printf '%s\n' "$list" >/etc/pacman.d/mirrorlist
     pacman -Syy >/dev/null || die "cannot reach the Arch snapshot ($(grep -m1 '^Server' <<<"$list"))"

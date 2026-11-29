@@ -24,8 +24,11 @@ mkdir -p "$HOME/.config/simurvan"
 "$BIN" theme render quickshell --theme chini --output "$HOME/.config/simurvan/theme.json" || die "theme render failed"
 
 printf 'output HEADLESS-1 resolution 1920x1080\n' >"$work/sway.conf"
+# Arch's sway carries file capabilities (cap_sys_nice), which a container
+# refuses to exec ("Operation not permitted"); a plain copy has none.
+install -m755 "$(command -v sway)" "$work/sway"
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-    sway --unsupported-gpu -c "$work/sway.conf" >"$work/sway.log" 2>&1 &
+    "$work/sway" --unsupported-gpu -c "$work/sway.conf" >"$work/sway.log" 2>&1 &
 sway=$!
 trap 'kill "$qs" "$sway" 2>/dev/null; rm -rf -- "$work"' EXIT
 for _ in $(seq 1 50); do

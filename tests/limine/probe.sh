@@ -33,7 +33,7 @@ check() { # check NAME CMD...
     if "${@:2}"; then PASS=$((PASS + 1)); echo "PASS $1"; else FAIL=$((FAIL + 1)); echo "FAIL $1"; fi
 }
 
-# shellcheck source=../../packaging/snapshot.conf
+# shellcheck source=../packaging/snapshot.conf
 source "$ROOT/packaging/snapshot.conf"
 DAY=$ARCHIVE_URL/$SNAPSHOT
 for t in curl bsdtar zstd cpio mkfs.fat mcopy mmd sgdisk qemu-system-x86_64; do command -v "$t" >/dev/null || die "$t is missing"; done

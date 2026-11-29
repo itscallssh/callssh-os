@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the simurvan end-to-end test in a disposable aarch64 VM (QEMU, no KVM
-# needed): Arch Linux ARM on a real btrfs disk with the simurvan layout, a
+# needed): Arch Linux Ports from the pinned copy (ADR 0016) on a real btrfs disk with the simurvan layout, a
 # separate FAT /boot, real pacman, snapper and btrfs. Two boots: stage 1
 # sets up and runs the update tests and a rollback; stage 2 checks the
 # rolled-back system and cuts the power mid-update; stage 3 checks that
@@ -11,8 +11,8 @@
 #
 #   sudo tests/e2e/run-aarch64.sh ROOTFS_DIR SIMURVAN_BIN WORK_DIR
 #
-# ROOTFS_DIR is an extracted ArchLinuxARM-aarch64-latest.tar.gz; it is
-# modified in place. The VM boots the host's Debian arm64 kernel, whose
+# ROOTFS_DIR is made by packaging/aarch64-rootfs.sh (base, snapper,
+# btrfs-progs, pacman-contrib, fakeroot); it is modified in place. The VM boots the host's Debian arm64 kernel, whose
 # modules are copied into the guest and registered as the kernel "linux".
 
 set -Eeuo pipefail
@@ -35,6 +35,8 @@ prepare() {
     local s=${ROOTFS:?}
     say "slimming the rootfs and adding the kernel modules ($KVER)"
     rm -rf -- "${s:?}/usr/lib/firmware/"* "${s:?}/usr/lib/modules/"* "${s:?}/boot/"*
+    # No kernel package in the pinned rootfs, so no modules directory yet.
+    install -d "$s/usr/lib/modules" "$s/boot"
     cp -a "/usr/lib/modules/$KVER" "$s/usr/lib/modules/"
     echo linux >"$s/usr/lib/modules/$KVER/pkgbase"
     install -d "$s/root/e2e/boot" "$s/root/e2e/pool"
@@ -45,6 +47,7 @@ prepare() {
     # simurvan's files where its package puts them (packaging/stage.sh), and
     # its recovery service enabled as the package's install script does.
     "$ROOT/packaging/stage.sh" "$s" "$BIN"
+    install -d "$s/etc/systemd/system/multi-user.target.wants"
     ln -sf /usr/lib/systemd/system/simurvan-update-recover.service \
         "$s/etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service"
     install -m644 "$HERE/e2e.service" "$s/etc/systemd/system/e2e.service"

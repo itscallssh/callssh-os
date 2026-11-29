@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# An aarch64 root filesystem from the pinned copy (ADR 0016), for the e2e
+# VM: pacstrap with simurvan-core and simurvan-extra only, signatures
+# required, trusting only the key the copy was signed with.
+#
+#   KEY_FPR=... packaging/aarch64-rootfs.sh WORK ROOTFS PACKAGE...
+#
+# WORK is the work directory of packaging/aarch64-snapshot.sh after
+# `repos`; the public key KEY_FPR must be in gpg's keyring (GNUPGHOME).
+# Needs root, pacstrap (arch-install-scripts) and an aarch64 host.
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+die() { printf 'aarch64-rootfs: %s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
+
+W=${1:?WORK}
+ROOTFS=${2:?ROOTFS}
+shift 2
+(($#)) || die "no packages given"
+((EUID == 0)) || die "run as root"
+[[ -n ${KEY_FPR:-} ]] || die "KEY_FPR is not set"
+command -v pacstrap >/dev/null || die "pacstrap (arch-install-scripts) is missing"
+W=$(cd -- "$W" && pwd)
+for r in core extra; do
+    [[ -f $W/repo/$r/simurvan-$r.db.tar.gz.sig ]] || die "no signed simurvan-$r in $W (run aarch64-snapshot.sh repos)"
+done
+
+c=$W/client
+rm -rf -- "$c"
+mkdir -p -- "$c/cache" "$ROOTFS"
+# pacman's own keyring for this install: our key and nothing else.
+pacman-key --gpgdir "$c/gnupg" --init >/dev/null 2>&1
+gpg --batch --armor --export "$KEY_FPR" >"$c/key.asc"
+[[ -s $c/key.asc ]] || die "no public key $KEY_FPR in gpg's keyring"
+pacman-key --gpgdir "$c/gnupg" --add "$c/key.asc" >/dev/null 2>&1
+pacman-key --gpgdir "$c/gnupg" --lsign-key "$KEY_FPR" >/dev/null 2>&1
+cat >"$c/pacman.conf" <<CONF
+[options]
+Architecture = aarch64
+SigLevel = Required
+LocalFileSigLevel = Required
+GPGDir = $c/gnupg
+CacheDir = $c/cache
+
+[simurvan-core]
+Server = file://$W/repo/core
+
+[simurvan-extra]
+Server = file://$W/repo/extra
+CONF
+# pacman downloads as an unprivileged user.
+chmod -R a+rX "$W/repo"
+chmod a+x "$W"
+# -c: the cache above, not the target's; -G, -M: none of the host's keyring
+# or mirror list.
+pacstrap -C "$c/pacman.conf" -c -G -M "$ROOTFS" "$@"
+say "root filesystem: $(du -sh -- "$ROOTFS" | cut -f1), from the pinned copy only"

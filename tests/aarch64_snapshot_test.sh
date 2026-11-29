@@ -85,7 +85,7 @@ upstream_repo() { # upstream_repo REPO PACKAGE... (signed by the upstream key)
 mkdir -p "$work/build"
 a=$(mkpkg "$work/build" app 1.0-1 "libwidget.so tool")
 b=$(mkpkg "$work/build" widget 2.0-1 "" "libwidget.so")
-c=$(mkpkg "$work/build" tool 3.0-1)
+c=$(mkpkg "$work/build" tool 1:3.0-1+r2)
 u=$(mkpkg "$work/build" unrelated 1.0-1)
 mkdir -p "$up/core/os/aarch64" "$up/extra/os/aarch64"
 cp "$c" "$up/core/os/aarch64/" && c=$up/core/os/aarch64/$(basename "$c")
@@ -105,7 +105,7 @@ x86repo() { # x86repo REPO NAME=VERSION...
         repo-add -q "$d/$1.db.tar.gz" "$p" >/dev/null
     done
 }
-x86repo core tool=3.0-1
+x86repo core tool=1:3.0-1+r2
 x86repo extra app=1.0-1 widget=2.0-2
 
 conf() { # conf FILE [VAR=VALUE...]
@@ -134,6 +134,10 @@ done
 check "a copied package is signed by our key, not upstream's" \
     bash -c "gpg --batch --status-fd 1 --verify '$w/repo/extra/$(basename "$a").sig' '$w/repo/extra/$(basename "$a")' 2>/dev/null | grep -q 'VALIDSIG .* $KEY_FPR\$'"
 check "the copied bytes are upstream's" cmp "$a" "$w/repo/extra/$(basename "$a")"
+# An epoch's ":" and a "+" would be renamed by GitHub: the copy uses
+# names GitHub keeps, and pacman still installs the package by them.
+check "a file name GitHub keeps" test -f "$w/repo/core/tool-1_3.0-1_r2-aarch64.pkg.tar.gz"
+check "no file name outside [A-Za-z0-9._-]" bash -c "! find '$w/repo' -type f -printf '%f\\n' | grep -q '[^A-Za-z0-9._-]'"
 
 # pacman, trusting only our key, with signatures required, installs the
 # whole set from the copy into an empty root (pacman -Sw would not check
@@ -158,6 +162,8 @@ client() { # client NAME pacman-args...: in an empty root of its own
 }
 check "pacman (signatures required) installs from the copy" client good -Sy app
 check "with the dependency and the provider" test -f "$work/client-good/root/usr/share/widget/v"
+check "and the renamed package, at its own version" \
+    bash -c "[[ \$(cat '$work/client-good/root/usr/share/tool/v') == 1:3.0-1+r2 ]]"
 printf 'x' | dd of="$w/repo/extra/$(basename "$a")" bs=1 seek=100 conv=notrunc status=none
 refuse "pacman refuses a changed copied package" 'signature|corrupted|invalid' client changed -Sy app
 

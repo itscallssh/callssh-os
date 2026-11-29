@@ -158,6 +158,9 @@ fetch() {
     say "verified $(wc -l <"$w/list.tsv") packages: SHA-256 and upstream signature"
 }
 
+# A file name in the set GitHub keeps as uploaded: [A-Za-z0-9._-].
+safe_name() { LC_ALL=C tr -c 'A-Za-z0-9._-' '_' <<<"$1" | head -c "${#1}"; }
+
 repos() {
     local w=$1 r files n
     [[ -n ${KEY_FPR:-} ]] || die "KEY_FPR is not set"
@@ -168,8 +171,20 @@ repos() {
         ((n)) || continue
         ((2 * n + 4 <= AARCH64_ASSET_LIMIT)) ||
             die "simurvan-$r would have $((2 * n + 4)) assets, over $AARCH64_ASSET_LIMIT (ADR 0016: a new ADR, never fewer packages)"
-        rm -rf -- "$w/repo/$r"
-        (cd "$w/pool" && DB_NAME=simurvan-$r bash "$HERE/make-repo.sh" "$w/repo/$r" "${files[@]}") >/dev/null
+        # GitHub renames release assets with characters outside
+        # [A-Za-z0-9._-] (an epoch's ":", a "+"), and pacman asks for the
+        # name the database gives. So the copy names each file in that set;
+        # pacman reads the package's name and version from inside it.
+        rm -rf -- "$w/repo/$r" "$w/stage/$r"
+        mkdir -p -- "$w/stage/$r"
+        local f safe staged=()
+        for f in "${files[@]}"; do
+            safe=$(safe_name "$f")
+            [[ ! -e $w/stage/$r/$safe ]] || die "two files would both be named $safe"
+            ln -- "$w/pool/$f" "$w/stage/$r/$safe" 2>/dev/null || cp -- "$w/pool/$f" "$w/stage/$r/$safe"
+            staged+=("$safe")
+        done
+        (cd "$w/stage/$r" && DB_NAME=simurvan-$r bash "$HERE/make-repo.sh" "$w/repo/$r" "${staged[@]}") >/dev/null
         say "simurvan-$r: $n packages, $((2 * n + 4)) assets, signed by $KEY_FPR"
     done
 }

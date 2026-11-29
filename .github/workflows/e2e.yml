@@ -13,6 +13,7 @@ on:
       - system/**
       - packaging/**
       - .github/workflows/e2e.yml
+      - installer/packages/**
 
 permissions:
   contents: read
@@ -31,19 +32,26 @@ jobs:
       options: --privileged
     steps:
       - name: Host tools and a Debian arm64 kernel for the VM
+        # makepkg: repo-add sources its util scripts; --no-install-recommends drops it.
         run: |
           apt-get -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             qemu-system-arm btrfs-progs dosfstools mtools linux-image-arm64 initramfs-tools \
-            libarchive-tools curl ca-certificates python3 git build-essential
+            libarchive-tools curl ca-certificates python3 git build-essential \
+            pacman-package-manager makepkg arch-install-scripts gnupg
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked -p simurvan-cli
-      - name: Arch Linux ARM root filesystem
+      # ADR 0016: the base from the pinned, verified copy, signed here with
+      # a throwaway key (pacstrap requires it), never an unpinned tarball.
+      - name: Root filesystem from the pinned aarch64 copy
         run: |
-          curl -fsSL --retry 3 -o /tmp/alarm.tar.gz http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
-          mkdir -p /tmp/rootfs
-          bsdtar -xpf /tmp/alarm.tar.gz -C /tmp/rootfs
+          export GNUPGHOME=$(mktemp -d)
+          gpg --batch --quick-gen-key --passphrase '' 'throwaway <e2e@simurvan.invalid>' ed25519 sign never
+          KEY_FPR=$(gpg --with-colons --list-keys e2e@simurvan.invalid | awk -F: '/^fpr/ { print $10; exit }')
+          export KEY_FPR
+          bash packaging/aarch64-snapshot.sh all /tmp/a64
+          bash packaging/aarch64-rootfs.sh /tmp/a64 /tmp/rootfs base snapper btrfs-progs pacman-contrib fakeroot
       - name: Run the VM test
         run: E2E_TIMEOUT=5400 tests/e2e/run-aarch64.sh /tmp/rootfs target/release/simurvan /tmp/e2e
       - if: always()

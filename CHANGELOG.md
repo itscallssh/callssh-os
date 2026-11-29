@@ -5,6 +5,10 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (phase 1, ADR 0016, step 2)
+- The aarch64 VM test (E2E) runs on a root filesystem built by `packaging/aarch64-rootfs.sh` from the pinned, verified copy (pacstrap with `simurvan-core` and `simurvan-extra` only, signatures required), no longer the unpinned Arch Linux ARM tarball; the VM installs nothing from the network.
+- Copied files are named in `[A-Za-z0-9._-]` (an epoch's `:` and `+` become `_`), which GitHub keeps as uploaded; pacman installs them by the database's names.
+
 ### Added (phase 1, ADR 0016)
 - aarch64 base copy, step 1 (nothing is uploaded yet): `packaging/aarch64-snapshot.sh` resolves, with pacman's own resolver, the packages an installed system needs against Arch Linux Ports (drzee.net); checks every file against the SHA-256 in upstream's database and its signature by the pinned upstream key (`packaging/aarch64.conf`, `packaging/aarch64/drzee.asc`); signs the files and two databases, `simurvan-core` and `simurvan-extra`, with our key; stops past 900 assets per repository; and gates glibc, linux-api-headers, systemd, pacman, mesa, qt6-base, hyprland and quickshell on the x86_64 snapshot's versions. `packaging/aarch64-extra.txt` adds packages. `make-repo.sh` takes `DB_NAME`. Tested by `tests/aarch64_snapshot_test.sh` (CI) and, against the real upstream with a throwaway key, by the aarch64 base workflow on pull requests.
 

@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+- installer/install.sh builds only simurvan-keyring (`build-packages.sh --only`) to trust the repository, without installing Rust or compiling simurvan.
+
 ### Added (ADR 0019, accepted)
 - `/usr/lib/simurvan/pacman-fetch` ships in the simurvan package. `simurvan update` downloads every package with it after syncing and before the snapshot: a failed download stops the update with nothing changed and no snapshot to clean up.
 - The installer downloads the new system's packages with it before archinstall (into the live cache, read through a `file://` cache server), when the machine has the memory; the ISO end-to-end test checks it did.

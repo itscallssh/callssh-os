@@ -28,6 +28,10 @@ pacman -S --needed --noconfirm snapper btrfs-progs pacman-contrib fakeroot >/dev
 pkg=$(compgen -G "$out/simurvan-[0-9]*.pkg.tar.*" | head -n1)
 snap=$(compgen -G "$out/simurvan-snapshot-*.pkg.tar.*" | head -n1)
 check "a package was built" test -n "$pkg"
+# installer/install.sh builds only the keyring (no Rust) to trust the repository.
+konly=$(mktemp -d)
+check "--only simurvan-keyring builds it" bash "$ROOT/packaging/build-packages.sh" "$konly" --only simurvan-keyring
+check "and nothing else" bash -c "ls '$konly' | grep -v '\.sig\$' | grep -qvx 'simurvan-keyring-.*' && exit 1; compgen -G '$konly/simurvan-keyring-*.pkg.tar.*' >/dev/null"
 # The snapshot package: the testing date from snapshot.conf, as its version
 # and in its server list.
 # shellcheck source=../packaging/snapshot.conf

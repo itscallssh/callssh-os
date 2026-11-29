@@ -4,6 +4,11 @@
 # user `builder`, created if missing.
 #
 #   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--quickshell]
+#                                       [--only PACKAGE]...
+#
+# --only builds just the named packages (simurvan, simurvan-keyring,
+# simurvan-snapshot, quickshell): installer/install.sh needs only the
+# keyring to trust the repository, with no Rust build.
 #
 # --quickshell also builds Simurvan's Quickshell (ADR 0015) against the Qt
 # installed here: run it on a system that follows the Arch snapshot
@@ -18,10 +23,16 @@ OUT=${1:?OUT_DIR}
 shift
 BIN=''
 QUICKSHELL=0
+ONLY=()
 while (($#)); do
     case $1 in
         --bin) BIN=$(realpath -- "$2"); shift ;;
         --quickshell) QUICKSHELL=1 ;;
+        --only)
+            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell)$ ]] ||
+                { echo "--only: not a package here: ${2:-}" >&2; exit 2; }
+            ONLY+=("$2")
+            shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -46,6 +57,14 @@ if [[ -n $BIN ]]; then
     env_bin+=(SIMURVAN_BIN="$work/simurvan")
 fi
 pkgs=(simurvan simurvan-keyring simurvan-snapshot)
+if ((${#ONLY[@]})); then
+    pkgs=("${ONLY[@]}")
+    for p in "${ONLY[@]}"; do
+        if [[ $p == quickshell ]]; then QUICKSHELL=1; fi
+    done
+    pkgs=("${pkgs[@]/quickshell/}")
+    mapfile -t pkgs < <(printf '%s\n' "${pkgs[@]}" | grep -v '^$')
+fi
 if ((QUICKSHELL)); then
     # makepkg runs with --nodeps as builder: install what it needs first.
     # shellcheck disable=SC2016

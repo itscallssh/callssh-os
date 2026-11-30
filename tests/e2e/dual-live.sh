@@ -47,4 +47,13 @@ sync
 umount -R /mnt
 cryptsetup close simurvan-e2e
 say "INSTALL-DONE"
+# archiso's shutdown ramfs (unmounts the live medium cleanly at poweroff)
+# failed once on this path; build it now, while the log still reaches the
+# serial line, so its error is on record.
+if systemctl start mkinitcpio-generate-shutdown-ramfs.service; then
+    say "live shutdown ramfs built"
+else
+    say "NOTE live shutdown ramfs failed:"
+    journalctl -b -u mkinitcpio-generate-shutdown-ramfs.service --no-pager -o cat | tail -n 30
+fi
 poweroff

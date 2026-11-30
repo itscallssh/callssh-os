@@ -40,7 +40,11 @@ qemu-system-x86_64 -enable-kvm -m 6G -smp 4 -cpu host \
 In virt-manager: firmware **UEFI**, video **Virtio** with **3D acceleration**,
 display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
 
-1. Boot the ISO, then run `simurvan-install` (try `--dry-run` first).
+1. Boot the ISO: it starts with no menu, shows SIMURVAN and opens the
+   installer (ADR 0026). For the ISO's menu (to add a kernel option such
+   as `nomodeset` with `e`, or the screen-reader entry), hold Space while
+   the machine starts; on BIOS, hold Shift. Leaving the installer gives a
+   shell; `simurvan-install` starts it again (try `--dry-run` first).
 2. Pick the virtual disk, set user and password, type the disk path to confirm.
 3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
    boot again: Simurvan opens at its login screen; log in with the password

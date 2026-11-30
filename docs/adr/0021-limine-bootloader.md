@@ -150,8 +150,10 @@ What Limine offers, from its own documentation (v12.x `CONFIG.md`,
      `LoaderInfo` (systemd-boot) is a failure on a machine set up for
      Limine; no `/sys/firmware/efi` is a failure; no `LoaderInfo` at all is
      reported as **unknown** (a warning), never as Limine.
-- Not part of this amendment: doctor does not yet check the ESP's mount,
-  FAT state and free space (the update does, before it writes).
+- Doctor also checks the ESP as the update needs it: mounted at `/boot`
+  (an fstab line with nothing mounted is a failure, not "no Limine"), FAT,
+  not remounted read-only after a FAT error, and enough free space for the
+  next update's slot copy.
 
 ## Rollback
 Until migration ships, nothing changes on installed systems. After it, a

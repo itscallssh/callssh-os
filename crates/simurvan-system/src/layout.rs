@@ -28,6 +28,8 @@ pub struct Mount {
     pub mount_point: String,
     pub fs_type: String,
     pub source: String,
+    /// The per-mount options (`rw,relatime`; `ro` after a FAT error).
+    pub options: String,
 }
 
 /// Undo mountinfo's octal escapes (`\040` space, `\011` tab, `\012` newline,
@@ -67,6 +69,7 @@ pub fn parse_mountinfo(text: &str) -> Vec<Mount> {
                 mount_point: unescape(l[4]),
                 fs_type: r[0].to_owned(),
                 source: unescape(r[1]),
+                options: l[5].to_owned(),
             })
         })
         .collect()
@@ -80,7 +83,7 @@ pub struct Layout {
 }
 
 /// The mount that is visible at `point` (the last one mounted there).
-fn mounted_at<'a>(mounts: &'a [Mount], point: &str) -> Option<&'a Mount> {
+pub fn mounted_at<'a>(mounts: &'a [Mount], point: &str) -> Option<&'a Mount> {
     mounts.iter().rev().find(|m| m.mount_point == point)
 }
 

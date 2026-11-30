@@ -5,6 +5,10 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0021, 0022; phase 1A/1B)
+- Limine is the boot loader of new installs: one static config, two fallback slots chosen through `LoaderEntryDefault`, a trial boot for a new kernel or initramfs (`LoaderEntryOneShot`, confirmed by `simurvan-boot-check`), doctor's boot check. The Limine behaviour this rests on is checked on OVMF (`tests/limine/probe.sh`).
+- `simurvan-installer`: Simurvan's own installer on the ISO (terminal interface; `--answers`, `--plan`); archinstall is gone. The ISO end-to-end test installs with it and boots through Limine five times (power cut, trial boot included), with screenshots of the interface.
+
 ### Planned (ADR 0021, 0022)
 - ROADMAP phase 1A: Limine as the boot loader (UEFI x86_64), with a static config, two fallback slots, a trial boot for new kernels and doctor checks; phase 1B: Simurvan's own installer on the ISO (Rust core, terminal interface). Nothing implemented yet; systemd-boot (ADR 0010) and archinstall (ADR 0007) stay until both lists are done.
 

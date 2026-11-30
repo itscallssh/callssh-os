@@ -56,14 +56,14 @@ x86_64 end-to-end test installs this way (tests/e2e/iso-x86_64.sh).
 
 | Check | Expected |
 |---|---|
-| `simurvan doctor` | os, uefi, root-fs, rollback, update, pacman, snapper, hyprland, quickshell: pass |
+| `simurvan doctor` | os, uefi, root-fs, rollback, update, boot (Limine), pacman, snapper, hyprland, quickshell: pass |
 | `snapper list` | snapshot "simurvan: fresh install" |
 | `MOD+Return` / `MOD+Space` / `MOD+/` | terminal / launcher / key sheet |
 | `Alt+Shift` | switch keyboard us / ir |
 | `simurvan theme check` | chini: ok, lajvard: ok |
 
-Report anything else as an issue with `simurvan doctor` output and
-`/var/log/archinstall/install.log`.
+Report anything else as an issue with the `simurvan doctor` output and what
+the installer printed (its last screen names the step that stopped).
 
 ## Known limits (alpha)
 
@@ -72,6 +72,20 @@ Report anything else as an issue with `simurvan doctor` output and
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.
 
-## Planned: Simurvan's own installer (ADR 0022)
+## Simurvan's own installer (ADR 0022)
 
-ROADMAP phase 1B replaces `simurvan-install` and archinstall with a Rust installer (terminal interface on tty1, `--answers` for unattended installs) that installs Limine (ADR 0021). Until then this page describes the ISO as it is.
+The ISO starts `simurvan-install` on tty1: it checks the network against the
+snapshot's servers (netcheck), then runs `simurvan-installer`, a terminal
+interface in Rust: *Simurvan* (checks), *Where* (the disk; the USB stick and
+busy disks are never offered), *You* (user, computer name, time zone,
+keyboard), *Look again* (everything that will be erased and written; type the
+disk's path to begin), *Installing*. It partitions (1 GiB ESP + btrfs with
+`@ @home @snapshots @log @pkg`), installs Arch as of the snapshot day and
+Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
+verifies the result before offering the reboot.
+
+Unattended: `simurvan-install --answers FILE` (`DISK`, `USERNAME`,
+`PASSWORD`, `HOSTNAME`, `TIMEZONE`, `KEYMAP`, and `ERASE` repeating `DISK`);
+`--plan FILE` shows what it would do and changes nothing. The ISO
+end-to-end test drives the interface to its last screen (screenshots in the
+`e2e/iso-<run>` branch, `shots/installer-*.png`), then installs unattended.

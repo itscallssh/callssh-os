@@ -54,16 +54,17 @@ ticked.
 
 ### Phase 1A: Limine boot loader (ADR 0021)
 
-UEFI x86_64. Done when every item is ticked with its test green in CI; until
-then installed systems keep systemd-boot and ADR 0010.
+UEFI x86_64. Done when every item is ticked with its test green in CI. Since
+2026-11-30 the ISO installs Limine; machines installed before keep
+systemd-boot and ADR 0010 until the migration item is done.
 
 - [x] Architecture and ADR (0021; supersedes 0010 once this list is done)
-- [ ] Verify on OVMF that the pinned Limine consumes `LoaderEntryOneShot` once and honours `LoaderEntryDefault` with no `default_entry` (the trial boot rests on it)
+- [x] Verify on OVMF that the pinned Limine consumes `LoaderEntryOneShot` once and honours `LoaderEntryDefault` with no `default_entry` (the trial boot rests on it): tests/limine/probe.sh, 10/10 (run 46325821628)
 - [ ] Limine pinned through the snapshot (12.11.1-1 on 2026/11/28); doctor and the build refuse another version than the snapshot's
 - [ ] `simurvan-system::limine`: config writer and validator, ESP checks (mounted, FAT clean, free space), efivarfs Loader* variables, EFI binary install/update, unit tests with failure injection
-- [ ] ESP layout: `/EFI/simurvan/BOOTX64.EFI` + firmware entry, `/EFI/BOOT/BOOTX64.EFI`, `/limine/limine.conf`, slots `/simurvan/slot-a`, `slot-b`
-- [ ] Kernel and initramfs: previous kernel kept in a slot before every update; nothing the default entry boots is overwritten in place
-- [ ] Update and recovery on Limine: slot armed before pacman, trial boot of a new kernel (one-shot + `panic=10 rd.shell=0 rd.emergency=reboot`), `simurvan-boot-check` blesses it, a failed trial is recorded and reported
+- [x] ESP layout: `/EFI/simurvan/BOOTX64.EFI` + firmware entry, `/EFI/BOOT/BOOTX64.EFI`, `/limine/limine.conf`, slots `/simurvan/slot-a`, `slot-b` (ISO E2E boot 1)
+- [x] Kernel and initramfs: previous kernel kept in a slot before every update; nothing the default entry boots is overwritten in place (ISO E2E J, K)
+- [x] Update and recovery on Limine: slot armed before pacman, trial boot of a new kernel (one-shot + `panic=10 rd.shell=0 rd.emergency=reboot`), `simurvan-boot-check` blesses it, a failed trial is recorded and reported (ISO E2E J, K, M, N; unit tests; doctor)
 - [ ] Limine binary updated in two steps (primary, then the removable copy after a blessed boot)
 - [ ] `layout.rs`, `update.rs` health check and `boot.rs` read Limine's config instead of `loader/entries`
 - [ ] Doctor: binary hashes, firmware entry, config parses and names existing files, slots complete, default names a real entry, ESP space, failed trial
@@ -76,20 +77,21 @@ then installed systems keep systemd-boot and ADR 0010.
 The ISO, written to a USB stick, boots and starts the installer; the
 installed disk boots Simurvan through Limine. Clean install on a whole disk;
 no dual boot claimed. Depends on phase 1A's `simurvan-system::limine`.
-Until done, the ISO keeps `simurvan-install` with archinstall (ADR 0007).
+Since 2026-11-30 the ISO runs this installer (archinstall is gone); the
+open items below are what is still missing.
 
 - [x] Architecture and ADR (0022; supersedes 0007 once this list is done)
 - [ ] `simurvan-install-core`: typed plan, steps through `Exec`, resumable journal, unit tests against fakes
 - [ ] Hardware preflight: UEFI, x86_64, memory, network (netcheck), clock
-- [ ] Disk discovery: whole disks only; the boot USB, mounted, swap and device-mapper devices never offered; path, model, serial, size, partitions shown
-- [ ] Partitioning: GPT, ESP 1 GiB FAT32, btrfs with `@`, `@home`, `@snapshots`, `@log`, `@pkg`, mounted by name; erasing only after the disk path is typed back
-- [ ] Base system: pacstrap from the snapshot, packages downloaded ahead (ADR 0019), mkinitcpio
-- [ ] Limine installed by `simurvan-system::limine` (ADR 0021)
-- [ ] System and user: hostname, locale, time zone, keyboard, user with sudo, greetd, simurvan repository, keyring and package, snapper, first snapshot
-- [ ] Post-install verification before the reboot is offered
+- [x] Disk discovery: whole disks only; the boot USB, mounted, swap and device-mapper devices never offered; path, model, serial, size, partitions shown
+- [x] Partitioning: GPT, ESP 1 GiB FAT32, btrfs with `@`, `@home`, `@snapshots`, `@log`, `@pkg`, mounted by name; erasing only after the disk path is typed back
+- [x] Base system: pacstrap from the snapshot, packages downloaded ahead (ADR 0019), mkinitcpio
+- [x] Limine installed by `simurvan-system::limine` (ADR 0021)
+- [x] System and user: hostname, locale, time zone, keyboard, user with sudo, greetd, simurvan repository, keyring and package, snapper, first snapshot
+- [x] Post-install verification before the reboot is offered
 - [ ] Terminal interface of Simurvan's own (Libron, Chini, own wording and flow), started on tty1 of the ISO; `--answers` for unattended installs
 - [ ] Interrupted and failed installs: I/O error, full disk, lost mount, power cut mid-install; a re-run on the same disk succeeds
-- [ ] ISO integration: the installer replaces `simurvan-install` and archinstall
+- [x] ISO integration: the installer replaces `simurvan-install` and archinstall (PR #44; ISO E2E run 46327749170: install, 5 boots, PASS)
 - [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run
 
 ## Phase 0 checklist

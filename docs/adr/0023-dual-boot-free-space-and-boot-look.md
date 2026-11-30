@@ -68,13 +68,16 @@ draw the menu; with `timeout: 0` the menu is skipped entirely.
    0021 are unchanged). With another system present the menu waits
    **5 seconds**; with none, `timeout: 0` as before.
 4. **Simurvan's look in Limine.** The config always carries Simurvan's
-   look: the branding *Simurvan* in cobalt, the help line hidden, the Chini
-   colours for the text, a wallpaper of Simurvan's name in Libron
+   look: the branding *Simurvan* in cobalt (the menu's small header line;
+   it stays as written so configs written since #50 stay valid), the help line hidden, the Chini
+   colours for the text, a wallpaper of Simurvan's name in Libron, set in
+   spaced capitals as **SIMURVAN** (amended 2026-11-30 at Saman's request)
    (`/limine/simurvan.png`, centered on the milk-glaze backdrop) and
    `terse: yes`. The config's validator accepts exactly these options and
    checks the wallpaper exists.
 5. **Simurvan's name while booting:** a Plymouth theme of our own
-   (`simurvan`), Simurvan's name in Libron with a slow turquoise light
+   (`simurvan`), Simurvan's name in Libron, the same spaced capitals
+   **SIMURVAN** as the wallpaper, with a slow turquoise light
    moving through it, from the initramfs until the login screen takes the
    screen (`splash` on the kernel command line, the `plymouth` hook in
    mkinitcpio, the greeter started after `plymouth-quit-wait.service`).

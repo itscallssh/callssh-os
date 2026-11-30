@@ -196,6 +196,13 @@ login_screen() {
     local gid i
     grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet loglevel=3' /boot/limine/limine.conf &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
+    # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
+    # partition, and the config written again unchanged (no other system).
+    grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
+        cmp -s /boot/limine/simurvan.png /usr/share/simurvan/boot/limine.png &&
+        pass "Limine carries Simurvan's look and wallpaper" || fail "Limine look" "$(head -n 20 /boot/limine/limine.conf; ls -la /boot/limine)"
+    out=$(simurvan boot config 2>&1) && grep -q 'Unchanged: Limine.s menu: Simurvan only' <<<"$out" &&
+        pass "simurvan boot config: Simurvan only, unchanged" || fail "simurvan boot config" "$out"
     fc-list ':family=Libron H' family | grep -q 'Libron H' &&
         pass "Libron is installed (the name on the login screen)" || fail "Libron font" "$(fc-list | grep -i libron)"
     systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&

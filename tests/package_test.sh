@@ -69,7 +69,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/lib/simurvan/setup-user /usr/lib/simurvan/firstboot \
     /usr/share/simurvan/hypr/simurvan.lua /usr/share/simurvan/shell/shell.qml \
     /usr/share/simurvan/themes/chini.json /usr/share/simurvan/themes/lajvard.json \
-    /usr/share/simurvan/skel/hypr/hyprland.lua; do
+    /usr/share/simurvan/skel/hypr/hyprland.lua /usr/share/simurvan/boot/limine.png; do
     check "ships $f" test -f "$f"
 done
 check "setup-user is executable" test -x /usr/lib/simurvan/setup-user

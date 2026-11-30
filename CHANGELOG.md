@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0023; phase 1C)
+- Limine's menu carries Simurvan's look (branding, Chini colours, a wallpaper of the name in Libron on the EFI partition) and lists the other systems found on every EFI partition after Simurvan's entries: Windows Boot Manager and other EFI loaders, chainloaded by partition GUID, never written to. With another system present the menu waits 5 s; with none it stays hidden. Each entry says what it is (`comment`). `simurvan boot config` writes the menu again (a Windows installed later shows up). The config's validator accepts exactly these options.
+
 ### Added (ADR 0021, 0022; phase 1A/1B)
 - Limine is the boot loader of new installs: one static config, two fallback slots chosen through `LoaderEntryDefault`, a trial boot for a new kernel or initramfs (`LoaderEntryOneShot`, confirmed by `simurvan-boot-check`), doctor's boot check. The Limine behaviour this rests on is checked on OVMF (`tests/limine/probe.sh`).
 - `simurvan-installer`: Simurvan's own installer on the ISO (terminal interface; `--answers`, `--plan`); archinstall is gone. The ISO end-to-end test installs with it and boots through Limine five times (power cut, trial boot included), with screenshots of the interface.

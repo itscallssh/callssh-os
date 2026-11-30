@@ -176,7 +176,7 @@ fn image_name(rel: &str) -> String {
 
 /// Whether the fallback is the default entry now.
 pub fn is_armed<E: Exec>(m: &Machine<E>) -> bool {
-    m.path(ARMED).exists()
+    m.path(ARMED).exists() || crate::limine::is_armed(m)
 }
 
 /// The id of the armed fallback entry, if any.
@@ -195,6 +195,10 @@ pub fn armed_id<E: Exec>(m: &Machine<E>) -> Option<String> {
 /// Fails when a copy, the entry or `bootctl` fails; the update must then
 /// not start (the default entry is still the normal one, or is set back).
 pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
+    // Limine machines (ADR 0021) have slots instead.
+    if crate::limine::active(m) {
+        return crate::limine::arm(m);
+    }
     let Some(normal) = normal_entry(m) else {
         return Ok(false);
     };
@@ -280,7 +284,10 @@ fn prune(dir: &Path, entries: &Path, keep: &std::collections::BTreeSet<String>, 
 /// Fails when `bootctl` fails; the fallback then stays the default, which
 /// still boots (the kernel from before the update).
 pub fn disarm<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
-    if !is_armed(m) {
+    if crate::limine::is_armed(m) {
+        return crate::limine::disarm(m);
+    }
+    if !m.path(ARMED).exists() {
         return Ok(());
     }
     m.exec.output("bootctl", &["set-default", ""])?;

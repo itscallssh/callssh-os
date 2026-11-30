@@ -57,6 +57,7 @@ qkk=$(pacman -Qkk simurvan 2>&1)
 check "every file is as packaged" pacman -Qkk simurvan || true
 grep -q 'simurvan: [0-9]* total files, 0 altered files' <<<"$qkk" || printf '%s\n' "$qkk"
 for f in /usr/lib/systemd/system/simurvan-update-recover.service \
+    /usr/lib/systemd/system/simurvan-boot-check.service \
     /usr/lib/systemd/system/simurvan-firstboot.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /etc/snapper/filters/simurvan.txt \
@@ -75,6 +76,7 @@ check "the login launcher and session are executable" test -x /usr/lib/simurvan/
 check "ships the pacman.conf section writer" test -x /usr/lib/simurvan/pacman-repo.sh
 check "with its repo.conf" test -f /usr/lib/simurvan/repo.conf
 check "the recovery service is enabled" test -L /etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service
+check "the boot check is enabled (ADR 0021)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-boot-check.service
 check "the hook runs the packaged binary" grep -qx 'Exec = /usr/bin/simurvan boot backup' /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook
 check "the sealed files match their manifest" bash -c 'cd /usr/share/simurvan && sha256sum -c --quiet MANIFEST.sha256'
 check "the manifest does not list itself" bash -c '! grep -q MANIFEST /usr/share/simurvan/MANIFEST.sha256'

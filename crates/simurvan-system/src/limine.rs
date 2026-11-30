@@ -39,6 +39,16 @@ pub const ENTRY_CURRENT: &str = "simurvan";
 pub const ENTRY_PREVIOUS_A: &str = "simurvan-previous-a";
 pub const ENTRY_PREVIOUS_B: &str = "simurvan-previous-b";
 pub const ENTRY_FALLBACK: &str = "simurvan-fallback-initramfs";
+/// The current kernel with [`TRIAL_ARGS`]: what a new kernel's first boot
+/// starts, once (`LoaderEntryOneShot`).
+pub const ENTRY_TRIAL: &str = "simurvan-trial";
+/// Present while a slot is the default for an update; holds its entry.
+pub const ARMED: &str = "simurvan/armed";
+/// Present while a new kernel waits for its trial boot to be confirmed.
+pub const TRIAL: &str = "simurvan/trial";
+/// Left by a trial that did not reach the boot check: the machine runs the
+/// previous kernel; doctor and `simurvan status` report it.
+pub const TRIAL_FAILED: &str = "simurvan/trial-failed";
 /// Added to the command line of a kernel's first, trial boot (ADR 0021
 /// decision 6): a panic or a failed initramfs reboots instead of waiting.
 pub const TRIAL_ARGS: &str = "panic=10 rd.shell=0 rd.emergency=reboot";
@@ -103,7 +113,7 @@ impl KernelFiles {
             .collect()
     }
     /// Every file, in slot order (kernel, microcode, initramfs).
-    fn all(&self) -> Vec<&str> {
+    pub(crate) fn all(&self) -> Vec<&str> {
         let mut v = vec![self.kernel.as_str()];
         v.extend(self.ucode.as_deref());
         v.push(&self.initramfs);
@@ -130,6 +140,12 @@ pub fn standard(files: &KernelFiles, cmdline: &str) -> Config {
         slot(ENTRY_PREVIOUS_A, SLOT_A),
         slot(ENTRY_PREVIOUS_B, SLOT_B),
     ];
+    entries.push(Entry {
+        title: ENTRY_TRIAL.into(),
+        kernel: files.kernel.clone(),
+        modules: files.modules("", &files.initramfs),
+        cmdline: format!("{cmdline} {TRIAL_ARGS}"),
+    });
     if let Some(fb) = &files.fallback_initramfs {
         entries.push(Entry {
             title: ENTRY_FALLBACK.into(),
@@ -622,6 +638,203 @@ pub fn slot_need(esp: &Path, slot: &str, src: &Path, files: &KernelFiles) -> Res
     Ok(need)
 }
 
+/// Whether this machine boots through Limine (its config is on the ESP).
+pub fn active<E: Exec>(m: &Machine<E>) -> bool {
+    m.path(ESP).join(CONFIG).is_file()
+}
+
+/// The kernel files the current entry boots, as slot file names.
+///
+/// # Errors
+///
+/// Fails when the config has no current entry, or it names files outside
+/// the top of the ESP or more than one microcode image.
+pub fn current_files(c: &Config) -> Result<KernelFiles, Error> {
+    let e = c
+        .entry(ENTRY_CURRENT)
+        .ok_or_else(|| Error::Invalid(format!("{CONFIG} has no `{ENTRY_CURRENT}` entry")))?;
+    let top = |f: &str| {
+        if f.contains('/') {
+            Err(Error::Invalid(format!(
+                "{CONFIG}: `{f}` is not at the top of the EFI partition"
+            )))
+        } else {
+            Ok(f.to_owned())
+        }
+    };
+    let (initramfs, ucode) = match e.modules.as_slice() {
+        [i] => (top(i)?, None),
+        [u, i] => (top(i)?, Some(top(u)?)),
+        _ => {
+            return Err(Error::Invalid(format!(
+                "{CONFIG}: `{ENTRY_CURRENT}` needs an initramfs and at most one microcode image"
+            )));
+        }
+    };
+    let fallback = c
+        .entry(ENTRY_FALLBACK)
+        .and_then(|f| f.modules.last().cloned());
+    Ok(KernelFiles {
+        kernel: top(&e.kernel)?,
+        ucode,
+        initramfs,
+        fallback_initramfs: fallback,
+    })
+}
+
+/// Before an update: copy the running kernel into the slot that is not the
+/// default and make that slot the default, so an update cut off half way
+/// boots the kernel from before it (ADR 0021 decision 5). Returns `false`
+/// when the machine does not boot through Limine.
+///
+/// # Errors
+///
+/// Fails, leaving the default as it was, when the ESP is not mounted, not
+/// FAT, read-only or too full, or a copy does not verify.
+pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
+    if !active(m) {
+        return Ok(false);
+    }
+    let esp = m.path(ESP);
+    let cfg = read_config(m)?;
+    let files = current_files(&cfg)?;
+    let vars = EfiVars::of(m);
+    let (slot, entry) = spare_slot(&vars);
+    let need = slot_need(&esp, slot, &esp, &files)?;
+    esp_check(m, need + (16 << 20))?;
+    fill_slot(&esp, slot, &esp, &files)?;
+    slot_ok(&esp, slot).map_err(Error::Invalid)?;
+    if cfg.entry(entry).is_none() {
+        return Err(Error::Invalid(format!("{CONFIG} has no `{entry}` entry")));
+    }
+    vars.set(&m.exec, "LoaderEntryDefault", entry)?;
+    // A trial still pending from an earlier update is for the kernel this
+    // update is about to replace: the slot just filled holds that kernel,
+    // and booting it as a one-shot while pacman rewrites it could start a
+    // half-written one. The end of this update decides afresh.
+    vars.remove(&m.exec, "LoaderEntryOneShot")?;
+    let trial = esp.join(TRIAL);
+    if trial.exists() {
+        std::fs::remove_file(&trial).map_err(io_err(&trial))?;
+    }
+    crate::write_atomic(&esp.join(ARMED), format!("{entry}\n").as_bytes())?;
+    Ok(true)
+}
+
+/// Whether a slot is the default for an update now.
+pub fn is_armed<E: Exec>(m: &Machine<E>) -> bool {
+    m.path(ESP).join(ARMED).exists()
+}
+
+fn slot_of(entry: &str) -> Option<&'static str> {
+    match entry {
+        ENTRY_PREVIOUS_A => Some(SLOT_A),
+        ENTRY_PREVIOUS_B => Some(SLOT_B),
+        _ => None,
+    }
+}
+
+/// After an update, verified or undone. If the kernel the machine will boot
+/// is the one in the armed slot (nothing changed, or the undo put it back),
+/// the default goes back to the current entry. If it is a new kernel, its
+/// first boot is a trial (ADR 0021 decision 6): the slot stays the default,
+/// `LoaderEntryOneShot` names [`ENTRY_TRIAL`] for one boot, and
+/// [`boot_check`] confirms it once it has booted.
+///
+/// # Errors
+///
+/// Fails when a variable or marker cannot be written; the slot (the kernel
+/// from before the update) then stays the default, which still boots.
+pub fn disarm<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let esp = m.path(ESP);
+    let armed = esp.join(ARMED);
+    let Ok(entry) = std::fs::read_to_string(&armed) else {
+        return Ok(());
+    };
+    let entry = entry.trim().to_owned();
+    let vars = EfiVars::of(m);
+    let changed = match (
+        slot_of(&entry),
+        read_config(m).and_then(|c| current_files(&c)),
+    ) {
+        (Some(slot), Ok(files)) => files
+            .all()
+            .iter()
+            .any(|f| !crate::boot::same_file(&esp.join(f), &esp.join(slot).join(f))),
+        _ => false,
+    };
+    if changed {
+        vars.set(&m.exec, "LoaderEntryOneShot", ENTRY_TRIAL)?;
+        crate::write_atomic(&esp.join(TRIAL), format!("{entry}\n").as_bytes())?;
+    } else {
+        vars.remove(&m.exec, "LoaderEntryDefault")?;
+    }
+    std::fs::remove_file(&armed).map_err(io_err(&armed))?;
+    crate::boot::sync_dir(&esp.join("simurvan"))
+}
+
+/// What [`boot_check`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// No trial pending.
+    Nothing,
+    /// The new kernel booted (as the trial): it is the default now.
+    Blessed,
+    /// A trial was pending but this boot is not it: the new kernel did not
+    /// boot. The previous kernel stays the default.
+    Failed { booted: String },
+}
+
+/// Run once per boot, after the system came up (`simurvan-boot-check`):
+/// confirms a new kernel whose trial boot reached this point.
+///
+/// # Errors
+///
+/// Fails when a variable or marker cannot be changed.
+pub fn boot_check<E: Exec>(m: &Machine<E>) -> Result<Check, Error> {
+    let esp = m.path(ESP);
+    let trial = esp.join(TRIAL);
+    if !trial.exists() {
+        return Ok(Check::Nothing);
+    }
+    let vars = EfiVars::of(m);
+    let booted = vars.get("LoaderEntrySelected").unwrap_or_default();
+    if booted == ENTRY_TRIAL {
+        vars.remove(&m.exec, "LoaderEntryDefault")?;
+        vars.remove(&m.exec, "LoaderEntryOneShot")?;
+        std::fs::remove_file(&trial).map_err(io_err(&trial))?;
+        crate::boot::sync_dir(&esp.join("simurvan"))?;
+        return Ok(Check::Blessed);
+    }
+    let failed = esp.join(TRIAL_FAILED);
+    crate::write_atomic(
+        &failed,
+        format!("booted {booted} instead of {ENTRY_TRIAL}\n").as_bytes(),
+    )?;
+    std::fs::remove_file(&trial).map_err(io_err(&trial))?;
+    crate::boot::sync_dir(&esp.join("simurvan"))?;
+    Ok(Check::Failed { booted })
+}
+
+/// Files every entry of the config names, as `(entry, file)`, for the
+/// update's health check.
+pub fn entry_files(esp: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(esp.join(CONFIG)) else {
+        return Vec::new();
+    };
+    let Ok(c) = Config::parse(&text) else {
+        return vec![(CONFIG.to_owned(), CONFIG.to_owned() + " (does not parse)")];
+    };
+    c.entries
+        .iter()
+        .flat_map(|e| {
+            std::iter::once(&e.kernel)
+                .chain(&e.modules)
+                .map(|f| (e.title.clone(), f.clone()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,7 +866,9 @@ mod tests {
     #[test]
     fn standard_config_renders_and_reads_back() {
         let c = standard(&files(), "root=UUID=x rw rootflags=subvol=@ quiet");
-        assert_eq!(c.entries.len(), 4);
+        assert_eq!(c.entries.len(), 5);
+        assert_eq!(c.entries[3].title, ENTRY_TRIAL);
+        assert!(c.entries[3].cmdline.ends_with(TRIAL_ARGS));
         assert_eq!(c.entries[0].title, ENTRY_CURRENT);
         assert_eq!(c.entries[1].kernel, "simurvan/slot-a/vmlinuz-linux");
         assert_eq!(
@@ -664,7 +879,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            c.entries[3].modules,
+            c.entries[4].modules,
             vec!["intel-ucode.img", "initramfs-linux-fallback.img"]
         );
         let text = c.render();
@@ -898,5 +1113,199 @@ mod tests {
             esp_check(&m(t.path(), full), 300 << 20),
             Err(Error::NoSpace(_))
         ));
+    }
+
+    /// A Limine machine: ESP with a kernel, both slots, the standard config,
+    /// efivarfs.
+    fn limine_machine(t: &Path, s: Script) -> Machine<Script> {
+        let esp = esp_with_kernel(t);
+        assert!(std::fs::create_dir_all(t.join("sys/firmware/efi/efivars")).is_ok());
+        for slot in [SLOT_A, SLOT_B] {
+            assert!(fill_slot(&esp, slot, &esp, &files()).is_ok());
+        }
+        let mm = m(t, s);
+        assert!(write_config(&mm, &standard(&files(), "root=UUID=x rw quiet")).is_ok());
+        mm
+    }
+    const FIND: &str = "findmnt -n -o SOURCE,FSTYPE,OPTIONS --mountpoint /boot";
+    const DF: &str = "df -B1 --output=avail /boot";
+    fn var(t: &Path, name: &str) -> PathBuf {
+        t.join(format!("sys/firmware/efi/efivars/{name}-{LOADER_GUID}"))
+    }
+
+    #[test]
+    fn an_update_that_changes_the_kernel_ends_in_a_trial_then_a_blessing() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        let v = EfiVars::of(&mm);
+        assert_eq!(
+            v.get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_A)
+        );
+        assert!(is_armed(&mm));
+        // pacman installs a new kernel.
+        assert!(std::fs::write(esp.join("vmlinuz-linux"), "K2").is_ok());
+        assert!(disarm(&mm).is_ok());
+        assert!(!is_armed(&mm));
+        assert_eq!(
+            v.get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_A),
+            "the old kernel stays the default"
+        );
+        assert_eq!(v.get("LoaderEntryOneShot").as_deref(), Some(ENTRY_TRIAL));
+        // Limine consumed the one-shot and booted the trial; it came up.
+        assert!(std::fs::remove_file(var(t.path(), "LoaderEntryOneShot")).is_ok());
+        assert!(
+            std::fs::write(
+                var(t.path(), "LoaderEntrySelected"),
+                [
+                    &[6u8, 0, 0, 0][..],
+                    &ENTRY_TRIAL
+                        .encode_utf16()
+                        .chain([0])
+                        .flat_map(u16::to_le_bytes)
+                        .collect::<Vec<u8>>()
+                ]
+                .concat()
+            )
+            .is_ok()
+        );
+        assert_eq!(boot_check(&mm).ok(), Some(Check::Blessed));
+        assert_eq!(v.get("LoaderEntryDefault"), None);
+        assert_eq!(boot_check(&mm).ok(), Some(Check::Nothing));
+    }
+
+    #[test]
+    fn a_trial_that_did_not_boot_leaves_the_previous_kernel_and_says_so() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join("initramfs-linux.img"), "broken").is_ok());
+        assert!(disarm(&mm).is_ok());
+        // The trial panicked; the firmware came back through the default.
+        assert!(
+            std::fs::write(
+                var(t.path(), "LoaderEntrySelected"),
+                [
+                    &[6u8, 0, 0, 0][..],
+                    &ENTRY_PREVIOUS_A
+                        .encode_utf16()
+                        .chain([0])
+                        .flat_map(u16::to_le_bytes)
+                        .collect::<Vec<u8>>()
+                ]
+                .concat()
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            boot_check(&mm).ok(),
+            Some(Check::Failed {
+                booted: ENTRY_PREVIOUS_A.into()
+            })
+        );
+        assert!(esp.join(TRIAL_FAILED).exists());
+        assert_eq!(
+            EfiVars::of(&mm).get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_A)
+        );
+    }
+
+    #[test]
+    fn a_new_update_cancels_a_pending_trial_before_pacman_runs() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join("vmlinuz-linux"), "K2").is_ok());
+        assert!(disarm(&mm).is_ok());
+        assert!(esp.join(TRIAL).exists());
+        // Another update before any reboot: the trial of K2 is called off,
+        // K2 goes into the other slot and becomes the default.
+        assert_eq!(arm(&mm).ok(), Some(true));
+        let v = EfiVars::of(&mm);
+        assert_eq!(v.get("LoaderEntryOneShot"), None);
+        assert!(!esp.join(TRIAL).exists());
+        assert_eq!(
+            v.get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_B)
+        );
+        assert_eq!(slot_ok(&esp, SLOT_B), Ok(()));
+        assert!(crate::boot::same_file(
+            &esp.join("vmlinuz-linux"),
+            &esp.join(SLOT_B).join("vmlinuz-linux")
+        ));
+    }
+
+    #[test]
+    fn an_undone_update_simply_goes_back_to_the_current_entry() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        assert_eq!(arm(&mm).ok(), Some(true));
+        // Kernel unchanged (or put back by the undo).
+        assert!(disarm(&mm).is_ok());
+        let v = EfiVars::of(&mm);
+        assert_eq!(v.get("LoaderEntryDefault"), None);
+        assert_eq!(v.get("LoaderEntryOneShot"), None);
+        assert!(!t.path().join("boot").join(TRIAL).exists());
+        // Next update uses the other slot? No: the default is unset, so slot A again.
+        assert_eq!(spare_slot(&v), (SLOT_A, ENTRY_PREVIOUS_A));
+    }
+
+    #[test]
+    fn arm_refuses_a_full_or_missing_esp_and_changes_nothing() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n1000\n");
+        let mm = limine_machine(t.path(), s);
+        // A new kernel needs copying into slot A, and there is no room.
+        assert!(std::fs::write(t.path().join("boot/vmlinuz-linux"), "K-new-and-bigger").is_ok());
+        assert!(matches!(arm(&mm), Err(Error::NoSpace(_))));
+        assert_eq!(EfiVars::of(&mm).get("LoaderEntryDefault"), None);
+        assert!(!is_armed(&mm));
+        let s = Script::default().fail(FIND, "");
+        let mm = Machine {
+            root: t.path().to_owned(),
+            exec: s,
+        };
+        assert!(matches!(arm(&mm), Err(Error::Layout(_))));
+    }
+
+    #[test]
+    fn health_lists_every_file_the_config_names() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let _mm = limine_machine(t.path(), Script::default());
+        let f = entry_files(&t.path().join("boot"));
+        assert!(f.contains(&(
+            ENTRY_PREVIOUS_B.to_owned(),
+            "simurvan/slot-b/initramfs-linux.img".to_owned()
+        )));
+        assert!(f.contains(&(ENTRY_TRIAL.to_owned(), "vmlinuz-linux".to_owned())));
+        assert_eq!(current_files(&standard(&files(), "q")).ok(), Some(files()));
     }
 }

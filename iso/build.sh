@@ -35,9 +35,17 @@ command -v mkarchiso >/dev/null || die "install archiso first: pacman -S archiso
 if [[ -z $BIN ]]; then
     command -v cargo >/dev/null || die "no cargo; install rust or pass --bin"
     say "building simurvan (release)"
-    cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p simurvan-cli
+    cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p simurvan-cli -p simurvan-installer
     BIN="${CARGO_TARGET_DIR:-$ROOT/target}/release/simurvan"
 fi
+# Simurvan's installer (ADR 0022), built with simurvan.
+INSTALLER=${INSTALLER:-$(dirname -- "$BIN")/simurvan-installer}
+if [[ ! -x $INSTALLER ]]; then
+    command -v cargo >/dev/null || die "no simurvan-installer next to $BIN and no cargo to build it"
+    cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p simurvan-installer
+    INSTALLER="${CARGO_TARGET_DIR:-$ROOT/target}/release/simurvan-installer"
+fi
+[[ -x $INSTALLER ]] || die "simurvan-installer binary not found at $INSTALLER"
 [[ -x $BIN ]] || die "simurvan binary not found at $BIN"
 file -b "$BIN" | grep -q 'x86-64' || die "$BIN is not an x86-64 binary"
 
@@ -48,6 +56,7 @@ P="$WORK/profile"
 cp -r /usr/share/archiso/configs/releng "$P"
 cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
+install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 
 S="$P/airootfs/usr/local/share/simurvan"
 install -d "$S/packages" "$S/pkgs" "$S/rootfs"

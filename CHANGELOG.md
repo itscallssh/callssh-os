@@ -5,6 +5,10 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- The previous kernel's slot (ADR 0021) no longer reboots itself. At boot, `simurvan recover` rebooted whenever the running kernel's modules were a kept copy, so the slot left itself 7 s after starting and the normal entry booted again: the fallback for a broken new kernel did not hold. Recovery now reboots only when the running kernel has no modules on disk at all; after an update, a kept copy still says "reboot when convenient". Found by the ISO end-to-end test's boot 11, which now logs Limine and the kernel on the serial port.
+- Live ISO: `systemd-vconsole-setup` no longer fails at boot. Arch's kernel deferred fbcon's take-over until the root login on tty1, when udev reran the console setup and `loadkeys` hit tty1 mid-hangup (EIO). Every archiso boot entry now passes `fbcon=nodefer`; `iso/build.sh` refuses an entry without it, and the ISO end-to-end test checks the live command line.
+
 ### Added (ADR 0023; phase 1C)
 - Limine's menu carries Simurvan's look (branding, Chini colours, a wallpaper of the name in Libron on the EFI partition) and lists the other systems found on every EFI partition after Simurvan's entries: Windows Boot Manager and other EFI loaders, chainloaded by partition GUID, never written to. With another system present the menu waits 5 s; with none it stays hidden. Each entry says what it is (`comment`). `simurvan boot config` writes the menu again (a Windows installed later shows up). The config's validator accepts exactly these options.
 

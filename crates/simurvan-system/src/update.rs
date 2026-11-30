@@ -25,6 +25,7 @@
 
 use crate::journal::{self, Entry, Phase};
 use crate::{Error, Exec, Machine, boot, fallback, layout, snapper};
+use std::path::PathBuf;
 
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,19 +124,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         return Err(Error::NotRoot);
     }
     let _lock = lock(m)?;
-    if let Some(j) = read_journal(m)?
-        && !j.phase.is_finished()
-    {
-        return Err(Error::Busy(format!(
-            "an earlier update did not finish (it stopped at: {}). Run `sudo simurvan update --recover` first",
-            j.phase
-        )));
-    }
-    if m.path(PACMAN_LOCK).exists() {
-        return Err(Error::Busy(format!(
-            "pacman is running, or crashed and left {PACMAN_LOCK} behind; remove it only if no pacman is running"
-        )));
-    }
+    ready(m)?;
 
     let mut pacman_args = vec!["-Su"];
     if opts.yes {
@@ -145,7 +134,8 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     if !opts.snapshot {
         sync_databases(m)?;
         download(m)?;
-        return unprotected(m, &pacman_args);
+        let installs = incoming(m)?;
+        return unprotected(m, &pacman_args, &installs);
     }
 
     layout::check(m)?;
@@ -167,6 +157,10 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     // without a signature and the archive down too) stops here, with no
     // snapshot to clean up and nothing changed (ADR 0019).
     download(m)?;
+    // What the transaction installs, while nothing has changed yet: a kept
+    // kernel directory of a release that comes back is moved out of
+    // pacman's way just before it runs (modules::stash_for).
+    let installs = incoming(m)?;
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
     let desktop = present_desktop(m);
@@ -208,15 +202,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     // SNAP_PAC_SKIP).
     let mut skip_snap_pac = vec!["SNAP_PAC_SKIP=y", "pacman"];
     skip_snap_pac.extend(&pacman_args);
-    let code = match m.exec.live("env", &skip_snap_pac) {
-        Ok(code) => code,
-        Err(e) => {
-            // pacman never started, so nothing changed.
-            let _ = fallback::disarm(m);
-            finish(m, &mut j, &format!("stopped: pacman did not start ({e})"));
-            return Err(e);
-        }
-    };
+    let code = pacman_with_kept(m, &mut j, &skip_snap_pac, &installs)?;
 
     settle(
         m,
@@ -228,6 +214,71 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
             before: &before,
         },
     )
+}
+
+/// pacman for the protected update, with the kept kernel directories of
+/// releases it installs again out of its way (see
+/// [`crate::modules::stash_for`]). On an error nothing was changed: the
+/// fallback is off and the journal says why.
+fn pacman_with_kept<E: Exec>(
+    m: &Machine<E>,
+    j: &mut Entry,
+    args: &[&str],
+    installs: &[(String, PathBuf)],
+) -> Result<i32, Error> {
+    if let Err(e) = crate::modules::stash_for(m, installs) {
+        let _ = crate::modules::unstash(m);
+        let _ = fallback::disarm(m);
+        finish(
+            m,
+            j,
+            &format!("stopped: could not move a kept kernel's modules aside ({e})"),
+        );
+        return Err(e);
+    }
+    let ran = m.exec.live("env", args);
+    // Before anything reads the result: a kept directory pacman did not
+    // replace goes back where it was (the undo, if one follows, starts
+    // from the system as pacman left it, kept modules in place).
+    let unstashed = crate::modules::unstash(m);
+    let code = match ran {
+        Ok(code) => code,
+        Err(e) => {
+            // pacman never started, so nothing changed.
+            let _ = fallback::disarm(m);
+            finish(m, j, &format!("stopped: pacman did not start ({e})"));
+            return Err(e);
+        }
+    };
+    if let Err(e) = unstashed {
+        eprintln!(
+            "simurvan: a kept kernel's modules are still in {} ({e}); the next update, or the next blessed boot, puts them back",
+            crate::modules::STASH
+        );
+    }
+    Ok(code)
+}
+
+/// Nothing in the way of an update: no unfinished one, no pacman running;
+/// kept modules an earlier update stopped short of putting back are back.
+fn ready<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    if let Some(j) = read_journal(m)?
+        && !j.phase.is_finished()
+    {
+        return Err(Error::Busy(format!(
+            "an earlier update did not finish (it stopped at: {}). Run `sudo simurvan update --recover` first",
+            j.phase
+        )));
+    }
+    // Kept modules an update stopped short of putting back (a crash
+    // between pacman and the step after it).
+    crate::modules::unstash(m)?;
+    if m.path(PACMAN_LOCK).exists() {
+        return Err(Error::Busy(format!(
+            "pacman is running, or crashed and left {PACMAN_LOCK} behind; remove it only if no pacman is running"
+        )));
+    }
+    Ok(())
 }
 
 /// Tries to sync pacman's databases before giving up.
@@ -293,6 +344,55 @@ fn download<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The packages `pacman -Su` will install, each with its downloaded file,
+/// when a kept kernel directory exists (only then is this needed; see
+/// [`crate::modules::stash_for`]). A package whose file is not found is
+/// listed with the path it would have; reading it fails, which counts as
+/// bringing the release back.
+///
+/// # Errors
+///
+/// Fails when pacman cannot say what it will install; nothing has been
+/// changed then.
+fn incoming<E: Exec>(m: &Machine<E>) -> Result<Vec<(String, PathBuf)>, Error> {
+    if !crate::modules::any_kept(m) {
+        return Ok(Vec::new());
+    }
+    let list = m
+        .exec
+        .output("pacman", &["-Sup", "--print-format", "%n %l"])?;
+    let caches: Vec<String> = m.exec.output("pacman-conf", &["CacheDir"]).map_or_else(
+        |_| vec!["/var/cache/pacman/pkg/".to_owned()],
+        |o| {
+            o.lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        },
+    );
+    let mut out = Vec::new();
+    for line in list.lines() {
+        let Some((name, loc)) = line.trim().split_once(' ') else {
+            continue;
+        };
+        let file = if let Some(local) = loc.strip_prefix("file://") {
+            m.path(local)
+        } else {
+            let base = loc.rsplit('/').next().unwrap_or(loc);
+            caches
+                .iter()
+                .map(|c| m.path(c).join(base))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| {
+                    m.path(&caches.first().cloned().unwrap_or_default())
+                        .join(base)
+                })
+        };
+        out.push((name.to_owned(), file));
+    }
+    Ok(out)
+}
+
 const SNAPSHOT_PKG: &str = "simurvan-snapshot";
 
 fn snapshot_version<E: Exec>(m: &Machine<E>) -> Option<String> {
@@ -341,9 +441,20 @@ fn sync_databases<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
 
 /// The update the user asked to run without snapshots: pacman, then a
 /// report of what is wrong; nothing can be undone.
-fn unprotected<E: Exec>(m: &Machine<E>, pacman_args: &[&str]) -> Result<Outcome, Error> {
+fn unprotected<E: Exec>(
+    m: &Machine<E>,
+    pacman_args: &[&str],
+    installs: &[(String, PathBuf)],
+) -> Result<Outcome, Error> {
     let desktop = present_desktop(m);
-    let code = m.exec.live("pacman", pacman_args)?;
+    if let Err(e) = crate::modules::stash_for(m, installs) {
+        let _ = crate::modules::unstash(m);
+        return Err(e);
+    }
+    let ran = m.exec.live("pacman", pacman_args);
+    let unstashed = crate::modules::unstash(m);
+    let code = ran?;
+    unstashed?;
     if code != 0 {
         return Err(Error::Failed {
             program: "pacman".into(),
@@ -496,7 +607,7 @@ pub fn recover<E: Exec>(m: &Machine<E>) -> Result<Recovery, Error> {
     fallback::disarm(m)?;
     Ok(Recovery {
         action,
-        reboot: reboot_needed(m),
+        reboot: modules_missing(m),
     })
 }
 
@@ -1015,11 +1126,28 @@ fn config_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
     problems
 }
 
-/// The running kernel's modules are gone (it was upgraded): new modules
-/// cannot load until a reboot.
+/// After an update: the running kernel's package is gone (it was
+/// upgraded), so the next boot starts another kernel. Its modules may still
+/// load from a kept copy ([`crate::modules`]), so this asks for a reboot "when
+/// convenient", never forces one.
 fn reboot_needed<E: Exec>(m: &Machine<E>) -> bool {
+    running_release(m).is_some_and(|r| {
+        !m.path(crate::modules::MODULES).join(&r).is_dir() || crate::modules::is_kept(m, &r)
+    })
+}
+
+/// At boot, after recovery: the running kernel has no modules on disk at
+/// all, so the machine cannot load a driver until it reboots. A kept copy
+/// is not missing: it is how the previous kernel's slot runs (ADR 0021),
+/// and rebooting from it would leave the fallback the moment it is used.
+fn modules_missing<E: Exec>(m: &Machine<E>) -> bool {
+    running_release(m).is_some_and(|r| !m.path(crate::modules::MODULES).join(r).is_dir())
+}
+
+fn running_release<E: Exec>(m: &Machine<E>) -> Option<String> {
     std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease"))
-        .is_ok_and(|r| !m.path("/usr/lib/modules").join(r.trim()).is_dir())
+        .ok()
+        .map(|r| r.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -1760,6 +1888,49 @@ mod tests {
         journal_at(r, "version=1\nphase=finished\nresult=ok\n");
         assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
         assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn recovery_on_the_previous_kernels_slot_does_not_reboot() {
+        // The previous kernel's slot runs on its kept modules: its package
+        // is gone, but rebooting would leave the fallback the moment it is
+        // needed (a failed new kernel would then boot again).
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(r, "proc/sys/kernel/osrelease", "6.16.0-arch1-1\n");
+        write(r, "usr/lib/modules/6.16.0-arch1-1/modules.dep", "");
+        write(
+            r,
+            &format!(
+                "usr/lib/modules/6.16.0-arch1-1/{}",
+                crate::modules::KEPT_MARK
+            ),
+            "",
+        );
+        let m = machine(r, Script::default());
+        let rec = recover(&m).ok();
+        assert_eq!(rec.as_ref().map(|r| &r.action), Some(&Recovered::Nothing));
+        assert_eq!(rec.map(|r| r.reboot), Some(false));
+        assert!(
+            reboot_needed(&m),
+            "an update still says: reboot when convenient"
+        );
+    }
+
+    #[test]
+    fn recovery_reboots_when_the_running_kernel_has_no_modules() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(r, "proc/sys/kernel/osrelease", "6.16.0-arch1-1\n");
+        let m = machine(r, Script::default());
+        assert_eq!(recover(&m).ok().map(|r| r.reboot), Some(true));
+    }
+
+    #[test]
+    fn recovery_on_the_installed_kernel_does_not_reboot() {
+        let Some(t) = setup() else { return };
+        let m = machine(t.path(), Script::default());
+        assert_eq!(recover(&m).ok().map(|r| r.reboot), Some(false));
     }
 
     #[test]

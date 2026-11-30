@@ -7,7 +7,8 @@
 #
 #   tests/e2e/iso-x86_64.sh ISO POOL_DIR WORK_DIR
 #
-# POOL_DIR holds the canary packages (make_packages.py --no-qs). Needs:
+# POOL_DIR holds the canary packages (make_packages.py --no-qs) and Arch's
+# linux in two releases (fetch-kernels.sh). Needs:
 # qemu-system-x86 qemu-utils ovmf libarchive-tools util-linux python3, and
 # /dev/kvm for a run of tens of minutes instead of hours. Never touches a
 # real disk: the VM's disk is a file in WORK_DIR.
@@ -48,6 +49,15 @@ cp -r -- "$HERE/../../installer" "$WORK/www/guest/installer"
 # Which repository and key the installed system must use (iso-guest.sh).
 cp -- "$HERE/../../packaging/repo.conf" "$WORK/www/guest/repo.conf"
 cp -- "$POOL"/e2e-canary-*.pkg.tar.gz "$WORK/www/guest/pool/"
+# Arch's linux, two releases, for the real kernel update (fetch-kernels.sh).
+[[ -f $POOL/kernels.env ]] || die "no kernels.env in $POOL (run tests/e2e/fetch-kernels.sh $POOL)"
+# They are served on their own (www/kernels, listed in kernels.list) and
+# go straight onto the installed disk: in guest.tar they would not fit in
+# the live ISO's copy-on-write space, where the tar is first written.
+cp -- "$POOL"/kernels.env "$WORK/www/guest/pool/"
+mkdir -p -- "$WORK/www/kernels"
+cp -- "$POOL"/linux-*.pkg.tar.zst "$POOL"/linux-*.pkg.tar.zst.sig "$WORK/www/kernels/"
+(cd "$WORK/www/kernels" && ls -1 >../kernels.list)
 tar -C "$WORK/www/guest" -cf "$WORK/www/guest.tar" .
 # The password the installer sets, and the login screen test types.
 E2E_PASSWORD=simurvan-e2e
@@ -121,7 +131,8 @@ grep -aq 'ok \[6/12\] Download the packages' "$WORK/install.log" ||
 # Boot 6 is a trial of an initramfs that cannot boot: it must panic and
 # reset by itself (panic=10; -no-reboot ends QEMU), well inside a short
 # limit, and boot 7 checks that the firmware then took the previous slot.
-for n in 1 2 3 4 5 6 7; do
+# Boots 8 to 12: the fix after it, then a real kernel update.
+for n in $(seq 1 12); do
     say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"
     if ((n > 1)) && grep -aq 'E2E-NEXT-BOOT-FAILS' "$WORK/boot$((n - 1)).log"; then
         t0=$SECONDS

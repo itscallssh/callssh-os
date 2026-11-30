@@ -134,6 +134,12 @@ enum BootCmd {
     /// Write Limine's menu again: Simurvan's look, and the other systems on
     /// this machine (Windows installed later shows up; ADR 0023).
     Config,
+    /// Before a transaction that upgrades or removes a kernel: copy every
+    /// installed kernel's modules aside (run by a pacman hook; ADR 0021).
+    ModulesSave,
+    /// After it: put back the modules of a kernel whose package went away,
+    /// for the boot entry that can still start it (run by a pacman hook).
+    ModulesRestore,
 }
 
 #[derive(Debug, Subcommand)]
@@ -233,6 +239,8 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
         Command::Boot(BootCmd::LimineUpdate) => sys_cmds::limine_update(),
         Command::Boot(BootCmd::Config) => sys_cmds::boot_config(),
+        Command::Boot(BootCmd::ModulesSave) => sys_cmds::modules_save(),
+        Command::Boot(BootCmd::ModulesRestore) => sys_cmds::modules_restore(),
     }
 }
 

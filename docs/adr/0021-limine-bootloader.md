@@ -171,3 +171,59 @@ machine can be moved back by reinstalling systemd-boot (`bootctl install`)
 and restoring the snapshot's `/boot` copy, which still contains the
 systemd-boot entries from before the migration; a documented procedure is
 part of phase 1A.
+
+## Amendment (2026-11-30): the previous kernel stays whole, and a failed trial ends
+Found while writing the end-to-end test of a real `linux` package update.
+
+- **The previous kernel's modules are kept.** pacman removes
+  `/usr/lib/modules/<old>` with the old package, so the slot that starts
+  the previous kernel (a failed trial, a cut-off update, the menu) reached
+  the root on its initramfs and then had no modules: no network, no sound,
+  no GPU or USB storage driver. A `PreTransaction` hook on
+  `usr/lib/modules/*/vmlinuz` (`simurvan boot modules-save`, `AbortOnFail`)
+  copies every installed kernel's modules aside (a reflink on btrfs, so no
+  space until files differ); a `PostTransaction` hook
+  (`simurvan boot modules-restore`, before the boot copy) puts back the
+  directory of a kernel whose package went away, without `pkgbase` (it is
+  not an installed kernel: no initramfs is built for it, the health check
+  does not count it) and with `.simurvan-kept`. A kept directory is
+  removed once neither the running kernel nor any kernel image a Limine
+  entry starts is of its release (read from the image's setup header);
+  when an image cannot be read, nothing is removed. `reboot needed` counts
+  a running kernel whose directory is a kept copy.
+- **The fallback is a kernel that booted.** When `LoaderEntryDefault`
+  already names a complete slot (a trial pending, or failed), the next
+  update arms that slot again instead of copying the current entry's files
+  (an untried or failed kernel) into the other one.
+- **A failed trial is answered** by the next kernel that boots as a trial
+  (the boot check removes `trial-failed`), or by a rollback, which puts the
+  snapshot's kernel in `/boot` and clears `LoaderEntryDefault`,
+  `LoaderEntryOneShot`, the trial, the failed trial and the armed slot.
+  Before, doctor's advice (roll back) left the failure on record for good.
+- **A trial armed during a boot is judged by the next boot.** An update
+  cut off while an earlier one's kernel files waited for their trial is
+  undone by the recovery early in the boot that came up through the slot;
+  those untried files are back, so the trial is armed again. The boot
+  check of that same boot ran after the recovery and called it a failed
+  trial (the ISO E2E found it). The trial marker now records the kernel's
+  `boot_id` of the boot that armed it, and the boot check leaves a trial
+  from its own boot alone.
+- **A release that comes back installs.** A kept directory is files no
+  package owns at the paths that release's package has, and pacman checks
+  file conflicts before any hook runs, so installing that release again
+  (after a downgrade away from the running kernel, the update back to it)
+  failed with `exists in filesystem`. The ISO E2E found it. `simurvan
+  update` now reads what the transaction installs while nothing has
+  changed (`pacman -Sup`, then the downloaded file of the kernel's own
+  package, recorded at keep time as `.simurvan-pkgbase`), moves each such
+  directory to `/usr/lib/modules/.simurvan-stash` just before pacman, and
+  after pacman drops it if the release is installed, or puts it back if
+  not. A leftover stash is put back by the next update or blessed boot.
+  A plain `pacman -U`/`-S` of that release, outside `simurvan update`,
+  still meets the conflict; `simurvan update` is the supported way.
+- Tested end to end (ISO E2E, boots 7 to 12): the fix after a failed
+  trial keeps the slot that booted and answers the failure; Arch's own
+  `linux` package replaces the release before it, its first boot is a
+  trial and is confirmed, and the previous kernel's slot then runs with
+  its own modules (the network card's driver loads, `modprobe` works).
+  Removing kept modules once no entry starts their kernel is unit-tested.

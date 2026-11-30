@@ -18,6 +18,12 @@ if [[ $li == systemd-boot* && -n $sel ]]; then
 else
     say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
 fi
+# The live kernel binds its console early (iso/build.sh: fbcon=nodefer).
+if grep -qwE 'fbcon=nodefer' /proc/cmdline; then
+    say "PASS the live kernel binds its console early (fbcon=nodefer)"
+else
+    say "FAIL the live kernel's command line lacks fbcon=nodefer: $(cat /proc/cmdline)"
+fi
 # Nothing on the live system may fail to start (a red FAILED at boot).
 timeout 120 systemctl is-system-running --wait >/dev/null 2>&1
 failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
@@ -26,6 +32,17 @@ if [[ -z $failed ]]; then
 else
     say "FAIL units failed on the live ISO: $(tr '\n' ' ' <<<"$failed")"
     systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40
+    # Everything each failed unit and its children wrote (a helper's own
+    # error, such as loadkeys's, is not in the status lines), with the
+    # kernel's lines around it, on one monotonic clock.
+    while read -r unit _; do
+        [[ -n $unit ]] || continue
+        echo "--- journal of $unit"
+        journalctl -b -u "$unit" -o short-monotonic --no-pager 2>&1 | tail -n 60
+    done <<<"$failed"
+    echo "--- kernel and udev, last 80 lines"
+    journalctl -b -k -o short-monotonic --no-pager 2>&1 | tail -n 80
+    journalctl -b -u systemd-udevd -o short-monotonic --no-pager 2>&1 | tail -n 20
 fi
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
@@ -141,6 +158,15 @@ if ! { findmnt -no FSROOT /mnt | grep -qx /@ && findmnt -no FSROOT /mnt/var/log 
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 tar -xf /root/guest.tar -C /mnt/root/e2e
+# Arch's linux packages for the kernel update test, onto the installed
+# disk directly (too big for the live ISO's copy-on-write space).
+nk=0
+while read -r f; do
+    [[ -n $f ]] || continue
+    curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/kernels/$f" || { say "FAIL fetch $f"; poweroff; }
+    nk=$((nk + 1))
+done < <(curl -fsS --retry 5 "$B/kernels.list")
+((nk >= 4)) || { say "FAIL fetch the kernel packages: $nk of 4 files"; poweroff; }
 install -m644 /mnt/root/e2e/iso-e2e.service /mnt/etc/systemd/system/iso-e2e.service
 ln -sf ../iso-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/iso-e2e.service
 echo "$secs" >/mnt/var/log/e2e/install-seconds

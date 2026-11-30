@@ -56,7 +56,7 @@ pub enum Event {
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
-pub const BASE: [&str; 22] = [
+pub const BASE: [&str; 23] = [
     "base",
     "linux",
     "linux-firmware",
@@ -81,6 +81,10 @@ pub const BASE: [&str; 22] = [
     "pipewire",
     // Real-time scheduling for PipeWire (no crackling under load).
     "rtkit",
+    // The portals Hyprland's does not offer (file chooser, access). Here,
+    // not in base.txt, until the aarch64 lock carries it (the next snapshot
+    // move).
+    "xdg-desktop-portal-gtk",
     "pipewire-alsa",
     "pipewire-pulse",
     "wireplumber",

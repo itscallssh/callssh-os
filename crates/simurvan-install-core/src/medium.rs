@@ -19,6 +19,16 @@
 //! check and unmounted after it; the root image is checked as the copy in
 //! RAM, which is what the live system and the install read.
 //!
+//! One file is not on the medium byte for byte as built: xorriso writes
+//! an El Torito boot information table (`-boot-info-table`, bytes 8 to 63)
+//! into the BIOS boot image ([`BOOT_INFO_TABLE_FILES`]) as it makes the
+//! ISO. For that file the manifest's SHA-256 is of its bytes with those 56
+//! zeroed, and the check also proves the table xorriso wrote: the primary
+//! volume descriptor at sector 16, the file's length, the checksum of
+//! every 32-bit word after the table, and 40 reserved zero bytes. So
+//! every byte of it is still accounted for; only the image's own sector
+//! number is taken as written.
+//!
 //! `simurvan.medium_check=off` on the kernel command line turns the check
 //! off (a developer booting a modified ISO); the verdict then says so, and
 //! the release ISO never sets it.
@@ -50,6 +60,14 @@ pub const BOOTMNT: &str = "/run/archiso/bootmnt";
 pub const RAM_COPY: &str = "/run/archiso/copytoram";
 /// Where the check mounts the medium itself when archiso did not leave it.
 pub const OWN_MOUNT: &str = "/run/simurvan/medium-mnt";
+
+/// Boot images into which xorriso writes an El Torito boot information
+/// table (archiso's `bios.syslinux` boot mode).
+pub const BOOT_INFO_TABLE_FILES: &[&str] = &["boot/syslinux/isolinux.bin"];
+/// Where the boot information table sits in its boot image.
+const BOOT_INFO_TABLE: std::ops::Range<usize> = 8..64;
+/// No boot image is bigger (El Torito's no-emulation load is far smaller).
+const BOOT_IMAGE_MAX: u64 = 1 << 20;
 
 const BUF: usize = 1 << 20;
 
@@ -444,28 +462,17 @@ pub fn check_at<E: Exec>(
     progress(&Verdict::Checking { done, total });
     let mut buf = vec![0u8; BUF];
     for (p, e) in &files {
-        let mut f = match std::fs::File::open(p) {
-            Ok(f) => f,
-            Err(err) => return bad(e, &format!("cannot be read ({err})")),
-        };
-        let mut h = Sha256::new();
-        loop {
-            match f.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    h.update(&buf[..n]);
-                    done += n as u64;
-                    if done - reported >= 64 << 20 {
-                        reported = done;
-                        progress(&Verdict::Checking { done, total });
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(err) => return bad(e, &format!("cannot be read ({err})")),
+        let sum = digest(p, &e.path, Table::Prove, &mut buf, &mut |n| {
+            done += n;
+            if done - reported >= 64 << 20 {
+                reported = done;
+                progress(&Verdict::Checking { done, total });
             }
-        }
-        if h.finalize().as_slice() != e.sha256 {
-            return bad(e, "is not as built (its SHA-256 differs)");
+        });
+        match sum {
+            Ok(sum) if sum == e.sha256 => {}
+            Ok(_) => return bad(e, "is not as built (its SHA-256 differs)"),
+            Err(detail) => return bad(e, &detail),
         }
     }
     Verdict::Good {
@@ -538,6 +545,94 @@ fn verify_signature<E: Exec>(
         .ok_or_else(|| "is not signed by Simurvan's key (no valid signature)".to_owned())
 }
 
+/// What [`digest`] does with a boot image's boot information table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Table {
+    /// Zero it: the tree before the ISO is made, where the table holds
+    /// whatever the boot loader's own build left there.
+    Zero,
+    /// Prove it as xorriso writes it ([`boot_info_table`]), then zero it:
+    /// the medium.
+    Prove,
+}
+
+/// The SHA-256 the manifest carries for the file `rel` at `p`, telling
+/// `read` how many bytes it read as it goes; a boot image with a boot
+/// information table is hashed with the table zeroed ([`Table`]).
+fn digest(
+    p: &Path,
+    rel: &str,
+    table: Table,
+    buf: &mut [u8],
+    read: &mut dyn FnMut(u64),
+) -> Result<[u8; 32], String> {
+    let mut f = std::fs::File::open(p).map_err(|e| format!("cannot be read ({e})"))?;
+    let mut h = Sha256::new();
+    if BOOT_INFO_TABLE_FILES.contains(&rel) {
+        let mut data = Vec::new();
+        (&mut f)
+            .take(BOOT_IMAGE_MAX + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| format!("cannot be read ({e})"))?;
+        if data.len() as u64 > BOOT_IMAGE_MAX {
+            return Err("is too big for a boot image".into());
+        }
+        read(data.len() as u64);
+        if table == Table::Prove {
+            boot_info_table(&data)?;
+        }
+        data.get_mut(BOOT_INFO_TABLE)
+            .ok_or("is too short for a boot image")?
+            .fill(0);
+        h.update(&data);
+        return Ok(h.finalize().into());
+    }
+    loop {
+        match f.read(buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                h.update(&buf[..n]);
+                read(n as u64);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("cannot be read ({e})")),
+        }
+    }
+    Ok(h.finalize().into())
+}
+
+/// The El Torito boot information table in `image`, as xorriso writes it
+/// on the ISO: the primary volume descriptor's sector (16), the image's
+/// own sector, its length in bytes, the sum of its 32-bit little-endian
+/// words from byte 64 on (the last one zero-padded), then 40 zero bytes.
+fn boot_info_table(image: &[u8]) -> Result<(), String> {
+    let t = image
+        .get(BOOT_INFO_TABLE)
+        .ok_or("is too short for a boot image")?;
+    let word = |i: usize| u32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+    let sum = image[BOOT_INFO_TABLE.end..].chunks(4).fold(0u32, |s, c| {
+        let mut w = [0u8; 4];
+        w[..c.len()].copy_from_slice(c);
+        s.wrapping_add(u32::from_le_bytes(w))
+    });
+    let fault = if word(0) != 16 {
+        "names no primary volume descriptor at sector 16"
+    } else if word(4) < 17 {
+        "names a sector for itself inside the ISO's system area"
+    } else if u64::from(word(8)) != image.len() as u64 {
+        "names a length other than its own"
+    } else if word(12) != sum {
+        "has a checksum its bytes do not add up to"
+    } else if t[24..].iter().any(|&b| b != 0) {
+        "has bytes where it must have zeros"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "is not as built: its boot information table {fault}"
+    ))
+}
+
 /// The manifest of the tree at `root`: every regular file but the manifest
 /// and its signature, sorted, in [`Manifest::parse`]'s format.
 ///
@@ -559,18 +654,9 @@ pub fn write_manifest(root: &Path) -> Result<String, String> {
             return Err(format!("{rel}: a name the manifest cannot carry"));
         }
         let p = root.join(&rel);
-        let mut f = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let mut h = Sha256::new();
-        loop {
-            let n = f
-                .read(&mut buf)
-                .map_err(|e| format!("{}: {e}", p.display()))?;
-            if n == 0 {
-                break;
-            }
-            h.update(&buf[..n]);
-        }
-        out.push_str(&hex(&h.finalize()));
+        let sum = digest(&p, &rel, Table::Zero, &mut buf, &mut |_| {})
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        out.push_str(&hex(&sum));
         out.push_str("  ");
         out.push_str(&rel);
         out.push('\n');
@@ -947,6 +1033,192 @@ mod tests {
             format!(
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {ROOT_IMAGE}\n"
             )
+        );
+    }
+
+    /// A boot image as xorriso leaves it on the ISO (checked against
+    /// xorriso 1.5.6): the table written over the built image's at sector
+    /// `lba`, its 40 reserved bytes zeroed.
+    fn on_iso(built: &[u8], lba: u32) -> Vec<u8> {
+        let mut img = built.to_vec();
+        img[24..64].fill(0);
+        let sum = img[64..].chunks(4).fold(0u32, |s, c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            s.wrapping_add(u32::from_le_bytes(w))
+        });
+        let len = u32::try_from(img.len()).unwrap_or(u32::MAX);
+        for (i, v) in [16, lba, len, sum].into_iter().enumerate() {
+            img[8 + 4 * i..12 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        img
+    }
+
+    fn built_boot_image() -> Vec<u8> {
+        // syslinux's build leaves its own table in isolinux.bin: sector 16,
+        // sector 0, the length, a checksum, then 0xdeadbeef words.
+        let mut b: Vec<u8> = (0..38_914u32)
+            .map(|i| u8::try_from((i * 31 + 7) % 256).unwrap_or(0))
+            .collect();
+        let mut img = on_iso(&b, 0);
+        for w in img[24..64].chunks_mut(4) {
+            w.copy_from_slice(&0xdead_beef_u32.to_le_bytes());
+        }
+        b = img;
+        b
+    }
+
+    /// The medium of [`machine`], plus a boot image: as built when the
+    /// manifest is written, then as `onmedium` makes it.
+    fn with_boot_image(
+        onmedium: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> Option<(Verdict, tempfile::TempDir)> {
+        let (t, m) = machine(good_sig())?;
+        let med = t.path().join(BOOTMNT.trim_start_matches('/'));
+        let built = built_boot_image();
+        write(&med, BOOT_INFO_TABLE_FILES[0], &built);
+        write(&med, MANIFEST, write_manifest(&med).ok()?.as_bytes());
+        write(&med, BOOT_INFO_TABLE_FILES[0], &onmedium(&built));
+        let (v, _) = run(&m);
+        Some((v, t))
+    }
+
+    #[test]
+    fn the_boot_information_table_xorriso_writes_is_good() {
+        let Some((v, _t)) = with_boot_image(|b| on_iso(b, 35)) else {
+            return;
+        };
+        assert!(matches!(v, Verdict::Good { files: 4, .. }), "{v:?}");
+        // The table syslinux's build left is not one xorriso wrote.
+        let Some((v, _t)) = with_boot_image(<[u8]>::to_vec) else {
+            return;
+        };
+        assert!(
+            matches!(&v, Verdict::Bad { detail, .. } if detail.contains("boot information table")),
+            "{v:?}"
+        );
+    }
+
+    type Corrupt = Box<dyn Fn(&[u8]) -> Vec<u8>>;
+
+    #[test]
+    fn a_boot_image_with_a_changed_byte_or_a_false_table_is_bad() {
+        let cases: [(&str, Corrupt); 6] = [
+            (
+                "SHA-256 differs",
+                Box::new(|b| {
+                    let mut i = on_iso(b, 35);
+                    i[2000] ^= 1;
+                    // A forger who also fixes the checksum still fails the hash.
+                    on_iso(
+                        &{
+                            i[8..64].fill(0);
+                            i
+                        },
+                        35,
+                    )
+                }),
+            ),
+            (
+                "checksum",
+                Box::new(|b| {
+                    let mut i = on_iso(b, 35);
+                    i[2000] ^= 1;
+                    i
+                }),
+            ),
+            (
+                "sector 16",
+                Box::new(|b| {
+                    let mut i = on_iso(b, 35);
+                    i[8] = 17;
+                    i
+                }),
+            ),
+            ("system area", Box::new(|b| on_iso(b, 3))),
+            (
+                "length",
+                Box::new(|b| {
+                    let mut i = on_iso(b, 35);
+                    i[16] ^= 4;
+                    i
+                }),
+            ),
+            (
+                "zeros",
+                Box::new(|b| {
+                    let mut i = on_iso(b, 35);
+                    i[40] = 1;
+                    i
+                }),
+            ),
+        ];
+        for (want, f) in cases {
+            let Some((v, _t)) = with_boot_image(f) else {
+                return;
+            };
+            match &v {
+                Verdict::Bad { file, detail } => {
+                    assert_eq!(file, BOOT_INFO_TABLE_FILES[0]);
+                    assert!(detail.contains(want), "{want}: {detail}");
+                }
+                other => unreachable!("{want}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_boot_image_is_hashed_with_its_table_zeroed_and_nothing_else() {
+        let Some(t) = tempfile::tempdir().ok() else {
+            return;
+        };
+        write(t.path(), ROOT_IMAGE, b"abc");
+        let root = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  arch/x86_64/airootfs.sfs\n";
+        let built = built_boot_image();
+        write(t.path(), BOOT_INFO_TABLE_FILES[0], &on_iso(&built, 40));
+        let man = write_manifest(t.path()).unwrap_or_default();
+        let mut zeroed = built.clone();
+        zeroed[8..64].fill(0);
+        let mut h = Sha256::new();
+        h.update(&zeroed);
+        assert_eq!(
+            man,
+            format!(
+                "{root}{}  {}\n",
+                hex(&h.finalize()),
+                BOOT_INFO_TABLE_FILES[0]
+            )
+        );
+        // Any other path is hashed whole, table or not.
+        let other = on_iso(&built, 40);
+        std::fs::remove_file(t.path().join(BOOT_INFO_TABLE_FILES[0])).ok();
+        write(t.path(), "boot/syslinux/other.bin", &other);
+        let man = write_manifest(t.path()).unwrap_or_default();
+        let mut h = Sha256::new();
+        h.update(&other);
+        assert_eq!(
+            man,
+            format!("{root}{}  boot/syslinux/other.bin\n", hex(&h.finalize()))
+        );
+    }
+
+    #[test]
+    fn a_too_short_or_too_big_boot_image_is_bad() {
+        let Some((v, _t)) = with_boot_image(|_| vec![0u8; 20]) else {
+            return;
+        };
+        assert!(
+            matches!(&v, Verdict::Bad { detail, .. } if detail.contains("too short")),
+            "{v:?}"
+        );
+        let Some((v, _t)) = with_boot_image(|_| {
+            vec![0u8; usize::try_from(BOOT_IMAGE_MAX + 1).unwrap_or(usize::MAX)]
+        }) else {
+            return;
+        };
+        assert!(
+            matches!(&v, Verdict::Bad { detail, .. } if detail.contains("too big")),
+            "{v:?}"
         );
     }
 

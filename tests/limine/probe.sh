@@ -178,10 +178,9 @@ accel=tcg
 # the product's config has no serial either. The kernel's console=ttyS0
 # carries everything the checks read.
 # A boot that neither reached the probe nor panicked hit the time limit:
-# the VM hung (seen once on a CI runner: Limine said "Loading kernel" and
-# the serial line stayed silent for two minutes). That is the runner, not
-# Limine, so the boot runs again from the NVRAM it started with, and the
-# checks never read a boot shifted by one. Three hangs in a row fail.
+# the VM hung. That says nothing about the variables under test, so the
+# boot runs again from the NVRAM it started with, and the checks never
+# read a boot shifted by one. Three hangs in a row fail.
 limit=60
 [[ $accel = tcg ]] && limit=300
 HANGS=0

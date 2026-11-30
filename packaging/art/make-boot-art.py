@@ -28,6 +28,29 @@ MUTED = (0x5D, 0x67, 0x85)
 
 W, H = 1600, 900
 
+# The name is set in capitals with open tracking, like letters cut into a
+# tile frieze: SIMURVAN, never Simurvan, on every boot screen.
+NAME = "SIMURVAN"
+TRACKING = 0.14  # extra space between letters, as a fraction of the size
+
+
+def tracked_box(draw, text: str, font, size: int):
+    """(left, top, width, height) of text drawn with TRACKING."""
+    gap = round(size * TRACKING)
+    first = draw.textbbox((0, 0), text[0], font=font)
+    last_x = sum(draw.textlength(c, font=font) + gap for c in text[:-1])
+    last = draw.textbbox((last_x, 0), text[-1], font=font)
+    whole = draw.textbbox((0, 0), text, font=font)
+    return round(first[0]), round(whole[1]), round(last[2] - first[0]), round(whole[3] - whole[1])
+
+
+def draw_tracked(draw, xy, text: str, font, size: int, fill) -> None:
+    gap = round(size * TRACKING)
+    x, y = xy
+    for c in text:
+        draw.text((x, y), c, font=font, fill=fill)
+        x += draw.textlength(c, font=font) + gap
+
 
 def wallpaper(font_path: str) -> Image.Image:
     img = Image.new("RGB", (W, H), BASE)
@@ -38,13 +61,13 @@ def wallpaper(font_path: str) -> Image.Image:
     img.paste(Image.new("RGB", (W, H), (0xDC, 0xE6, 0xFB)), (0, 0), glow)
 
     d = ImageDraw.Draw(img)
-    name = ImageFont.truetype(font_path, 132)
-    word = "Simurvan"
-    box = d.textbbox((0, 0), word, font=name)
-    tw = box[2] - box[0]
-    x = (W - tw) // 2 - box[0]
+    size = 150
+    name = ImageFont.truetype(font_path, size)
+    left, top, tw, th = tracked_box(d, NAME, name, size)
+    x = (W - tw) // 2 - left
     y = 560
-    d.text((x, y), word, font=name, fill=INK)
+    draw_tracked(d, (x, y), NAME, name, size, INK)
+    box = (left, top, left + tw, top + th)
     # The thread of turquoise under the name, fading out at both ends.
     line = Image.new("L", (tw, 4), 0)
     for i in range(tw):
@@ -66,28 +89,39 @@ NIGHT_SUB = (0xB6, 0xC0, 0xDC)
 NIGHT_FIRUZE = (0x4F, 0xD1, 0xC5)
 
 
-def text_image(font_path: str, size: int, text: str, colour) -> Image.Image:
+def text_image(font_path: str, size: int, text: str, colour, tracked: bool = False) -> Image.Image:
     font = ImageFont.truetype(font_path, size)
-    box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
-    w, h = box[2] - box[0] + 8, box[3] - box[1] + 8
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(img).text((4 - box[0], 4 - box[1]), text, font=font, fill=colour + (255,))
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    if tracked:
+        left, top, tw, th = tracked_box(probe, text, font, size)
+    else:
+        b = probe.textbbox((0, 0), text, font=font)
+        left, top, tw, th = b[0], b[1], b[2] - b[0], b[3] - b[1]
+    img = Image.new("RGBA", (tw + 8, th + 8), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if tracked:
+        draw_tracked(d, (4 - left, 4 - top), text, font, size, colour + (255,))
+    else:
+        d.text((4 - left, 4 - top), text, font=font, fill=colour + (255,))
     return img
 
 
 def plymouth(font_path: str, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    text_image(font_path, 88, "Simurvan", NIGHT_TEXT).save(out / "wordmark.png", optimize=True)
+    word = text_image(font_path, 100, NAME, NIGHT_TEXT, tracked=True)
+    word.save(out / "wordmark.png", optimize=True)
     # A soft turquoise light, brightest in the middle, gone at the edges.
     glow = Image.new("RGBA", (220, 150), NIGHT_FIRUZE + (0,))
     mask = Image.new("L", glow.size, 0)
     ImageDraw.Draw(mask).ellipse((40, 30, 180, 120), fill=120)
     glow.putalpha(mask.filter(ImageFilter.GaussianBlur(26)))
     glow.save(out / "light.png", optimize=True)
-    thread = Image.new("RGBA", (420, 3), NIGHT_FIRUZE + (0,))
+    # The thread is as wide as the name it sits under.
+    tw = word.width - 8
+    thread = Image.new("RGBA", (tw, 3), NIGHT_FIRUZE + (0,))
     a = Image.new("L", thread.size, 0)
-    for x in range(420):
-        t = x / 419
+    for x in range(tw):
+        t = x / (tw - 1)
         v = int(255 * min(1.0, 4 * t, 4 * (1 - t)))
         for y in range(3):
             a.putpixel((x, y), v)

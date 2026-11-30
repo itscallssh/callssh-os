@@ -6,6 +6,9 @@
 # promoting this package (ADR 0013). The version is the date, so a newer
 # snapshot is an ordinary upgrade.
 #
+# It also owns /usr/lib/simurvan-snapshot/pins: package versions of that
+# day Simurvan tested and pins (limine, ADR 0021), which doctor checks.
+#
 # For aarch64 (ADR 0018, decision 4) it also owns
 # /etc/pacman.d/simurvan-aarch64-core and -extra: the releases of
 # Simurvan's pinned copy of the base for the same date
@@ -29,7 +32,7 @@ pkgname=simurvan-snapshot
 # back to 1); the build fails when the two disagree. A change to the server
 # list for the same date bumps pkgrel.
 pkgver=2026.11.29
-pkgrel=1
+pkgrel=2
 pkgdesc="Simurvan: the dated Arch Linux snapshot this machine installs and updates from"
 arch=(any)
 url="https://github.com/simurlabs/os"
@@ -41,6 +44,9 @@ prepare() {
     d=$(_date)
     [[ $d =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || { echo "no valid SNAPSHOT date in snapshot.conf: '$d'" >&2; return 1; }
     [[ ${d//\//.} == "$pkgver" ]] || { echo "pkgver $pkgver is not SNAPSHOT $d from snapshot.conf: change both" >&2; return 1; }
+    # shellcheck source=packaging/snapshot.conf
+    source "$(_here)/../snapshot.conf"
+    [[ ${LIMINE:-} =~ ^[0-9][0-9.]*-[0-9]+$ ]] || { echo "no valid LIMINE version in snapshot.conf: '${LIMINE:-}'" >&2; return 1; }
 }
 
 package() {
@@ -52,7 +58,14 @@ package() {
     source "$here/../snapshot.conf"
     # shellcheck source=packaging/repo.conf
     source "$here/../repo.conf"
-    install -d "$pkgdir/etc/pacman.d"
+    install -d "$pkgdir/etc/pacman.d" "$pkgdir/usr/lib/simurvan-snapshot"
+    [[ ${LIMINE:-} =~ ^[0-9][0-9.]*-[0-9]+$ ]] || return 1
+    {
+        printf '# Written by the simurvan-snapshot package: versions Arch had on %s\n' "$d"
+        printf '# that Simurvan tested and pins. simurvan doctor refuses any other.\n'
+        printf 'limine %s\n' "$LIMINE"
+    } >"$pkgdir/usr/lib/simurvan-snapshot/pins"
+    chmod 644 "$pkgdir/usr/lib/simurvan-snapshot/pins"
     local r
     for r in core extra; do
         {

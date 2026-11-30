@@ -129,6 +129,30 @@ What Limine offers, from its own documentation (v12.x `CONFIG.md`,
 - Tests boot the real chain (OVMF → Limine → kernel); QEMU `-kernel` is
   never a stand-in for a Limine test.
 
+## Amendment (2026-11-30): the pin, and four states never inferred from each other
+- **The pin is written down.** `packaging/snapshot.conf` carries
+  `LIMINE=<version>` next to `SNAPSHOT`; `packaging/move-snapshot.sh` sets
+  both, so a snapshot move that brings a new Limine changes this line and
+  the pull request runs `tests/limine/probe.sh` on it. The probe and
+  `iso/build.sh` refuse a snapshot whose limine is not the pinned version.
+  The simurvan-snapshot package installs the pin as
+  `/usr/lib/simurvan-snapshot/pins`; doctor fails when the installed limine
+  differs from it.
+- **"Limine" is four separate facts**, read by `limine::state` and judged
+  by doctor one by one:
+  1. *installed*: the limine package, from pacman's database;
+  2. *configured*: `/boot/limine/limine.conf` exists. A config alone proves
+     nothing about how the machine booted (it can be stale);
+  3. *registered*: a `Boot####` variable whose file path node is
+     `\EFI\simurvan\BOOTX64.EFI` and which `BootOrder` lists (the load
+     option is parsed, UEFI 2.10 §3.1.3; unreadable variables are "unknown");
+  4. *running*: `LoaderInfo` says `Limine <version>`. Another loader's
+     `LoaderInfo` (systemd-boot) is a failure on a machine set up for
+     Limine; no `/sys/firmware/efi` is a failure; no `LoaderInfo` at all is
+     reported as **unknown** (a warning), never as Limine.
+- Not part of this amendment: doctor does not yet check the ESP's mount,
+  FAT state and free space (the update does, before it writes).
+
 ## Rollback
 Until migration ships, nothing changes on installed systems. After it, a
 machine can be moved back by reinstalling systemd-boot (`bootctl install`)

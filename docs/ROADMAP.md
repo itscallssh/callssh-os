@@ -60,14 +60,14 @@ systemd-boot and ADR 0010 until the migration item is done.
 
 - [x] Architecture and ADR (0021; supersedes 0010 once this list is done)
 - [x] Verify on OVMF that the pinned Limine consumes `LoaderEntryOneShot` once and honours `LoaderEntryDefault` with no `default_entry` (the trial boot rests on it): tests/limine/probe.sh, 10/10 (run 46325821628)
-- [ ] Limine pinned through the snapshot (12.11.1-1 on 2026/11/28); doctor and the build refuse another version than the snapshot's
+- [x] Limine pinned through the snapshot (`LIMINE=` in `packaging/snapshot.conf`, set by `move-snapshot.sh`); the probe, the ISO build and doctor refuse another version (ADR 0021 amendment; `move_snapshot_test.sh`, doctor unit tests, ISO E2E boot 1)
 - [ ] `simurvan-system::limine`: config writer and validator, ESP checks (mounted, FAT clean, free space), efivarfs Loader* variables, EFI binary install/update, unit tests with failure injection
 - [x] ESP layout: `/EFI/simurvan/BOOTX64.EFI` + firmware entry, `/EFI/BOOT/BOOTX64.EFI`, `/limine/limine.conf`, slots `/simurvan/slot-a`, `slot-b` (ISO E2E boot 1)
 - [x] Kernel and initramfs: previous kernel kept in a slot before every update; nothing the default entry boots is overwritten in place (ISO E2E J, K)
 - [x] Update and recovery on Limine: slot armed before pacman, trial boot of a new kernel (one-shot + `panic=10 rd.shell=0 rd.emergency=reboot`), `simurvan-boot-check` blesses it, a failed trial is recorded and reported (ISO E2E J, K, M, N; unit tests; doctor)
 - [ ] Limine binary updated in two steps (primary, then the removable copy after a blessed boot)
 - [ ] `layout.rs`, `update.rs` health check and `boot.rs` read Limine's config instead of `loader/entries`
-- [ ] Doctor: binary hashes, firmware entry, config parses and names existing files, slots complete, default names a real entry, ESP space, failed trial
+- [ ] Doctor: binary hashes, firmware entry, config parses and names existing files, slots complete, default names a real entry, ESP space, failed trial. Done except ESP mount, FAT and free space; doctor also tells installed, configured, registered and running Limine apart and says "unknown" when the firmware does not say (ADR 0021 amendment; ISO E2E boot 1 checks it on OVMF)
 - [ ] Migration of an installed systemd-boot system to Limine, and the documented way back
 - [ ] ISO boots through Limine (UEFI; `iso/build.sh` adds Limine's EFI image)
 - [ ] UEFI end-to-end tests through the real chain (OVMF → Limine → kernel, never `-kernel`): fresh install boots; kernel update; previous-kernel fallback; update cut off by a power cut; missing and corrupted kernel or initramfs; invalid config refused before it is written; ESP full or not mounted refuses the update; failed trial (broken initramfs) comes back on the previous kernel by itself

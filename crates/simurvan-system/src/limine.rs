@@ -1128,9 +1128,245 @@ pub fn slot_need(esp: &Path, slot: &str, src: &Path, files: &KernelFiles) -> Res
     Ok(need)
 }
 
-/// Whether this machine boots through Limine (its config is on the ESP).
-pub fn active<E: Exec>(m: &Machine<E>) -> bool {
+/// Whether this machine is set up for Limine: its config is on the ESP.
+/// That alone says nothing about how the running system was booted; see
+/// [`state`] for the installed, configured, registered and running parts.
+pub fn configured<E: Exec>(m: &Machine<E>) -> bool {
     m.path(ESP).join(CONFIG).is_file()
+}
+
+/// The UEFI global variable GUID (`Boot####`, `BootOrder`).
+pub const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// The loader that started the running system, as the Boot Loader
+/// Interface says. Never guessed: no `LoaderInfo` is [`Loader::Unknown`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loader {
+    /// `LoaderInfo` is `Limine <version>`.
+    Limine(String),
+    /// Another loader set `LoaderInfo` (systemd-boot, …), as it wrote it.
+    Other(String),
+    /// Not started by UEFI firmware (no `/sys/firmware/efi`).
+    NotUefi,
+    /// UEFI, but no loader said who it is, or efivarfs is not readable.
+    Unknown,
+}
+
+/// The loader that started this boot.
+pub fn running_loader<E: Exec>(m: &Machine<E>) -> Loader {
+    if !m.path("/sys/firmware/efi").is_dir() {
+        return Loader::NotUefi;
+    }
+    match EfiVars::of(m).get("LoaderInfo") {
+        Some(i) => match i.strip_prefix("Limine ") {
+            Some(v) if !v.trim().is_empty() => Loader::Limine(v.trim().to_owned()),
+            _ => Loader::Other(i),
+        },
+        None => Loader::Unknown,
+    }
+}
+
+/// One `Boot####` firmware entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirmwareEntry {
+    pub number: u16,
+    pub description: String,
+    /// The file it starts, as the firmware has it (`\EFI\simurvan\BOOTX64.EFI`).
+    pub path: String,
+    /// The GPT partition GUID of its hard drive node, lower case.
+    pub partition: Option<String>,
+    /// Whether `BootOrder` lists it.
+    pub in_order: bool,
+}
+
+fn le16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
+}
+
+fn utf16z(b: &[u8]) -> (String, usize) {
+    let mut units = Vec::new();
+    let mut used = 0;
+    for c in b.as_chunks::<2>().0 {
+        used += 2;
+        let u = u16::from_le_bytes(*c);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    (String::from_utf16_lossy(&units), used)
+}
+
+fn guid_text(g: &[u8]) -> Option<String> {
+    let g: &[u8; 16] = g.try_into().ok()?;
+    Some(format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        u32::from_le_bytes([g[0], g[1], g[2], g[3]]),
+        u16::from_le_bytes([g[4], g[5]]),
+        u16::from_le_bytes([g[6], g[7]]),
+        g[8],
+        g[9],
+        g[10],
+        g[11],
+        g[12],
+        g[13],
+        g[14],
+        g[15]
+    ))
+}
+
+/// Parse an `EFI_LOAD_OPTION` (UEFI 2.10, 3.1.3), the value of a `Boot####`
+/// variable without efivarfs' four attribute bytes. `None` when malformed.
+fn parse_load_option(number: u16, b: &[u8]) -> Option<FirmwareEntry> {
+    let list_len = usize::from(le16(b, 4)?);
+    let (description, used) = utf16z(b.get(6..)?);
+    let list = b.get(6 + used..6 + used + list_len)?;
+    let (mut path, mut partition, mut at) = (String::new(), None, 0);
+    while at + 4 <= list.len() {
+        let (kind, sub) = (list[at], list[at + 1]);
+        let len = usize::from(le16(list, at + 2)?);
+        if len < 4 {
+            return None;
+        }
+        let node = list.get(at + 4..at + len)?;
+        match (kind, sub) {
+            (0x7f, 0xff) => break,
+            // Media, hard drive: partition number (4), start (8), size (8),
+            // signature (16), format (1, 2 = GPT), signature type (1, 2 = GUID):
+            // bytes 20..36, 36 and 37 of the node data.
+            (4, 1) if node.get(36) == Some(&2) && node.get(37) == Some(&2) => {
+                partition = guid_text(node.get(20..36)?);
+            }
+            // Media, file path.
+            (4, 4) => path.push_str(&utf16z(node).0),
+            _ => {}
+        }
+        at += len;
+    }
+    Some(FirmwareEntry {
+        number,
+        description,
+        path,
+        partition,
+        in_order: false,
+    })
+}
+
+/// Every `Boot####` entry the firmware has, or `None` when efivarfs cannot
+/// be read (not booted by UEFI, or not mounted).
+pub fn firmware_entries<E: Exec>(m: &Machine<E>) -> Option<Vec<FirmwareEntry>> {
+    let dir = m.path(EFIVARS);
+    let read = std::fs::read_dir(&dir).ok()?;
+    let order: Vec<u16> = std::fs::read(dir.join(format!("BootOrder-{GLOBAL_GUID}")))
+        .ok()
+        .and_then(|b| b.get(4..).map(<[u8]>::to_vec))
+        .map(|b| {
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out: Vec<FirmwareEntry> = read
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let hex = name
+                .strip_prefix("Boot")?
+                .strip_suffix(&format!("-{GLOBAL_GUID}"))?;
+            if hex.len() != 4 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let n = u16::from_str_radix(hex, 16).ok()?;
+            let b = std::fs::read(e.path()).ok()?;
+            let mut fe = parse_load_option(n, b.get(4..)?)?;
+            fe.in_order = order.contains(&n);
+            Some(fe)
+        })
+        .collect();
+    out.sort_by_key(|e| e.number);
+    Some(out)
+}
+
+/// The firmware entry that starts Simurvan's Limine, if any.
+pub fn simurvan_entry(entries: &[FirmwareEntry]) -> Option<&FirmwareEntry> {
+    let want = format!("\\{}", LIMINE_PRIMARY.replace('/', "\\"));
+    entries
+        .iter()
+        .find(|e| e.path.replace('/', "\\").eq_ignore_ascii_case(&want))
+}
+
+/// A `Boot####` variable as efivarfs holds it (attributes, then an
+/// `EFI_LOAD_OPTION` with a GPT hard drive node and a file path node), for
+/// tests here and in doctor.
+#[doc(hidden)]
+pub fn load_option_bytes(description: &str, partition: [u8; 16], path: &str) -> Vec<u8> {
+    let utf16z = |t: &str| -> Vec<u8> {
+        t.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let mut list = vec![4u8, 1, 42, 0];
+    list.extend_from_slice(&1u32.to_le_bytes());
+    list.extend_from_slice(&2048u64.to_le_bytes());
+    list.extend_from_slice(&2_097_152u64.to_le_bytes());
+    list.extend_from_slice(&partition);
+    list.extend_from_slice(&[2, 2]);
+    let p = utf16z(path);
+    list.extend_from_slice(&[4, 4]);
+    list.extend_from_slice(&u16::try_from(p.len() + 4).unwrap_or(u16::MAX).to_le_bytes());
+    list.extend_from_slice(&p);
+    list.extend_from_slice(&[0x7f, 0xff, 4, 0]);
+    let mut b = ATTRS.to_vec();
+    b.extend_from_slice(&1u32.to_le_bytes());
+    b.extend_from_slice(&u16::try_from(list.len()).unwrap_or(u16::MAX).to_le_bytes());
+    b.extend_from_slice(&utf16z(description));
+    b.extend_from_slice(&list);
+    b
+}
+
+/// Limine on this machine, in four separate parts that are never inferred
+/// from one another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    /// The limine package's full version (`12.11.1-1`), if installed.
+    pub installed: Option<String>,
+    /// The config is on the ESP ([`configured`]).
+    pub configured: bool,
+    /// A firmware entry starts `/EFI/simurvan/BOOTX64.EFI` and `BootOrder`
+    /// lists it; `None` when the firmware's entries cannot be read.
+    pub registered: Option<bool>,
+    /// The loader that started this boot.
+    pub running: Loader,
+}
+
+/// Versions the snapshot pins, written by the simurvan-snapshot package
+/// from `packaging/snapshot.conf` (one `name version` per line).
+pub const PINS: &str = "/usr/lib/simurvan-snapshot/pins";
+
+/// The limine version the installed snapshot pins (`12.11.1-1`): the one
+/// whose Boot Loader Interface behaviour `tests/limine/probe.sh` proved.
+/// `None` when the snapshot package predates the pin.
+pub fn pinned_limine<E: Exec>(m: &Machine<E>) -> Option<String> {
+    std::fs::read_to_string(m.path(PINS))
+        .ok()?
+        .lines()
+        .find_map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+            ["limine", v] => Some(v.to_owned()),
+            _ => None,
+        })
+}
+
+/// Read all four parts of [`State`].
+pub fn state<E: Exec>(m: &Machine<E>) -> State {
+    State {
+        installed: installed_limine_package(m),
+        configured: configured(m),
+        registered: firmware_entries(m).map(|es| simurvan_entry(&es).is_some_and(|e| e.in_order)),
+        running: running_loader(m),
+    }
 }
 
 /// The kernel files the current entry boots, as slot file names.
@@ -1182,7 +1418,7 @@ pub fn current_files(c: &Config) -> Result<KernelFiles, Error> {
 /// Fails, leaving the default as it was, when the ESP is not mounted, not
 /// FAT, read-only or too full, or a copy does not verify.
 pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
-    if !active(m) {
+    if !configured(m) {
         return Ok(false);
     }
     let esp = m.path(ESP);
@@ -1319,7 +1555,7 @@ pub fn boot_check<E: Exec>(m: &Machine<E>) -> Result<Check, Error> {
 /// Fails when the package's binary is missing or a write does not verify;
 /// the removable copy is untouched either way.
 pub fn update_binary<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
-    if !active(m) {
+    if !configured(m) {
         return Ok(false);
     }
     let esp = m.path(ESP);
@@ -1360,6 +1596,15 @@ pub fn update_binary<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
 /// The installed limine package's upstream version (`12.11.1` of
 /// `12.11.1-1`), from pacman's database.
 pub fn installed_limine_version<E: Exec>(m: &Machine<E>) -> Option<String> {
+    let v = installed_limine_package(m)?;
+    let v = v.rsplit_once('-').map_or(v.as_str(), |(up, _)| up);
+    let v = v.split_once(':').map_or(v, |(_, up)| up);
+    Some(v.to_owned())
+}
+
+/// The installed limine package's full version (`12.11.1-1`), from
+/// pacman's database.
+pub fn installed_limine_package<E: Exec>(m: &Machine<E>) -> Option<String> {
     let dir = m.path("/var/lib/pacman/local");
     let entry = std::fs::read_dir(dir)
         .ok()?
@@ -1373,10 +1618,7 @@ pub fn installed_limine_version<E: Exec>(m: &Machine<E>) -> Option<String> {
     let mut lines = desc.lines();
     while let Some(l) = lines.next() {
         if l == "%VERSION%" {
-            let v = lines.next()?;
-            let v = v.rsplit_once('-').map_or(v, |(up, _)| up);
-            let v = v.split_once(':').map_or(v, |(_, up)| up);
-            return Some(v.to_owned());
+            return lines.next().map(str::to_owned);
         }
     }
     None
@@ -1478,6 +1720,124 @@ mod tests {
             root: t.to_owned(),
             exec: s,
         }
+    }
+
+    fn efi(t: &Path, name: &str, guid: &str, bytes: &[u8]) {
+        let d = t.join("sys/firmware/efi/efivars");
+        assert!(std::fs::create_dir_all(&d).is_ok());
+        assert!(std::fs::write(d.join(format!("{name}-{guid}")), bytes).is_ok());
+    }
+    fn info(t: &Path, v: &str) {
+        let mut b = ATTRS.to_vec();
+        b.extend(v.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        efi(t, "LoaderInfo", LOADER_GUID, &b);
+    }
+    const PART: [u8; 16] = [
+        0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33,
+        0x44,
+    ];
+
+    #[test]
+    fn the_four_parts_of_limine_state_are_read_separately() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mm = m(t.path(), Script::default());
+        // Nothing at all: not UEFI, nothing installed, unreadable entries.
+        assert_eq!(
+            state(&mm),
+            State {
+                installed: None,
+                configured: false,
+                registered: None,
+                running: Loader::NotUefi,
+            }
+        );
+        // A stale config alone is "configured", never "running".
+        let conf = t.path().join("boot/limine");
+        assert!(std::fs::create_dir_all(&conf).is_ok());
+        assert!(std::fs::write(conf.join("limine.conf"), "timeout: 0\n").is_ok());
+        assert!(std::fs::create_dir_all(t.path().join("sys/firmware/efi/efivars")).is_ok());
+        let st = state(&mm);
+        assert!(st.configured);
+        assert_eq!(st.running, Loader::Unknown);
+        assert_eq!(st.registered, Some(false));
+        // Another loader started this boot.
+        info(t.path(), "systemd-boot 258.2-1-arch");
+        assert_eq!(
+            running_loader(&mm),
+            Loader::Other("systemd-boot 258.2-1-arch".into())
+        );
+        // Limine started it; the entry exists but BootOrder leaves it out.
+        info(t.path(), "Limine 12.11.1");
+        assert_eq!(running_loader(&mm), Loader::Limine("12.11.1".into()));
+        efi(
+            t.path(),
+            "Boot0003",
+            GLOBAL_GUID,
+            &load_option_bytes("Simurvan", PART, "\\EFI\\simurvan\\BOOTX64.EFI"),
+        );
+        efi(
+            t.path(),
+            "Boot0000",
+            GLOBAL_GUID,
+            &load_option_bytes(
+                "Windows Boot Manager",
+                PART,
+                "\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+            ),
+        );
+        assert_eq!(state(&mm).registered, Some(false));
+        efi(
+            t.path(),
+            "BootOrder",
+            GLOBAL_GUID,
+            &[7, 0, 0, 0, 3, 0, 0, 0],
+        );
+        assert_eq!(state(&mm).registered, Some(true));
+        let es = firmware_entries(&mm).unwrap_or_default();
+        assert_eq!(es.len(), 2);
+        let ours = simurvan_entry(&es);
+        assert_eq!(ours.map(|e| e.number), Some(3));
+        assert_eq!(ours.map(|e| e.description.as_str()), Some("Simurvan"));
+        assert_eq!(
+            ours.and_then(|e| e.partition.clone()).as_deref(),
+            Some("12345678-1234-5678-9abc-def011223344")
+        );
+        // Installed and pinned versions, from pacman's database and the pins file.
+        let db = t.path().join("var/lib/pacman/local/limine-12.11.1-1");
+        assert!(std::fs::create_dir_all(&db).is_ok());
+        assert!(
+            std::fs::write(db.join("desc"), "%NAME%\nlimine\n\n%VERSION%\n12.11.1-1\n").is_ok()
+        );
+        assert_eq!(state(&mm).installed.as_deref(), Some("12.11.1-1"));
+        assert_eq!(installed_limine_version(&mm).as_deref(), Some("12.11.1"));
+        assert_eq!(pinned_limine(&mm), None);
+        let pins = t.path().join("usr/lib/simurvan-snapshot");
+        assert!(std::fs::create_dir_all(&pins).is_ok());
+        assert!(std::fs::write(pins.join("pins"), "# pins\nlimine 12.11.1-1\n").is_ok());
+        assert_eq!(pinned_limine(&mm).as_deref(), Some("12.11.1-1"));
+    }
+
+    #[test]
+    fn malformed_firmware_entries_are_skipped_not_misread() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mm = m(t.path(), Script::default());
+        let good = load_option_bytes("Simurvan", PART, "\\EFI\\simurvan\\BOOTX64.EFI");
+        // Cut inside the device path, a zero-length node, a name that is not Boot####.
+        efi(t.path(), "Boot0001", GLOBAL_GUID, &good[..good.len() - 10]);
+        let mut zero = good.clone();
+        let at = zero.len() - 4 - (2 * 26 + 4) - 42;
+        zero[at + 2] = 0;
+        zero[at + 3] = 0;
+        efi(t.path(), "Boot0002", GLOBAL_GUID, &zero);
+        efi(t.path(), "BootNext", GLOBAL_GUID, &good);
+        efi(
+            t.path(),
+            "Boot0004",
+            "00000000-0000-0000-0000-000000000000",
+            &good,
+        );
+        assert_eq!(firmware_entries(&mm), Some(vec![]));
+        assert_eq!(running_loader(&mm), Loader::Unknown);
     }
 
     #[test]

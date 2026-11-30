@@ -64,6 +64,9 @@ fetch extra limine
 fetch core linux
 fetch extra busybox
 LIMINE_VER=$(pkgfile extra limine)
+# The version this probe proves is the one snapshot.conf pins (ADR 0021).
+[[ $LIMINE_VER == "limine-$LIMINE-x86_64.pkg.tar."* ]] ||
+    die "$SNAPSHOT has $LIMINE_VER, but snapshot.conf pins limine $LIMINE: run packaging/move-snapshot.sh or fix LIMINE"
 efi=$W/pkg/limine/usr/share/limine/BOOTX64.EFI
 [[ -f $efi ]] || die "no BOOTX64.EFI in the limine package"
 kver=$(basename "$(find "$W/pkg/linux/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n1)")

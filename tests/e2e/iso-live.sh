@@ -17,7 +17,24 @@ curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test 
 # the runner through the serial log; the pauses let it act and the
 # interface redraw.
 tui() { sleep "${2:-2}"; printf '%s\n' "$1"; }
-TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer &
+# tty2 is the installer's alone: no login prompt may be started on it when
+# the console switches there (it would hang up the installer's terminal).
+systemctl mask --runtime --now getty@tty2.service autovt@tty2.service >/dev/null 2>&1 || true
+# The installer on tty2; what it prints on stderr, and how it ended, in FILE.
+on_tty2() { # on_tty2 FILE ARGS...: the installer on tty2, in the background
+    local log=$1
+    shift
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    TERM=linux openvt -c 2 -s -- /bin/bash -c \
+        'env TERM=linux /usr/local/bin/simurvan-installer "$@" 2>"$0"; echo "installer exit status $?" >>"$0"' "$log" "$@" &
+}
+# Why the installer stopped: its stderr and the kernel's last words.
+tui_postmortem() {
+    say "installer's stderr and exit: $(tr '\n' ' ' <"$1" 2>/dev/null)"
+    dmesg | tail -n 15 | sed 's/^/    dmesg: /'
+    journalctl -b --no-pager -n 30 -o short-monotonic 2>/dev/null | sed 's/^/    journal: /'
+}
+on_tty2 /root/tui-1.err
 tui "E2E-SHOT installer-1-simurvan" 6
 tui "E2E-KEYS {ret}"
 tui "E2E-SHOT installer-2-where"
@@ -69,7 +86,7 @@ fi
 pw=$(sed -n 's/^PASSWORD=//p' /root/answers)
 host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
 t0=$(date +%s)
-TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer --no-reboot &
+on_tty2 /root/tui-2.err --no-reboot
 tui "E2E-KEYS {ret}" 6
 # The disk of the cut-off run: its Simurvan partitions count as free space,
 # offered first; the whole disk ({down}) is what this run installs on. No
@@ -91,6 +108,7 @@ tui "E2E-SHOT installer-9-done" 4
 if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
     tui "E2E-SHOT installer-9-stopped" 1
     say "FAIL install through the interface (screen: installer-9-stopped.png)"
+    tui_postmortem /root/tui-2.err
     poweroff
 fi
 # The name's animation (any key skips it), then Enter to finish.

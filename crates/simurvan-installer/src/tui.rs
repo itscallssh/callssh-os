@@ -1136,6 +1136,13 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let mut app = App::new(checks, found);
+    // A panic must not leave the console raw, blank and recoloured: put it
+    // back, then let the default hook print the message on a usable screen.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        default_hook(info);
+    }));
     set_palette(true);
     crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
     let mut out = std::io::stdout();
@@ -1147,13 +1154,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let mut term = Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
         .map_err(|e| e.to_string())?;
     let r = event_loop(&mut term, &mut app);
-    let _ = crossterm::terminal::disable_raw_mode();
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::terminal::LeaveAlternateScreen,
-        crossterm::cursor::Show
-    );
-    set_palette(false);
+    restore_terminal();
     r?;
     if app.outcome == Some(Ok(())) {
         crate::finish(&m)?;
@@ -1162,6 +1163,18 @@ pub fn run(reboot: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The console as it was before [`run`]: cooked, main screen, cursor shown,
+/// its own colours.
+fn restore_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+    set_palette(false);
 }
 
 fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), String> {

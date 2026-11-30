@@ -24,6 +24,9 @@ ISO=$(realpath -- "${1:?ISO}")
 STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
 WORK=${3:?work dir}
 TIMEOUT=${DUAL_E2E_TIMEOUT:-3600}
+# A boot from the disk takes about a minute: a stuck one ends here rather
+# than at the install's limit.
+BOOT_TIMEOUT=${DUAL_E2E_BOOT_TIMEOUT:-900}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 # The passphrase, also the user's password: typed at the boot screen every
@@ -102,13 +105,14 @@ accel=(-accel tcg -cpu max)
 if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
 mkdir -p -- "$WORK/shots"
 vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
-    local name=$1 shooter
+    local name=$1 shooter limit=$TIMEOUT
+    [[ $name == boot* ]] && limit=$BOOT_TIMEOUT
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift
     rm -f -- "$sock"
     python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-NEVER x &
     shooter=$!
-    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+    timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
@@ -127,10 +131,12 @@ grep -a 'DUAL-E2E' "$WORK/install.log" || true
 grep -aq 'DUAL-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
 ! grep -aq 'DUAL-E2E: FAIL' "$WORK/install.log" || die "a check on the live ISO failed"
 
+stages_ok=1
 for n in 1 2; do
     say "boot $n from the disk: the passphrase at Simurvan's boot screen (serial log: $WORK/boot$n.log)"
     QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
-    grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
+    grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; stages_ok=0; break; }
+    grep -aq 'E2E: FAIL' "$WORK/boot$n.log" && { say "boot $n: a check failed"; stages_ok=0; break; }
 done
 
 # Windows' partitions, untouched by the install, two boots and a rollback.
@@ -144,8 +150,12 @@ else
     diff "$WORK/windows-before.sha256" "$WORK/windows-after.sha256" || true
 fi
 
-say "boot 3: Limine boots Windows once (serial log: $WORK/boot3.log)"
-vm boot3
+if ((stages_ok)); then
+    say "boot 3: Limine boots Windows once (serial log: $WORK/boot3.log)"
+    vm boot3
+else
+    say "boot 3 skipped: the one-shot for Windows was not set"
+fi
 if grep -aq 'WINDOWS-STANDIN-BOOTED' "$WORK/boot3.log"; then
     echo "E2E: PASS Limine chainloaded Windows Boot Manager from Windows' own partition" | tee -a "$WORK/host.log"
 else

@@ -30,9 +30,16 @@ pass() { say "PASS $1"; }
 fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-3000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/firmware/efi/efivars/$1-$EFI_GUID" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
 setvar() { # setvar NAME VALUE: a Boot Loader Interface string variable
-    local f=/sys/firmware/efi/efivars/$1-$EFI_GUID
+    local f=/sys/firmware/efi/efivars/$1-$EFI_GUID tmp
     [[ -e $f ]] && chattr -i "$f"
-    { printf '\x07\x00\x00\x00'; printf '%s\0' "$2" | iconv -f UTF-8 -t UTF-16LE; } >"$f"
+    # efivarfs takes a variable in a single write (attributes, then the
+    # value): build it in a file first, then copy it in with one write.
+    tmp=$(mktemp)
+    { printf '\x07\x00\x00\x00'; printf '%s\0' "$2" | iconv -f UTF-8 -t UTF-16LE; } >"$tmp"
+    dd if="$tmp" of="$f" bs=4096 count=1 status=none
+    local rc=$?
+    rm -f -- "$tmp"
+    return "$rc"
 }
 finish() {
     if [[ -s $STATE/failed ]] || ((FAILS)); then say "E2E-RESULT FAIL"; else say "E2E-RESULT PASS"; fi

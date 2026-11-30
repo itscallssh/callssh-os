@@ -118,7 +118,7 @@ open items below are what is still missing.
 
 - [x] ADR 0025 accepted (2026-11-30)
 - [x] Signed manifest of the medium at build time; `simurvan-medium-check` on the live ISO; *Install* locked until the verdict is good (`simurvan-install-core::medium`; the build reads its own ISO back and checks it; ISO E2E: the live system's verdict is good and goes with the installed system; unit tests: a changed byte, a missing file, a wrong or missing signature, the copy in RAM, no medium found. Also: after `copytoram` the USB stick is still known as the boot disk and never offered for the install)
-- [ ] Signed ISO releases: `.sha256` and `.sig` by the release key, checked by the publish step; README says how to verify
+- [x] Signed ISO releases: `.sha256` and `.sig` by the release key, checked by the publish step; `docs/INSTALL.md` says how to verify (`packaging/release-iso.sh`: a v* tag's ISO, its medium manifest included, must be signed by the key `repo.conf` names; release files are never replaced; `tests/release_iso_test.sh`)
 - [ ] Hardware report before the disk (GPU driver, Wi-Fi/Bluetooth firmware, Secure Boot, UEFI, disk health, RAM), saved to `/var/log/simurvan/hardware.txt`; unit tests from recorded real-machine data
 - [ ] ISO E2E: corrupt-medium scenario (refused, target disk unchanged) and Secure Boot on (stop line, nothing written)
 

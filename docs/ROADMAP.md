@@ -104,6 +104,9 @@ open items below are what is still missing.
 - [ ] *You*: the person's name, the user name suggested from it; *Where*: whole disk or free space; *Done*: the name's animation
 - [ ] Errors: one screen per failure saying what changed and what to do
 - [ ] End-to-end in CI: install into the free space next to a Windows-like layout, other partitions byte-identical, *Windows* in the menu and booted once
+- [x] ADR 0024: disk encryption, every choice from a list (amends 0022, 0023)
+- [ ] Region and time zone: one list from tzdata with search (country, code, city, zone); keyboard: a searchable list
+- [ ] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it
 
 ## Phase 0 checklist
 

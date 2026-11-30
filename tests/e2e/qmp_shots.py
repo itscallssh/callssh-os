@@ -19,6 +19,11 @@ Enter every QMP_TYPE_EVERY seconds (default 15), from QMP_TYPE_START seconds
 (default 20) on, until QMP_TYPE_STOP appears in the log: a passphrase asked
 at the boot screen, where nothing reaches the serial log to wait for.
 
+With LOG and QMP_ONCE_KEYS in the environment it types those keys once:
+when QMP_ONCE_MARKER appears in the log, or QMP_ONCE_AFTER seconds after
+the start (default 10), whichever comes first. The ISO's own boot menu
+(systemd-boot), where the test adds its parameters to the entry's line.
+
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
 """
 
@@ -32,8 +37,10 @@ import time
 MAX_FRAMES = 400
 # Characters TEXT may hold, as QEMU key codes.
 QCODES = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
-QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None, "/": "slash"})
-NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "bksp": "backspace"}
+QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None, "/": "slash", "=": "equal", ",": "comma"})
+# Characters typed with Shift on a US keyboard.
+SHIFTED = {":": "semicolon"}
+NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "bksp": "backspace", "end": "end"}
 
 
 def keys_of(spec: str) -> list:
@@ -48,6 +55,10 @@ def keys_of(spec: str) -> list:
             i = spec.index("}", i) + 1
             continue
         c = spec[i]
+        if c in SHIFTED:
+            out.append(["shift", SHIFTED[c]])
+            i += 1
+            continue
         q = QCODES.get(c.lower()) if c.isupper() else QCODES.get(c)
         if q:
             out.append(["shift", q] if c.isupper() else [q])
@@ -108,6 +119,9 @@ def main() -> int:
         repeat_every = float(os.environ.get("QMP_TYPE_EVERY", "15"))
         repeat_stop = os.environ.get("QMP_TYPE_STOP", "")
         repeat_next = repeat_start
+        once = os.environ.get("QMP_ONCE_KEYS")
+        once_marker = os.environ.get("QMP_ONCE_MARKER", "")
+        once_after = float(os.environ.get("QMP_ONCE_AFTER", "10"))
         log_path = sys.argv[5] if len(sys.argv) >= 6 else None
         while True:
             if log_path:
@@ -133,6 +147,18 @@ def main() -> int:
                         name = "".join(c for c in l[len("E2E-SHOT ") :] if c.isalnum() or c in "-_")
                         call({"execute": "screendump", "arguments": {"filename": os.path.join(out, name + ".png"), "format": "png"}})
                     done_lines += 1
+            if once and log_path:
+                try:
+                    with open(log_path, "rb") as lf:
+                        seen = bool(once_marker) and once_marker.encode() in lf.read()
+                except OSError:
+                    seen = False
+                if seen or time.time() - t0 >= once_after:
+                    time.sleep(2)  # let the menu draw
+                    for chord in keys_of(once):
+                        call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
+                        time.sleep(0.08)
+                    once = None
             if repeat and log_path and time.time() - t0 >= repeat_next:
                 try:
                     with open(log_path, "rb") as lf:

@@ -9,6 +9,15 @@ set -uo pipefail
 exec > >(tee -a /dev/ttyS0) 2>&1  # and tty1, where this runs
 
 say() { printf 'ISO-E2E: %s\n' "$*"; }
+# How this live system was started: by the ISO's own systemd-boot, which
+# says so in the Boot Loader Interface (never QEMU -kernel).
+bli() { local f=/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; [[ -f $f ]] && tail -c +5 "$f" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
+li=$(bli LoaderInfo) sel=$(bli LoaderEntrySelected)
+if [[ $li == systemd-boot* && -n $sel ]]; then
+    say "PASS the live ISO booted through its own EFI loader ($li, entry $sel)"
+else
+    say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
+fi
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
 curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }

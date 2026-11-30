@@ -58,6 +58,7 @@ check "every file is as packaged" pacman -Qkk simurvan || true
 grep -q 'simurvan: [0-9]* total files, 0 altered files' <<<"$qkk" || printf '%s\n' "$qkk"
 for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/lib/systemd/system/simurvan-boot-check.service \
+    /usr/share/libalpm/hooks/96-simurvan-limine.hook \
     /usr/lib/systemd/system/simurvan-firstboot.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /etc/snapper/filters/simurvan.txt \

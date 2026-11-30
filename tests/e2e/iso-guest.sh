@@ -59,7 +59,7 @@ esp_state() { # what is on the EFI partition, for the log
         echo "--- ESP ($1)"
         ls -la /boot /boot/limine /boot/simurvan /boot/simurvan/slot-a /boot/simurvan/slot-b 2>&1
         cat /boot/limine/limine.conf 2>&1
-        for v in LoaderEntryDefault LoaderEntryOneShot LoaderEntrySelected; do echo "$v=$(efivar "$v")"; done
+        for v in LoaderEntryDefault LoaderEntryOneShot LoaderEntrySelected LoaderImageIdentifier LoaderInfo; do echo "$v=$(efivar "$v")"; done
         efibootmgr 2>&1 | head -n 20
     } >>"$STATE/log"
 }

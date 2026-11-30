@@ -94,7 +94,9 @@ pub fn check(host: &Host) -> CheckResult {
         );
     }
     if problems.is_empty() {
-        let state = if esp.join(limine::TRIAL).exists() {
+        let state = if esp.join(limine::LIMINE_PENDING).exists() {
+            "a new Limine waits for a boot through it before /EFI/BOOT gets it"
+        } else if esp.join(limine::TRIAL).exists() {
             "a new kernel waits for its trial boot"
         } else if esp.join(limine::ARMED).exists() {
             "an update has the previous kernel armed"

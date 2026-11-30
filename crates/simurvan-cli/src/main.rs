@@ -128,6 +128,9 @@ enum BootCmd {
     /// record that it did not (Limine, ADR 0021; run by
     /// simurvan-boot-check.service).
     Check,
+    /// Put the installed Limine on the EFI partition, the removable copy
+    /// after a boot through it (run by a pacman hook; ADR 0021).
+    LimineUpdate,
 }
 
 #[derive(Debug, Subcommand)]
@@ -225,6 +228,7 @@ fn main() -> ExitCode {
         Command::Rollback { number, list } => sys_cmds::rollback(number, list),
         Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
         Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
+        Command::Boot(BootCmd::LimineUpdate) => sys_cmds::limine_update(),
     }
 }
 

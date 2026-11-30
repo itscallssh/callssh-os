@@ -498,6 +498,8 @@ refusals() {
     publish 7
     snaps=$(snapper --no-dbus -c root list 2>/dev/null | wc -l)
     before_sha=$(sha /boot/initramfs-linux.img)
+    # Exit 2: refused before anything was done (simurvan's code for a
+    # layout, space or config problem, sys_cmds.rs).
     unchanged() { # nothing installed, armed or snapshotted
         [[ $(canary) == 6-1 && ! -e /boot/simurvan/armed && -z $(efivar LoaderEntryDefault) ]] &&
             [[ $(snapper --no-dbus -c root list 2>/dev/null | wc -l) == "$snaps" && $(sha /boot/initramfs-linux.img) == "$before_sha" ]]
@@ -508,7 +510,7 @@ refusals() {
     sync
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
-    grep -q 'exit=1' <<<"$o" && grep -q 'MiB free' <<<"$o" && unchanged &&
+    grep -q 'exit=2' <<<"$o" && grep -q 'MiB free' <<<"$o" && unchanged &&
         pass "P a full EFI partition: the update refuses, nothing changed" || fail "P full ESP" "$o"
     rm -f /boot/e2e-fill
     sync
@@ -516,7 +518,7 @@ refusals() {
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     mount -o remount,rw /boot
-    grep -q 'exit=1' <<<"$o" && grep -q 'read-only' <<<"$o" && unchanged &&
+    grep -q 'exit=2' <<<"$o" && grep -q 'read-only' <<<"$o" && unchanged &&
         pass "P a read-only EFI partition: the update refuses, nothing changed" || fail "P read-only ESP" "$o"
     umount /boot
     o=$(out_of simurvan update -y)
@@ -524,7 +526,7 @@ refusals() {
     local d
     d=$(simurvan doctor 2>&1)
     mount /boot
-    grep -q 'exit=1' <<<"$o" && grep -q 'nothing is mounted there' <<<"$o" && unchanged &&
+    grep -q 'exit=2' <<<"$o" && grep -q 'nothing is mounted there' <<<"$o" && unchanged &&
         grep -q '^\[FAIL\] boot .*nothing is mounted there' <<<"$d" &&
         pass "P an unmounted EFI partition: the update refuses, doctor says so" || fail "P unmounted ESP" "$o; $(grep boot <<<"$d")"
     cp /boot/limine/limine.conf "$STATE/limine.conf.good"
@@ -533,7 +535,7 @@ refusals() {
     printf '%s\n' "$o" >>"$STATE/log"
     cp "$STATE/limine.conf.good" /boot/limine/limine.conf
     sync
-    grep -q 'exit=1' <<<"$o" && grep -q 'no timeout' <<<"$o" && unchanged &&
+    grep -q 'exit=2' <<<"$o" && grep -q 'no timeout' <<<"$o" && unchanged &&
         pass "P a Limine config that does not parse: the update refuses, nothing changed" || fail "P invalid config" "$o"
     grep -q '^\[ ok \] boot' <<<"$(simurvan doctor 2>&1)" && pass "P doctor: the boot check is ok again" || fail "P doctor after"
 }

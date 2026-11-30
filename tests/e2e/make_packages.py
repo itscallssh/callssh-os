@@ -22,6 +22,9 @@ e2e-canary owns /usr/bin/qs (the health check runs `qs --version`) and
   8  a bad upgrade the health check cannot see: its install script
      replaces the initramfs with zeros (non-empty, unbootable). The trial
      boot panics, and the next boot must be the previous kernel's slot
+  9  a bad upgrade: its install script overwrites the kernel image with
+     zeros (non-empty; Limine would refuse it and wait for a key). The
+     health check must see it has no boot signature and undo it
 
 With --no-qs the packages own only /usr/share/e2e/version (for a real
 simurvan install, where quickshell owns /usr/bin/qs) and version 3 is not
@@ -47,6 +50,7 @@ INSTALL = {
     5: "post_upgrade() {\n  rm -f /boot/initramfs-linux.img\n  touch /run/e2e-in-scriptlet\n  sleep 3600\n}\n",
     6: "post_upgrade() {\n  head -c 512 /dev/zero >> /boot/initramfs-linux.img\n}\n",
     8: "post_upgrade() {\n  head -c 65536 /dev/zero > /boot/initramfs-linux.img\n}\n",
+    9: "post_upgrade() {\n  head -c 1048576 /dev/zero > /boot/vmlinuz-linux\n}\n",
 }
 
 
@@ -108,7 +112,7 @@ def main() -> int:
         return 2
     out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
-    for v in (1, 2, 3, 4, 5, 6, 7, 8):
+    for v in (1, 2, 3, 4, 5, 6, 7, 8, 9):
         if v == 3 and not with_qs:
             continue
         print(build(out, v, with_qs))

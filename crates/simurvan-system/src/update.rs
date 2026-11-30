@@ -945,6 +945,49 @@ fn entry_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
                 format!("the boot entry {entry} needs /boot/{f}, which is missing or empty"),
             )
         })
+        .chain(limine_kernel_problems(&boot))
+        .collect()
+}
+
+/// The x86 Linux boot protocol's signature, at offset 0x202 of a bzImage.
+const KERNEL_SIGNATURE: (usize, &[u8]) = (0x202, b"HdrS");
+
+/// Kernels Limine's entries start must carry the boot protocol's signature:
+/// Limine refuses an image without it ("PANIC: linux: Invalid kernel
+/// signature") and then waits for a key, so a trial of a corrupted vmlinuz
+/// would not come back by itself (Limine probe, PR #63). Caught here, the
+/// update is undone before the reboot.
+fn limine_kernel_problems(boot: &std::path::Path) -> Vec<Problem> {
+    let mut seen = std::collections::BTreeSet::new();
+    crate::limine::entry_files(boot)
+        .into_iter()
+        .filter(|(_, f)| {
+            std::path::Path::new(f)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("vmlinuz"))
+        })
+        .filter(|(_, f)| seen.insert(f.clone()))
+        .filter_map(|(entry, f)| {
+            let p = boot.join(&f);
+            let ok = std::fs::File::open(&p).is_ok_and(|mut h| {
+                use std::io::{Read, Seek, SeekFrom};
+                let (at, sig) = KERNEL_SIGNATURE;
+                let mut buf = [0u8; 4];
+                h.seek(SeekFrom::Start(at as u64)).is_ok()
+                    && h.read_exact(&mut buf).is_ok()
+                    && buf == sig
+            });
+            // A missing or empty file is already named above.
+            let present = std::fs::metadata(&p).is_ok_and(|md| md.is_file() && md.len() > 0);
+            (present && !ok).then(|| {
+                problem(
+                    format!("kernel:{f}"),
+                    format!(
+                        "/boot/{f}, which the boot entry {entry} starts, is not a Linux kernel image (no boot signature): it would not boot"
+                    ),
+                )
+            })
+        })
         .collect()
 }
 
@@ -1928,11 +1971,28 @@ mod tests {
             "boot/limine/limine.conf",
             "timeout: 0\n\n/simurvan\n    protocol: linux\n    path: boot():/vmlinuz-linux\n    module_path: boot():/intel-ucode.img\n    module_path: boot():/initramfs-linux.img\n    cmdline: root=UUID=x rw rootflags=subvol=@\n",
         );
+        // A real bzImage carries "HdrS" at 0x202.
+        let mut kernel = vec![0u8; 0x400];
+        kernel[0x202..0x206].copy_from_slice(b"HdrS");
+        assert!(std::fs::write(r.join("boot/vmlinuz-linux"), &kernel).is_ok());
         let m = machine(r, healthy(Script::default(), &[]));
         let got: Vec<String> = health(&m, &[]).into_iter().map(|p| p.text).collect();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(
             got[0].contains("simurvan needs /boot/intel-ucode.img"),
+            "{got:?}"
+        );
+        // A corrupted kernel image: present, not empty, no boot signature.
+        write(r, "boot/intel-ucode.img", "U");
+        kernel[0x202..0x206].copy_from_slice(b"\0\0\0\0");
+        assert!(std::fs::write(r.join("boot/vmlinuz-linux"), &kernel).is_ok());
+        let m = machine(r, healthy(Script::default(), &[]));
+        let got: Vec<String> = health(&m, &[]).into_iter().map(|p| p.text).collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains(
+                "vmlinuz-linux, which the boot entry simurvan starts, is not a Linux kernel image"
+            ),
             "{got:?}"
         );
     }

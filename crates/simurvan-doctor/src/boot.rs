@@ -63,6 +63,78 @@ fn loader_checks<E: simurvan_system::Exec>(
     }
 }
 
+/// When the system's fstab mounts the EFI partition at `/boot` but nothing
+/// is mounted there now: why, for a failure. `None` otherwise, including
+/// when the mounts cannot be read.
+fn esp_unmounted(host: &Host) -> Option<String> {
+    let listed = host.read("/etc/fstab")?.lines().any(|l| {
+        let l = l.trim();
+        !l.starts_with('#') && l.split_whitespace().nth(1) == Some(limine::ESP)
+    });
+    let mounts = simurvan_system::layout::parse_mountinfo(&host.read("/proc/self/mountinfo")?);
+    (listed && simurvan_system::layout::mounted_at(&mounts, limine::ESP).is_none()).then(|| {
+        format!(
+            "fstab mounts the EFI partition at {}, but nothing is mounted there",
+            limine::ESP
+        )
+    })
+}
+
+/// The EFI partition's mount: FAT, writable (the kernel remounts FAT
+/// read-only after an error, and the update then cannot write a slot).
+fn esp_mount_checks(host: &Host, problems: &mut Vec<String>, notes: &mut Vec<String>) {
+    let Some(text) = host.read("/proc/self/mountinfo") else {
+        notes.push(format!("the mount of {} cannot be read", limine::ESP));
+        return;
+    };
+    let mounts = simurvan_system::layout::parse_mountinfo(&text);
+    match simurvan_system::layout::mounted_at(&mounts, limine::ESP) {
+        None => problems.push(format!(
+            "nothing is mounted at {}: the config there is not the EFI partition's",
+            limine::ESP
+        )),
+        Some(mt) if mt.fs_type != "vfat" => problems.push(format!(
+            "{} is {}, not the FAT EFI partition",
+            limine::ESP,
+            mt.fs_type
+        )),
+        Some(mt) if mt.options.split(',').any(|o| o == "ro") => problems.push(format!(
+            "{} is mounted read-only (after a FAT error the kernel does that): run sudo fsck.fat -a {}",
+            limine::ESP,
+            mt.source
+        )),
+        Some(_) => {}
+    }
+}
+
+/// `avail` bytes free on the EFI partition against the `need` of the next
+/// update's slot copy, with the headroom the update itself keeps.
+fn space_problem(avail: u64, need: u64) -> Option<String> {
+    let want = need + limine::ARM_HEADROOM;
+    (avail < want).then(|| {
+        format!(
+            "{} has {} MiB free; the next update needs about {} MiB for the previous kernel's copy, so it would refuse",
+            limine::ESP,
+            avail >> 20,
+            want.div_ceil(1 << 20)
+        )
+    })
+}
+
+/// Free bytes on the file system holding `abs` on the running machine.
+fn free_bytes(abs: &str) -> Option<u64> {
+    let out = std::process::Command::new("df")
+        .args(["-B1", "--output=avail", abs])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.trim().parse().ok())
+}
+
 /// The result from what the checks found.
 fn verdict(
     esp: &std::path::Path,
@@ -120,6 +192,13 @@ pub fn check(host: &Host) -> CheckResult {
     };
     let esp = host.path(limine::ESP);
     if !limine::configured(&m) {
+        if let Some(why) = esp_unmounted(host) {
+            return crate::fail(
+                NAME,
+                why,
+                "mount it (sudo mount /boot) and run simurvan doctor again; do not update before",
+            );
+        }
         if esp.join("loader/entries").is_dir() {
             return crate::pass(NAME, "systemd-boot with the update fallback of ADR 0010");
         }
@@ -132,6 +211,7 @@ pub fn check(host: &Host) -> CheckResult {
     let mut problems = Vec::new();
     let mut notes = Vec::new();
     let running = loader_checks(&m, &mut problems, &mut notes);
+    esp_mount_checks(host, &mut problems, &mut notes);
     let config = match limine::read_config(&m) {
         Ok(c) => {
             problems.extend(c.problems(&esp));
@@ -155,6 +235,22 @@ pub fn check(host: &Host) -> CheckResult {
     for slot in [limine::SLOT_A, limine::SLOT_B] {
         if let Err(e) = limine::slot_ok(&esp, slot) {
             problems.push(e);
+        }
+    }
+    if let Some(c) = &config
+        && host.root == std::path::Path::new("/")
+    {
+        match (limine::current_files(c), free_bytes(limine::ESP)) {
+            (Ok(files), Some(avail)) => {
+                let (spare, _) = limine::spare_slot(&limine::EfiVars::of(&m));
+                if let Ok(need) = limine::slot_need(&esp, spare, &esp, &files)
+                    && let Some(p) = space_problem(avail, need)
+                {
+                    problems.push(p);
+                }
+            }
+            (_, None) => notes.push(format!("the free space on {} cannot be read", limine::ESP)),
+            (Err(_), _) => {}
         }
     }
     let shipped = digest(&host.path("/usr/share/limine/BOOTX64.EFI"));
@@ -229,6 +325,12 @@ mod tests {
             w(t, b, b"limine");
         }
         assert!(std::fs::create_dir_all(t.join("sys/firmware/efi/efivars")).is_ok());
+        w(t, "proc/self/mountinfo", MOUNTS.as_bytes());
+        w(
+            t,
+            "etc/fstab",
+            b"UUID=a / btrfs rw,subvol=/@ 0 0\nUUID=B /boot vfat rw 0 2\n",
+        );
         w(
             t,
             "var/lib/pacman/local/limine-12.11.1-1/desc",
@@ -247,6 +349,7 @@ mod tests {
             &[7, 0, 0, 0, 1, 0],
         );
     }
+    const MOUNTS: &str = "36 1 0:30 /@ / rw,relatime - btrfs /dev/vda2 rw,subvol=/@\n40 36 254:1 / /boot rw,relatime - vfat /dev/vda1 rw,fmask=0077\n";
     fn loader_info(t: &Path, v: &str) {
         let mut b = vec![7u8, 0, 0, 0];
         b.extend(v.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -316,6 +419,58 @@ mod tests {
             "{}",
             r.summary
         );
+    }
+
+    #[test]
+    fn the_efi_partition_must_be_mounted_fat_and_writable() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        limine_host(t.path());
+        let cases = [
+            (
+                MOUNTS.replace(" rw,relatime - vfat", " ro,relatime - vfat"),
+                "read-only",
+            ),
+            (MOUNTS.replace("- vfat", "- ext4"), "not the FAT"),
+            (
+                MOUNTS.lines().next().unwrap_or_default().to_owned(),
+                "nothing is mounted at /boot",
+            ),
+        ];
+        for (mounts, want) in cases {
+            w(t.path(), "proc/self/mountinfo", mounts.as_bytes());
+            let r = check(&host(t.path()));
+            assert_eq!(r.status, Status::Fail, "{want}");
+            assert!(r.summary.contains(want), "{want}: {}", r.summary);
+        }
+    }
+
+    #[test]
+    fn an_unmounted_efi_partition_is_not_reported_as_no_limine() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        w(t.path(), "etc/fstab", b"UUID=B /boot vfat rw 0 2\n");
+        w(
+            t.path(),
+            "proc/self/mountinfo",
+            MOUNTS.lines().next().unwrap_or_default().as_bytes(),
+        );
+        let r = check(&host(t.path()));
+        assert_eq!(r.status, Status::Fail);
+        assert!(
+            r.summary.contains("nothing is mounted there"),
+            "{}",
+            r.summary
+        );
+        // Mounted: back to the ordinary "no Limine config" warning.
+        w(t.path(), "proc/self/mountinfo", MOUNTS.as_bytes());
+        assert_eq!(check(&host(t.path())).status, Status::Warn);
+    }
+
+    #[test]
+    fn too_little_space_for_the_next_update_is_named() {
+        assert_eq!(space_problem(300 << 20, 100 << 20), None);
+        assert!(space_problem(110 << 20, 100 << 20).is_some());
+        let p = space_problem(50 << 20, 100 << 20).unwrap_or_default();
+        assert!(p.contains("50 MiB free") && p.contains("116 MiB"), "{p}");
     }
 
     #[test]

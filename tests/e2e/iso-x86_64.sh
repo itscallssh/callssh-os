@@ -108,8 +108,21 @@ fi
 grep -aq 'ok \[6/12\] Download the packages' "$WORK/install.log" ||
     die "the installer did not download the packages before installing them (ADR 0019)"
 
-for n in 1 2 3 4 5; do
+# Boot 6 is a trial of an initramfs that cannot boot: it must panic and
+# reset by itself (panic=10; -no-reboot ends QEMU), well inside a short
+# limit, and boot 7 checks that the firmware then took the previous slot.
+for n in 1 2 3 4 5 6 7; do
     say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"
+    if ((n > 1)) && grep -aq 'E2E-NEXT-BOOT-FAILS' "$WORK/boot$((n - 1)).log"; then
+        t0=$SECONDS
+        TIMEOUT=300 vm "boot$n"
+        if grep -aq 'E2E: ' "$WORK/boot$n.log" || ((SECONDS - t0 >= 290)); then
+            say "boot $n should have failed by itself and did not ($((SECONDS - t0)) s)"
+            break
+        fi
+        say "boot $n failed by itself, as it should, in $((SECONDS - t0)) s"
+        continue
+    fi
     vm "boot$n"
     grep -aq 'E2E-RESULT' "$WORK/boot$n.log" && break
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }

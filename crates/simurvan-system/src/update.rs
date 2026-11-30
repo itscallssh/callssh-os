@@ -157,6 +157,7 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
         )));
     }
     check_space(m)?;
+    check_boot(m)?;
     // The databases before anything is changed: a repository that cannot
     // be reached, or is half way through publishing (database and signature
     // from different moments), stops the update here, with nothing to undo.
@@ -672,6 +673,39 @@ fn pacman_running<E: Exec>(m: &Machine<E>) -> bool {
 }
 
 /// Refuse when `/` has less than [`MIN_FREE_BYTES`] available.
+/// The boot side must be able to take an update before anything changes:
+/// the EFI partition mounted where fstab puts it (unmounted, pacman would
+/// write the new kernel into the root's empty `/boot` and the firmware would
+/// keep the old one), and on Limine machines (ADR 0021) a config that parses
+/// and room on the partition for the previous kernel's slot copy. Each
+/// refusal comes before the snapshot, with nothing to undo.
+fn check_boot<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let fstab = std::fs::read_to_string(m.path("/etc/fstab")).unwrap_or_default();
+    let lists_boot = fstab.lines().any(|l| {
+        let l = l.trim();
+        !l.starts_with('#') && l.split_whitespace().nth(1) == Some(boot::BOOT_DIR)
+    });
+    if lists_boot
+        && let Ok(text) = std::fs::read_to_string(m.path("/proc/self/mountinfo"))
+        && layout::mounted_at(&layout::parse_mountinfo(&text), boot::BOOT_DIR).is_none()
+    {
+        return Err(Error::Layout(format!(
+            "/etc/fstab mounts the EFI partition at {0}, but nothing is mounted there; mount it (sudo mount {0}) and update again",
+            boot::BOOT_DIR
+        )));
+    }
+    if !crate::limine::configured(m) {
+        return Ok(());
+    }
+    let cfg = crate::limine::read_config(m)?;
+    let files = crate::limine::current_files(&cfg)?;
+    let esp = m.path(crate::limine::ESP);
+    let (slot, _) = crate::limine::spare_slot(&crate::limine::EfiVars::of(m));
+    let need = crate::limine::slot_need(&esp, slot, &esp, &files)?;
+    crate::limine::esp_check(m, need + crate::limine::ARM_HEADROOM)?;
+    Ok(())
+}
+
 fn check_space<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     let out = m.exec.output("df", &["--output=avail", "-B1", "/"])?;
     let avail: u64 = out
@@ -1883,6 +1917,77 @@ mod tests {
         for w in want {
             assert!(got.iter().any(|g| g.contains(w)), "{w} not in {got:?}");
         }
+    }
+
+    #[test]
+    fn health_reads_limines_config_for_the_files_the_boot_needs() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(
+            r,
+            "boot/limine/limine.conf",
+            "timeout: 0\n\n/simurvan\n    protocol: linux\n    path: boot():/vmlinuz-linux\n    module_path: boot():/intel-ucode.img\n    module_path: boot():/initramfs-linux.img\n    cmdline: root=UUID=x rw rootflags=subvol=@\n",
+        );
+        let m = machine(r, healthy(Script::default(), &[]));
+        let got: Vec<String> = health(&m, &[]).into_iter().map(|p| p.text).collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("simurvan needs /boot/intel-ucode.img"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn the_boot_side_refuses_before_anything_changes() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let r = t.path();
+        let mnt = "36 1 0:30 /@ / rw - btrfs /dev/vda2 rw,subvol=/@\n";
+        let esp = "40 36 254:1 / /boot rw,relatime - vfat /dev/vda1 rw\n";
+        write(
+            r,
+            "etc/fstab",
+            "UUID=a / btrfs rw,subvol=/@ 0 0\nUUID=B /boot vfat rw 0 2\n",
+        );
+        write(r, "proc/self/mountinfo", mnt);
+        let none = || machine(r, Script::default());
+        assert!(
+            matches!(check_boot(&none()), Err(Error::Layout(e)) if e.contains("nothing is mounted there"))
+        );
+        write(r, "proc/self/mountinfo", &format!("{mnt}{esp}"));
+        // Not a Limine machine: nothing more to check.
+        assert!(check_boot(&none()).is_ok());
+        for (n, b) in [
+            ("vmlinuz-linux", "K"),
+            ("initramfs-linux.img", "I"),
+            ("intel-ucode.img", "U"),
+        ] {
+            write(r, &format!("boot/{n}"), b);
+        }
+        let files = crate::limine::KernelFiles::arch_linux(Some("intel-ucode.img"));
+        let conf = crate::limine::standard(&files, "root=UUID=x rw").render();
+        write(
+            r,
+            "boot/limine/limine.conf",
+            &conf.replace("timeout:", "# timeout:"),
+        );
+        assert!(matches!(check_boot(&none()), Err(Error::Invalid(e)) if e.contains("no timeout")));
+        write(r, "boot/limine/limine.conf", &conf);
+        let fm = "findmnt -n -o SOURCE,FSTYPE,OPTIONS --mountpoint /boot";
+        let df = "df -B1 --output=avail /boot";
+        let full = Script::default()
+            .out(fm, "/dev/vda1 vfat rw,relatime\n")
+            .out(df, "Avail\n1048576\n");
+        assert!(
+            matches!(check_boot(&machine(r, full)), Err(Error::NoSpace(e)) if e.contains("1 MiB free"))
+        );
+        let ro = Script::default().out(fm, "/dev/vda1 vfat ro,relatime\n");
+        assert!(
+            matches!(check_boot(&machine(r, ro)), Err(Error::Layout(e)) if e.contains("read-only"))
+        );
+        let room = Script::default()
+            .out(fm, "/dev/vda1 vfat rw,relatime\n")
+            .out(df, "Avail\n524288000\n");
+        assert!(check_boot(&machine(r, room)).is_ok());
     }
 
     #[test]

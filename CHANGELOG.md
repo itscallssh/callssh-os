@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- Live ISO: `systemd-vconsole-setup` no longer fails at boot. Arch's kernel deferred fbcon's take-over until the root login on tty1, when udev reran the console setup and `loadkeys` hit tty1 mid-hangup (EIO). Every archiso boot entry now passes `fbcon=nodefer`; `iso/build.sh` refuses an entry without it, and the ISO end-to-end test checks the live command line.
+
 ### Added (ADR 0023; phase 1C)
 - Limine's menu carries Simurvan's look (branding, Chini colours, a wallpaper of the name in Libron on the EFI partition) and lists the other systems found on every EFI partition after Simurvan's entries: Windows Boot Manager and other EFI loaders, chainloaded by partition GUID, never written to. With another system present the menu waits 5 s; with none it stays hidden. Each entry says what it is (`comment`). `simurvan boot config` writes the menu again (a Windows installed later shows up). The config's validator accepts exactly these options.
 

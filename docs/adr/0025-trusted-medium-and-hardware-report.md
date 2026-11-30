@@ -1,6 +1,6 @@
 # 0025. A medium that proves itself, and a hardware report before the disk
 
-- Status: proposed
+- Status: accepted (2026-11-30, Saman)
 - Date: 2026-11-30
 - Amends: [0022](0022-native-installer.md) (the installer's first screen and
   its preflight)

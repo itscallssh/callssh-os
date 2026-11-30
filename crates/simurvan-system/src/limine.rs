@@ -874,9 +874,35 @@ pub fn update_binary<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     Ok(true)
 }
 
+/// The installed limine package's upstream version (`12.11.1` of
+/// `12.11.1-1`), from pacman's database.
+pub fn installed_limine_version<E: Exec>(m: &Machine<E>) -> Option<String> {
+    let dir = m.path("/var/lib/pacman/local");
+    let entry = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_prefix("limine-")
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        })?;
+    let desc = std::fs::read_to_string(entry.path().join("desc")).ok()?;
+    let mut lines = desc.lines();
+    while let Some(l) = lines.next() {
+        if l == "%VERSION%" {
+            let v = lines.next()?;
+            let v = v.rsplit_once('-').map_or(v, |(up, _)| up);
+            let v = v.split_once(':').map_or(v, |(_, up)| up);
+            return Some(v.to_owned());
+        }
+    }
+    None
+}
+
 /// During the boot check: when a new Limine is pending and this boot came
 /// through the copy at `/EFI/simurvan` (the loader says so in
-/// `LoaderImageIdentifier`), the removable copy gets it too. Without that
+/// `LoaderImageIdentifier`, or `LoaderInfo` names the installed version),
+/// the removable copy gets it too. Without that
 /// evidence nothing changes: the previous binary stays the fallback.
 ///
 /// # Errors
@@ -888,12 +914,19 @@ pub fn promote_binary<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     if !pending.exists() {
         return Ok(false);
     }
-    let image = EfiVars::of(m)
+    let vars = EfiVars::of(m);
+    let image = vars
         .get("LoaderImageIdentifier")
         .unwrap_or_default()
         .replace('/', "\\")
         .to_ascii_lowercase();
-    if !image.contains("\\efi\\simurvan\\") {
+    // Limine 12.11 sets LoaderInfo ("Limine 12.11.1") but not
+    // LoaderImageIdentifier (ISO E2E run 46332926536). The removable copy
+    // still holds the previous version, so the installed package's version
+    // in LoaderInfo means this boot came through the new binary.
+    let via_info = installed_limine_version(m)
+        .is_some_and(|v| vars.get("LoaderInfo").as_deref() == Some(format!("Limine {v}").as_str()));
+    if !(image.contains("\\efi\\simurvan\\") || via_info) {
         return Ok(false);
     }
     let primary = esp.join(LIMINE_PRIMARY);
@@ -1486,5 +1519,44 @@ mod tests {
             "old"
         );
         assert!(!esp.join(LIMINE_PENDING).exists());
+    }
+
+    #[test]
+    fn loader_info_with_the_new_version_promotes_the_binary() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        for (p, b) in [
+            ("usr/share/limine/BOOTX64.EFI", "new"),
+            ("boot/EFI/simurvan/BOOTX64.EFI", "old"),
+            ("boot/EFI/BOOT/BOOTX64.EFI", "old"),
+            (
+                "var/lib/pacman/local/limine-12.11.3-1/desc",
+                "%NAME%\nlimine\n\n%VERSION%\n12.11.3-1\n",
+            ),
+        ] {
+            let p = t.path().join(p);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(t.path())).is_ok());
+            assert!(std::fs::write(p, b).is_ok());
+        }
+        assert_eq!(installed_limine_version(&mm).as_deref(), Some("12.11.3"));
+        assert_eq!(update_binary(&mm).ok(), Some(true));
+        let info = |v: &str| {
+            let mut b = vec![6u8, 0, 0, 0];
+            b.extend(v.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            assert!(std::fs::write(var(t.path(), "LoaderInfo"), b).is_ok());
+        };
+        // Booted through the old binary (the firmware fell back): no.
+        info("Limine 12.11.1");
+        assert_eq!(promote_binary(&mm).ok(), Some(false));
+        info("Limine 12.11.3");
+        assert_eq!(promote_binary(&mm).ok(), Some(true));
+        assert_eq!(
+            std::fs::read_to_string(esp.join(LIMINE_REMOVABLE)).unwrap_or_default(),
+            "new"
+        );
     }
 }

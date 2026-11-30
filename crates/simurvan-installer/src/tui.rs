@@ -174,6 +174,9 @@ pub struct App {
     pub anim: usize,
     pub tick: usize,
     pub quit: bool,
+    /// Enter on a finished *Done* restarts the machine (not with
+    /// `--no-reboot`, which only returns to the shell).
+    pub reboot: bool,
 }
 
 impl App {
@@ -213,6 +216,7 @@ impl App {
             anim: 0,
             tick: 0,
             quit: false,
+            reboot: true,
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
         let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
@@ -1006,7 +1010,11 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                 }
                 lines.push(Line::raw(""));
                 lines.push(Line::styled(
-                    centred("Remove the USB stick, then press Enter to restart."),
+                    centred(if app.reboot {
+                        "Remove the USB stick, then press Enter to restart."
+                    } else {
+                        "Press Enter to return to the shell."
+                    }),
                     Style::default().fg(TEXT),
                 ));
             }
@@ -1089,6 +1097,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         (Screen::Look, ..) => "type the disk's path    Enter begin    Esc change something",
         (Screen::Installing, ..) => "please wait",
         (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
+        (Screen::Done, ..) if app.reboot && app.outcome == Some(Ok(())) => "Enter restart",
         (Screen::Done, ..) => "Enter finish",
     };
     f.render_widget(
@@ -1136,6 +1145,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let mut app = App::new(checks, found);
+    app.reboot = reboot;
     // A panic must not leave the console raw, blank and recoloured: put it
     // back, then let the default hook print the message on a usable screen.
     let default_hook = std::panic::take_hook();

@@ -6,7 +6,9 @@
 # "E2E: PASS|FAIL <name>" lines to the serial console, then
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
 #
-#   boot 1  the fresh install: layout, boot, doctor, services, desktop
+#   boot 1  the fresh install: the login screen and the desktop; no failed
+#           unit, no error in the kernel's or any service's log, the
+#           network up by itself; layout, boot, doctor, services, desktop
 #           programs; install.sh --dry-run as the user; the signed simurvan
 #           repository (keyring, pacman.conf); a real update from the Arch
 #           mirrors and that repository; then canary
@@ -290,11 +292,53 @@ login_screen() {
     fi
     { journalctl -b -u greetd --no-pager; journalctl -b -t simurvan-session --no-pager; } >>"$STATE/log" 2>&1
     pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
+    local gw
+    gw=$(journalctl -b "_UID=$(id -u greeter)" -p warning --no-pager -q 2>&1 | grep -E 'xdg-desktop-portal|wireplumber|pipewire' || true)
+    [[ -z $gw ]] && pass "the login screen started no portal and no sound server (nothing logged)" || fail "greeter services" "$gw"
+    for _ in $(seq 1 20); do pgrep -u saman -x wireplumber >/dev/null && break; sleep 1; done
+    pgrep -u saman -x wireplumber >/dev/null && pgrep -u saman -x pipewire >/dev/null &&
+        pass "saman's session has its sound server (PipeWire, WirePlumber)" || fail "sound server" "$(pgrep -a -u saman)"
+}
+
+# The first boot after the install, as the person sees it: nothing failed,
+# nothing logged at error level or worse (kernel, drivers, firmware,
+# services), and the network came up through NetworkManager by itself.
+# The test's own unit is left out: it is still starting.
+clean_boot() {
+    local failed errs kerr i net
+    # Boot is over when no job but this test's own is queued.
+    for i in $(seq 1 120); do
+        systemctl list-jobs --no-legend --plain 2>/dev/null | grep -vq iso-e2e || break
+        sleep 1
+    done
+    failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
+    [[ -z $failed ]] && pass "no unit failed on the installed system's first boot" ||
+        fail "failed units" "$failed $(systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40)"
+    # Known and harmless, kept out with the reason: the kernel says at error
+    # level that the CPU offers no Intel TDX (a host feature for confidential
+    # VMs) on every machine without it, this VM included.
+    kerr=$(journalctl -b -k -p err --no-pager -q -o short-monotonic 2>&1 |
+        grep -v -e 'virt/tdx: TDX not supported by the host platform' || true)
+    [[ -z $kerr ]] && pass "the kernel logged no error (drivers, firmware, file systems)" ||
+        fail "kernel errors" "$kerr"
+    errs=$(journalctl -b -p err --no-pager -q -o short-monotonic _TRANSPORT=syslog + _TRANSPORT=journal + _TRANSPORT=stdout 2>&1 |
+        grep -v -e 'iso-e2e' -e 'iso-guest' || true)
+    [[ -z $errs ]] && pass "no service logged an error on the first boot" || fail "service errors" "$errs"
+    for i in $(seq 1 60); do
+        net=$(nmcli -t -f STATE general 2>/dev/null)
+        [[ $net == connected ]] && break
+        sleep 1
+    done
+    [[ $net == connected ]] && systemctl is-active --quiet NetworkManager.service &&
+        pass "NetworkManager connected by itself ($(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | grep ':connected' | tr '\n' ' ')after ${i}s)" ||
+        fail "network" "state=$net $(nmcli -t device 2>&1 | tr '\n' ' ') $(journalctl -b -u NetworkManager --no-pager | tail -n 15)"
+    { echo "--- journal -p warning (first boot)"; journalctl -b -p warning --no-pager -q -o short-monotonic; } >>"$STATE/log" 2>&1
 }
 
 stage1() {
     say "boot 1: the fresh install"
     login_screen
+    clean_boot
     local secs o doc
     secs=$(cat "$STATE/install-seconds" 2>/dev/null || echo 99999)
     ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"

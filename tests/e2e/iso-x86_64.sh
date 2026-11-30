@@ -102,6 +102,11 @@ QMP_ONCE_MARKER="install medium" QMP_ONCE_AFTER=12 \
     vm install -cdrom "$ISO" -boot d
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+# Enter on the installer's last screen restarts the machine (QEMU
+# -no-reboot then exits): the kernel's own last words, after the install.
+sed -n '/ISO-E2E: INSTALL-DONE/,$p' "$WORK/install.log" | grep -aq 'reboot: Restarting system' ||
+    die "Enter on the installer's last screen did not restart the machine"
+say "PASS Enter on the installer's last screen restarted the machine"
 grep -aq 'ISO-E2E: PASS the live ISO booted through its own EFI loader' "$WORK/install.log" ||
     die "the live ISO did not boot through its own EFI loader"
 if grep -aq 'ISO-E2E: FAIL' "$WORK/install.log"; then

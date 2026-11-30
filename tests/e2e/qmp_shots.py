@@ -103,7 +103,14 @@ def main() -> int:
                         lines = [l.decode(errors="replace").strip() for l in lf.read().split(b"\n")]
                 except OSError:
                     lines = []
-                cmds = [l for l in lines if l.startswith("E2E-KEYS ") or l.startswith("E2E-SHOT ")]
+                # A marker can share its serial line with other output: take
+                # it from wherever it starts.
+                cmds = []
+                for l in lines:
+                    for m in ("E2E-KEYS ", "E2E-SHOT "):
+                        if m in l:
+                            cmds.append(l[l.index(m) :])
+                            break
                 for l in cmds[done_lines:]:
                     if l.startswith("E2E-KEYS "):
                         for k in keys_of(l[len("E2E-KEYS ") :]):

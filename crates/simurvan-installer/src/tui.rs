@@ -437,7 +437,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     Span::styled(
                         format!(" {v}{cursor} "),
                         if sel {
-                            Style::default().fg(TEXT).bg(RAISED)
+                            Style::default().fg(TEXT).bg(SOFT)
                         } else {
                             Style::default().fg(TEXT)
                         },
@@ -478,7 +478,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ),
                     Span::styled(
                         format!(" {}\u{2581} ", app.typed),
-                        Style::default().fg(TEXT).bg(RAISED),
+                        Style::default().fg(TEXT).bg(SOFT),
                     ),
                 ]));
             }

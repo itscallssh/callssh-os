@@ -4,10 +4,27 @@
 
 use crate::Error;
 
-/// The user's choices. The password is kept only until it is hashed.
+/// How Simurvan goes onto the disk (ADR 0023 decision 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Install {
+    /// Erase the whole disk.
+    #[default]
+    Disk,
+    /// Two new partitions in the largest free gap; nothing else written.
+    Free,
+}
+
+/// The user's choices. The password and the passphrase are kept only until
+/// they are used.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Answers {
     pub disk: String,
+    pub install: Install,
+    /// LUKS2 for Simurvan's partition (ADR 0024 decision 4).
+    pub encrypt: bool,
+    pub passphrase: String,
+    /// The person's own name (GECOS), shown by the login screen.
+    pub fullname: String,
     pub username: String,
     pub password: String,
     pub hostname: String,
@@ -21,6 +38,10 @@ impl std::fmt::Debug for Answers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Answers")
             .field("disk", &self.disk)
+            .field("install", &self.install)
+            .field("encrypt", &self.encrypt)
+            .field("passphrase", &"<hidden>")
+            .field("fullname", &self.fullname)
             .field("username", &self.username)
             .field("password", &"<hidden>")
             .field("hostname", &self.hostname)
@@ -34,6 +55,10 @@ impl Default for Answers {
     fn default() -> Self {
         Self {
             disk: String::new(),
+            install: Install::Disk,
+            encrypt: false,
+            passphrase: String::new(),
+            fullname: String::new(),
             username: String::new(),
             password: String::new(),
             hostname: "simurvan".into(),
@@ -65,6 +90,60 @@ pub fn check_username(u: &str) -> Result<(), String> {
         return Err("root is not a user name you can choose".into());
     }
     Ok(())
+}
+
+/// The person's name: any script (Persian included), one line, no `:`
+/// (the passwd field separator), up to 100 characters.
+///
+/// # Errors
+///
+/// Says what is wrong with it.
+pub fn check_fullname(n: &str) -> Result<(), String> {
+    let n = n.trim();
+    if n.is_empty() {
+        Err("your name, as you want it shown".into())
+    } else if n.chars().count() > 100 {
+        Err("up to 100 characters".into())
+    } else if n.chars().any(|c| c == ':' || c == ',' || c.is_control()) {
+        Err("no : , or line breaks".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// A user name from the person's name: the first word's ASCII letters and
+/// digits, lowercase (`Saman Shirdel` gives `saman`); empty when the name
+/// has none (a name in Persian script), and the field is then typed.
+pub fn suggest_username(fullname: &str) -> String {
+    let first = fullname.split_whitespace().next().unwrap_or("");
+    let s: String = first
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let s = s
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .to_owned();
+    if check_username(&s).is_ok() {
+        s
+    } else {
+        String::new()
+    }
+}
+
+/// The encryption passphrase: at least 8 characters, one line.
+///
+/// # Errors
+///
+/// Says what is wrong with it.
+pub fn check_passphrase(p: &str) -> Result<(), String> {
+    if p.chars().count() < 8 {
+        Err("at least 8 characters".into())
+    } else if p.contains('\n') || p.contains('\r') {
+        Err("no line breaks".into())
+    } else {
+        Ok(())
+    }
 }
 
 /// A host name: lowercase letters, digits and `-`, 1 to 63, no `-` at
@@ -153,6 +232,32 @@ impl Answers {
             let v = v.to_owned();
             match k.trim() {
                 "DISK" => a.disk = v,
+                "INSTALL" => {
+                    a.install = match v.as_str() {
+                        "disk" => Install::Disk,
+                        "free" => Install::Free,
+                        _ => {
+                            return Err(Error::Answer(format!(
+                                "line {}: INSTALL is disk or free",
+                                n + 1
+                            )));
+                        }
+                    };
+                }
+                "ENCRYPT" => {
+                    a.encrypt = match v.as_str() {
+                        "yes" => true,
+                        "no" => false,
+                        _ => {
+                            return Err(Error::Answer(format!(
+                                "line {}: ENCRYPT is yes or no",
+                                n + 1
+                            )));
+                        }
+                    };
+                }
+                "PASSPHRASE" => a.passphrase = v,
+                "FULLNAME" => a.fullname = v,
                 "USERNAME" => a.username = v,
                 "PASSWORD" => a.password = v,
                 "HOSTNAME" => a.hostname = v,
@@ -176,6 +281,12 @@ impl Answers {
         };
         if self.disk.is_empty() {
             return Err(Error::Answer("DISK: no disk chosen".into()));
+        }
+        if !self.fullname.is_empty() {
+            field("FULLNAME", check_fullname(&self.fullname))?;
+        }
+        if self.encrypt {
+            field("PASSPHRASE", check_passphrase(&self.passphrase))?;
         }
         field("USERNAME", check_username(&self.username))?;
         field("PASSWORD", check_password(&self.password))?;
@@ -217,6 +328,7 @@ mod tests {
             timezone: "Asia/Tehran".into(),
             keymap: "us".into(),
             erase: "/dev/vda".into(),
+            ..Answers::default()
         };
         assert!(good.check(t.path()).is_ok());
         for (f, bad) in [
@@ -282,5 +394,38 @@ mod tests {
                 "{f}"
             );
         }
+    }
+
+    #[test]
+    fn the_new_answers_parse_and_old_files_keep_working() {
+        let a = Answers::parse(
+            "DISK=/dev/nvme0n1\nINSTALL=free\nENCRYPT=yes\nPASSPHRASE=correct horse\nFULLNAME=سامان شیردل\nUSERNAME=saman\n",
+        );
+        let Ok(a) = a else { return };
+        assert_eq!(a.install, Install::Free);
+        assert!(a.encrypt);
+        assert_eq!(a.fullname, "سامان شیردل");
+        assert!(!format!("{a:?}").contains("horse"));
+        let old = Answers::parse("DISK=/dev/vda\nUSERNAME=saman\n").unwrap_or_default();
+        assert_eq!(old.install, Install::Disk);
+        assert!(!old.encrypt);
+        assert!(Answers::parse("INSTALL=half\n").is_err());
+        assert!(Answers::parse("ENCRYPT=maybe\n").is_err());
+    }
+
+    #[test]
+    fn names_passphrases_and_suggested_user_names() {
+        assert!(check_fullname("Saman Shirdel").is_ok());
+        assert!(check_fullname("سامان").is_ok());
+        assert!(check_fullname("  ").is_err());
+        assert!(check_fullname("a:b").is_err());
+        assert!(check_fullname(&"x".repeat(101)).is_err());
+        assert_eq!(suggest_username("Saman Shirdel"), "saman");
+        assert_eq!(suggest_username("Zoë-Ann O'Neil"), "zoann");
+        assert_eq!(suggest_username("سامان شیردل"), "");
+        assert_eq!(suggest_username("2pac"), "pac");
+        assert!(check_passphrase("1234567").is_err());
+        assert!(check_passphrase("12345678").is_ok());
+        assert!(check_passphrase("1234567\n8").is_err());
     }
 }

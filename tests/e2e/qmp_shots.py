@@ -10,8 +10,14 @@ LOG, TEXT and Enter are sent as key presses (the login screen test).
 
 With LOG it also follows two kinds of lines in it, each once, in order:
 "E2E-KEYS <keys>" types <keys> ({ret} {esc} {up} {down} {tab} {bksp} for
-those keys; any other character as itself), and "E2E-SHOT <name>" saves the
+those keys; any other character as itself, capitals with Shift), and
+"E2E-SHOT <name>" saves the
 screen as <name>.png (the installer's screens, iso-live.sh).
+
+With LOG and QMP_TYPE_TEXT in the environment it also types that text and
+Enter every QMP_TYPE_EVERY seconds (default 15), from QMP_TYPE_START seconds
+(default 20) on, until QMP_TYPE_STOP appears in the log: a passphrase asked
+at the boot screen, where nothing reaches the serial log to wait for.
 
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
 """
@@ -31,18 +37,20 @@ NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "
 
 
 def keys_of(spec: str) -> list:
-    """{ret}saman{tab} -> qcodes; unknown characters are skipped."""
+    """{ret}Saman{tab} -> key chords (lists of qcodes, Shift for capitals);
+    unknown characters are skipped."""
     out, i = [], 0
     while i < len(spec):
         if spec[i] == "{" and "}" in spec[i:]:
             name = spec[i + 1 : spec.index("}", i)]
             if name in NAMED:
-                out.append(NAMED[name])
+                out.append([NAMED[name]])
             i = spec.index("}", i) + 1
             continue
-        q = QCODES.get(spec[i])
+        c = spec[i]
+        q = QCODES.get(c.lower()) if c.isupper() else QCODES.get(c)
         if q:
-            out.append(q)
+            out.append(["shift", q] if c.isupper() else [q])
         i += 1
     return out
 
@@ -95,6 +103,11 @@ def main() -> int:
         tmp = os.path.join(out, f".{prefix}.tmp.png")
         typed = False
         done_lines = 0
+        repeat = os.environ.get("QMP_TYPE_TEXT")
+        repeat_start = float(os.environ.get("QMP_TYPE_START", "20"))
+        repeat_every = float(os.environ.get("QMP_TYPE_EVERY", "15"))
+        repeat_stop = os.environ.get("QMP_TYPE_STOP", "")
+        repeat_next = repeat_start
         log_path = sys.argv[5] if len(sys.argv) >= 6 else None
         while True:
             if log_path:
@@ -113,13 +126,26 @@ def main() -> int:
                             break
                 for l in cmds[done_lines:]:
                     if l.startswith("E2E-KEYS "):
-                        for k in keys_of(l[len("E2E-KEYS ") :]):
-                            call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k}]}})
+                        for chord in keys_of(l[len("E2E-KEYS ") :]):
+                            call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                             time.sleep(0.08)
                     else:
                         name = "".join(c for c in l[len("E2E-SHOT ") :] if c.isalnum() or c in "-_")
                         call({"execute": "screendump", "arguments": {"filename": os.path.join(out, name + ".png"), "format": "png"}})
                     done_lines += 1
+            if repeat and log_path and time.time() - t0 >= repeat_next:
+                try:
+                    with open(log_path, "rb") as lf:
+                        stop = bool(repeat_stop) and repeat_stop.encode() in lf.read()
+                except OSError:
+                    stop = False
+                if stop:
+                    repeat = None
+                else:
+                    for chord in keys_of(repeat + "{ret}"):
+                        call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
+                        time.sleep(0.08)
+                    repeat_next += repeat_every
             if typing and not typed:
                 log, marker, text = typing
                 try:

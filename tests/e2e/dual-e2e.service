@@ -1,0 +1,16 @@
+[Unit]
+Description=simurvan dual-boot end-to-end test (ADR 0023, 0024)
+After=network-online.target local-fs.target simurvan-update-recover.service simurvan-firstboot.service
+Wants=network-online.target
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+ExecStart=/root/e2e/dual-guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

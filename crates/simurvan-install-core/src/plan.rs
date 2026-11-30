@@ -2,8 +2,8 @@
 //! to a plan the install steps accept.
 
 use crate::Error;
-use crate::answers::Answers;
-use crate::disks::{Disk, human};
+use crate::answers::{Answers, Install};
+use crate::disks::{Disk, Gap, human};
 
 /// The EFI system partition's size (ADR 0021: room for the kernel, two
 /// slots and the fallback initramfs).
@@ -19,11 +19,28 @@ pub const SUBVOLUMES: [(&str, &str); 5] = [
     ("@pkg", "/var/cache/pacman/pkg"),
 ];
 
+/// Where on the disk Simurvan goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The whole disk, erased: partitions 1 (ESP) and 2.
+    Disk,
+    /// Inside `gap` only (ADR 0023 decision 1): `reclaim` are Simurvan's
+    /// own partitions from an unfinished run, removed first; the new ESP
+    /// and root take partition numbers `esp` and `root`.
+    Free {
+        gap: Gap,
+        reclaim: Vec<u32>,
+        esp: u32,
+        root: u32,
+    },
+}
+
 /// What the user chose, with the disk it applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub disk: Disk,
     pub answers: Answers,
+    pub target: Target,
 }
 
 /// A plan the user confirmed by typing the disk's path back. The install
@@ -56,10 +73,51 @@ impl Plan {
                 disk.path
             )));
         }
+        let target = match answers.install {
+            Install::Disk => Target::Disk,
+            Install::Free => {
+                let gap = disk.free_space().map_err(|why| {
+                    Error::Disk(format!(
+                        "{}: no room next to what is there: {why}",
+                        disk.path
+                    ))
+                })?;
+                let t = disk.table.clone().unwrap_or_default();
+                let mut free =
+                    (1..=128u32).filter(|n| !t.numbers.contains(n) || t.reclaim.contains(n));
+                let (Some(esp), Some(root)) = (free.next(), free.next()) else {
+                    return Err(Error::Disk(format!(
+                        "{}: no free partition numbers",
+                        disk.path
+                    )));
+                };
+                Target::Free {
+                    gap,
+                    reclaim: t.reclaim.clone(),
+                    esp,
+                    root,
+                }
+            }
+        };
         Ok(Self {
             disk: disk.clone(),
             answers,
+            target,
         })
+    }
+
+    /// Whether the whole disk is erased.
+    pub fn erases(&self) -> bool {
+        self.target == Target::Disk
+    }
+
+    /// The heading over [`Plan::erased`].
+    pub fn disk_heading(&self) -> &'static str {
+        if self.erases() {
+            "Erased, all of it"
+        } else {
+            "Kept as it is: nothing on these partitions is touched"
+        }
     }
 
     /// What will be erased: the disk, and each partition on it.
@@ -78,7 +136,16 @@ impl Plan {
         if d.parts.is_empty() {
             out.push("no partitions on it".into());
         }
-        for p in &d.parts {
+        let reclaimed = |path: &str| match &self.target {
+            Target::Free { reclaim, .. } => reclaim.iter().any(|n| {
+                path.strip_prefix(d.path.as_str())
+                    .map(|r| r.trim_start_matches('p'))
+                    .and_then(|r| r.parse::<u32>().ok())
+                    == Some(*n)
+            }),
+            Target::Disk => false,
+        };
+        for p in d.parts.iter().filter(|p| !reclaimed(&p.path)) {
             let mut what = vec![human(p.size)];
             what.extend(p.fstype.clone());
             what.extend(p.label.as_ref().map(|l| format!("\"{l}\"")));
@@ -91,28 +158,78 @@ impl Plan {
     pub fn actions(&self) -> Vec<String> {
         let a = &self.answers;
         let subvols: Vec<&str> = SUBVOLUMES.iter().map(|(s, _)| *s).collect();
-        vec![
-            format!(
-                "Erase all of {} and write a new GPT partition table",
-                self.disk.path
-            ),
-            format!(
-                "Partition 1: EFI system partition, {}, FAT32, mounted at /boot",
-                human(ESP_SIZE)
-            ),
-            format!(
-                "Partition 2: the rest, {}, btrfs with {}",
-                human(self.disk.size.saturating_sub(ESP_SIZE + (2 << 20))),
-                subvols.join(" ")
-            ),
+        let fs = if a.encrypt {
+            format!("encrypted (LUKS2), btrfs inside with {}", subvols.join(" "))
+        } else {
+            format!("btrfs with {}", subvols.join(" "))
+        };
+        let mut out = match &self.target {
+            Target::Disk => vec![
+                format!(
+                    "Erase all of {} and write a new GPT partition table",
+                    self.disk.path
+                ),
+                format!(
+                    "Partition 1: EFI system partition, {}, FAT32, mounted at /boot",
+                    human(ESP_SIZE)
+                ),
+                format!(
+                    "Partition 2: the rest, {}, {fs}",
+                    human(self.disk.size.saturating_sub(ESP_SIZE + (2 << 20)))
+                ),
+            ],
+            Target::Free {
+                gap,
+                reclaim,
+                esp,
+                root,
+            } => {
+                let mut v = vec![format!(
+                    "Use the free space on {}: {} (sectors {} to {}); nothing outside it is written",
+                    self.disk.path,
+                    human(gap.bytes()),
+                    gap.start,
+                    gap.end
+                )];
+                if !reclaim.is_empty() {
+                    v.push(format!(
+                        "Remove Simurvan's partitions from an unfinished install: {}",
+                        reclaim
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                v.push(format!(
+                    "Partition {esp}: Simurvan's own EFI system partition, {}, FAT32, mounted at /boot",
+                    human(ESP_SIZE)
+                ));
+                v.push(format!(
+                    "Partition {root}: the rest of the free space, {}, {fs}",
+                    human(gap.bytes().saturating_sub(ESP_SIZE))
+                ));
+                v
+            }
+        };
+        out.extend([
             "Install Arch Linux as of Simurvan's snapshot day, then Simurvan".into(),
             "Install the Limine boot loader with a fallback to the previous kernel".into(),
-            format!("Create the user {} (administrator, with sudo)", a.username),
+            if a.fullname.is_empty() {
+                format!("Create the user {} (administrator, with sudo)", a.username)
+            } else {
+                format!(
+                    "Create the user {} for {} (administrator, with sudo)",
+                    a.username, a.fullname
+                )
+            },
             format!(
                 "Computer name {}, time zone {}, keyboard {}",
                 a.hostname, a.timezone, a.keymap
             ),
-        ]
+            "Other systems found on this machine go into the boot menu".into(),
+        ]);
+        out
     }
 
     /// Confirm with what the user typed: it must be the disk's path, exactly.
@@ -154,6 +271,7 @@ mod tests {
                 mountpoints: vec![],
             }],
             refused: None,
+            table: None,
         }
     }
     fn answers() -> Answers {
@@ -199,5 +317,64 @@ mod tests {
             matches!(Plan::new(&[d], answers()), Err(Error::Disk(e)) if e.contains("ISO runs"))
         );
         assert!(Plan::new(&[], answers()).is_err());
+    }
+
+    #[test]
+    fn a_free_space_plan_keeps_every_partition_and_says_so() {
+        let mut d = disk();
+        d.path = "/dev/nvme0n1".into();
+        d.parts = vec![
+            Part {
+                path: "/dev/nvme0n1p1".into(),
+                size: 100 << 20,
+                fstype: Some("vfat".into()),
+                label: None,
+                mountpoints: vec![],
+            },
+            Part {
+                path: "/dev/nvme0n1p3".into(),
+                size: 400 << 30,
+                fstype: Some("ntfs".into()),
+                label: Some("Windows".into()),
+                mountpoints: vec![],
+            },
+        ];
+        d.table =
+            crate::disks::parse_table(crate::disks::tests::WINDOWS_TABLE, "/dev/nvme0n1").ok();
+        let a = Answers {
+            disk: "/dev/nvme0n1".into(),
+            install: Install::Free,
+            encrypt: true,
+            fullname: "Saman Shirdel".into(),
+            ..answers()
+        };
+        let p = Plan::new(&[d.clone()], a.clone());
+        assert!(p.is_ok(), "{p:?}");
+        let Ok(p) = p else { return };
+        assert!(!p.erases());
+        assert!(matches!(
+            p.target,
+            Target::Free {
+                esp: 5,
+                root: 6,
+                ..
+            }
+        ));
+        assert!(p.disk_heading().starts_with("Kept"));
+        assert!(p.erased().iter().any(|l| l.contains("Windows")));
+        let acts = p.actions();
+        assert!(
+            acts[0].contains("nothing outside it is written"),
+            "{acts:?}"
+        );
+        assert!(
+            acts.iter()
+                .any(|l| l.starts_with("Partition 6") && l.contains("LUKS2"))
+        );
+        assert!(!acts.iter().any(|l| l.contains("Erase")));
+        assert!(acts.iter().any(|l| l.contains("for Saman Shirdel")));
+        // A disk without room: refused with the reason, nothing planned.
+        d.table = None;
+        assert!(matches!(Plan::new(&[d], a), Err(Error::Disk(e)) if e.contains("no room")));
     }
 }

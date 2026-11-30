@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runs inside the simurvan live ISO (archiso's script= boot parameter) for
+# the dual-boot test: the installer's plan for the free space next to
+# Windows, the unattended free-space encrypted install, then the test's
+# service put into the new (encrypted) system. See dualboot-x86_64.sh.
+set -uo pipefail
+exec > >(tee -a /dev/ttyS0) 2>&1
+
+say() { printf 'DUAL-E2E: %s\n' "$*"; }
+B=http://10.0.2.2:8000
+curl -fsS --retry 5 -o /root/answers "$B/dual-answers" && chmod 600 /root/answers
+curl -fsS --retry 5 -o /root/dual-guest.sh "$B/dual-guest.sh"
+curl -fsS --retry 5 -o /root/dual-e2e.service "$B/dual-e2e.service" || { say "FAIL fetch test files"; poweroff; }
+
+# What the installer finds and plans (ADR 0023): the free space, every
+# partition kept, nothing erased.
+plan=$(simurvan-installer --plan /root/answers 2>&1)
+printf '%s\n' "$plan"
+if grep -q 'Kept as it is' <<<"$plan" && grep -q 'Use the free space on /dev/vda' <<<"$plan" &&
+    ! grep -q 'Erase all of' <<<"$plan" && grep -q 'LUKS2' <<<"$plan"; then
+    say "PASS the plan uses the free space, keeps every partition and encrypts"
+else
+    say "FAIL the plan for the free space"
+fi
+
+t0=$(date +%s)
+if simurvan-install --answers /root/answers; then
+    say "PASS installed into the free space in $(($(date +%s) - t0))s"
+else
+    say "FAIL the free-space install"
+    poweroff
+fi
+
+# The test's service into the installed, encrypted system.
+pass=$(sed -n 's/^PASSPHRASE=//p' /root/answers)
+root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
+if ! printf '%s' "$pass" | cryptsetup open --key-file - "$root" simurvan-e2e ||
+    ! mount -o subvol=@ /dev/mapper/simurvan-e2e /mnt || ! mount -o subvol=@log /dev/mapper/simurvan-e2e /mnt/var/log; then
+    say "FAIL open and mount the installed system ($root)"
+    poweroff
+fi
+mkdir -p /mnt/root/e2e /mnt/var/log/e2e
+install -m755 /root/dual-guest.sh /mnt/root/e2e/dual-guest.sh
+install -m644 /root/dual-e2e.service /mnt/etc/systemd/system/dual-e2e.service
+ln -sf ../dual-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/dual-e2e.service
+sync
+umount -R /mnt
+cryptsetup close simurvan-e2e
+say "INSTALL-DONE"
+poweroff

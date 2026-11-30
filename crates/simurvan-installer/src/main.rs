@@ -79,7 +79,7 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let erase = a.erase.clone();
     let plan = Plan::new(&found, a).map_err(|e| e.to_string())?;
     println!("==> Simurvan installer, unattended from {file}");
-    println!("    Erased:");
+    println!("    {}:", plan.disk_heading());
     for l in plan.erased() {
         println!("      {l}");
     }
@@ -90,7 +90,8 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     if !install {
         return Ok(());
     }
-    // ERASE repeats the disk: the typed confirmation of the guided install.
+    // ERASE repeats the disk: the typed confirmation of the guided install
+    // (for a free-space install too: the disk is written to).
     let c = plan
         .confirm(&erase)
         .map_err(|e| format!("{file}: ERASE: {e}"))?;
@@ -115,5 +116,12 @@ pub(crate) fn finish(m: &Machine<simurvan_system::System>) -> Result<(), String>
     m.exec
         .output("umount", &["-R", "/mnt"])
         .map_err(|e| e.to_string())?;
+    // The encrypted root (ADR 0024) is closed, so the reboot finds it clean.
+    let mapper = format!("/dev/mapper/{}", steps::MAPPER);
+    if std::path::Path::new(&mapper).exists() {
+        m.exec
+            .output("cryptsetup", &["close", steps::MAPPER])
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

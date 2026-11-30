@@ -1,7 +1,11 @@
-//! The guided install on the Linux console (ADR 0022). Five screens:
-//! Simurvan (checks), Where (the disk), You (user, computer, time zone,
-//! keyboard), Look again (everything that will happen; type the disk's path
-//! to begin), Installing; then Done. Nothing is written before Look again.
+//! The guided install on the Linux console (ADR 0022, 0023, 0024):
+//! Simurvan (checks), Where (the disk), How (whole disk or next to what is
+//! there; encryption), You (name, user, password, computer), Region (time
+//! zone and keyboard, lists with search), Look again (everything that will
+//! happen; type the disk's path to begin), Installing; then Done, with the
+//! name's animation. Every choice is a list picked with the arrow keys;
+//! only names and passwords are typed. Nothing is written before Look
+//! again.
 //!
 //! Colours: the console's 16 slots are set to Simurvan's night palette
 //! (DESIGN.md, Chini) for as long as the installer runs, and drawn by index,
@@ -14,13 +18,15 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
-use simurvan_install_core::answers::{self, Answers};
+use simurvan_install_core::answers::{self, Answers, Install};
 use simurvan_install_core::disks::{self, Disk};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::preflight::{self, Check};
+use simurvan_install_core::regions::{self, Zone};
 use simurvan_install_core::steps::{self, Env, Event};
 use simurvan_system::Machine;
 use std::io::Write as _;
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -55,20 +61,84 @@ const MUTED: Color = Color::Indexed(11);
 pub enum Screen {
     Welcome,
     Where,
+    How,
     You,
+    Region,
     Look,
     Installing,
     Done,
 }
 
-const FIELDS: [&str; 6] = [
+/// What is typed on *You* (ADR 0024 decision 1: typing only for these).
+const YOU: [&str; 5] = [
+    "Your name",
     "User name",
     "Password",
     "Password again",
     "Computer name",
-    "Time zone",
-    "Keyboard",
 ];
+
+/// Frames of the name's animation on *Done* (ADR 0023 decision 7), at
+/// [`ANIM_FRAME`] each.
+const ANIM_FRAMES: usize = 48;
+const ANIM_FRAME: Duration = Duration::from_millis(60);
+
+/// The steps of *How*: the way onto the disk, encryption, the passphrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HowStep {
+    Way,
+    Encrypt,
+    Passphrase,
+}
+
+/// The steps of *Region*: the time zone, then the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionStep {
+    Zone,
+    Keyboard,
+}
+
+/// A list filtered by what is typed: `sel` is a position in `shown`.
+#[derive(Debug, Clone, Default)]
+pub struct Picker {
+    pub query: String,
+    pub shown: Vec<usize>,
+    pub sel: usize,
+}
+
+impl Picker {
+    fn nav(&mut self, k: KeyCode) -> bool {
+        let last = self.shown.len().saturating_sub(1);
+        self.sel = match k {
+            KeyCode::Up => self.sel.saturating_sub(1),
+            KeyCode::Down => (self.sel + 1).min(last),
+            KeyCode::PageUp => self.sel.saturating_sub(10),
+            KeyCode::PageDown => (self.sel + 10).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return false,
+        };
+        true
+    }
+    fn current(&self) -> Option<usize> {
+        self.shown.get(self.sel).copied()
+    }
+}
+
+/// Up and down through `n` choices.
+fn step_choice(sel: usize, n: usize, k: KeyCode) -> usize {
+    match k {
+        KeyCode::Up | KeyCode::Home => sel.saturating_sub(if k == KeyCode::Home { sel } else { 1 }),
+        KeyCode::Down | KeyCode::End => {
+            if k == KeyCode::End {
+                n.saturating_sub(1)
+            } else {
+                (sel + 1).min(n.saturating_sub(1))
+            }
+        }
+        _ => sel,
+    }
+}
 
 /// Everything the screens show; no terminal in here, so it is tested with
 /// ratatui's test backend.
@@ -78,46 +148,110 @@ pub struct App {
     pub checks: Vec<Check>,
     pub disks: Vec<Disk>,
     pub disk: usize,
-    pub fields: [String; 6],
-    pub field: usize,
+    /// The ways the chosen disk offers: free space first when it has room.
+    pub ways: Vec<Install>,
+    pub way: usize,
+    pub how: HowStep,
+    /// 0 no, 1 yes.
+    pub encrypt: usize,
+    pub pass: [String; 2],
+    pub pass_field: usize,
+    pub you: [String; 5],
+    pub you_field: usize,
+    pub region: RegionStep,
+    pub zones: Vec<Zone>,
+    pub zone: Picker,
+    pub maps: Vec<String>,
+    pub map: Picker,
     pub error: Option<String>,
     pub typed: String,
     pub plan: Option<Plan>,
     pub step: Option<usize>,
     pub done_steps: usize,
+    pub notes: Vec<String>,
     pub outcome: Option<Result<(), String>>,
+    /// Frames of the *Done* animation drawn so far.
+    pub anim: usize,
     pub tick: usize,
     pub quit: bool,
-    pub zoneinfo: std::path::PathBuf,
 }
 
 impl App {
     pub fn new(checks: Vec<Check>, disks: Vec<Disk>) -> Self {
         let first = disks.iter().position(Disk::installable).unwrap_or(0);
-        Self {
+        let mut a = Self {
             screen: Screen::Welcome,
             checks,
             disks,
             disk: first,
-            fields: [
+            ways: Vec::new(),
+            way: 0,
+            how: HowStep::Way,
+            encrypt: 0,
+            pass: [String::new(), String::new()],
+            pass_field: 0,
+            you: [
+                String::new(),
                 String::new(),
                 String::new(),
                 String::new(),
                 "simurvan".into(),
-                "UTC".into(),
-                "us".into(),
             ],
-            field: 0,
+            you_field: 0,
+            region: RegionStep::Zone,
+            zones: Vec::new(),
+            zone: Picker::default(),
+            maps: Vec::new(),
+            map: Picker::default(),
             error: None,
             typed: String::new(),
             plan: None,
             step: None,
             done_steps: 0,
+            notes: Vec::new(),
             outcome: None,
+            anim: 0,
             tick: 0,
             quit: false,
-            zoneinfo: "/usr/share/zoneinfo".into(),
+        };
+        let z = regions::zones(Path::new("/usr/share/zoneinfo"));
+        let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
+        a.set_regions(z, k);
+        a
+    }
+
+    /// The region and keyboard lists (tests give their own).
+    pub fn set_regions(&mut self, zones: Vec<Zone>, mut maps: Vec<String>) {
+        if maps.is_empty() {
+            maps.push("us".into());
         }
+        self.zones = zones;
+        self.maps = maps;
+        self.zone = Picker {
+            query: String::new(),
+            shown: regions::filter(&self.zones, ""),
+            sel: 0,
+        };
+        self.map = Picker {
+            query: String::new(),
+            shown: regions::filter_keymaps(&self.maps, ""),
+            sel: 0,
+        };
+    }
+
+    fn timezone(&self) -> String {
+        self.zone
+            .current()
+            .and_then(|i| self.zones.get(i))
+            .map_or_else(|| "UTC".into(), |z| z.zone.clone())
+    }
+
+    fn keymap(&self) -> String {
+        self.map
+            .current()
+            .and_then(|i| self.maps.get(i))
+            .cloned()
+            .unwrap_or_else(|| "us".into())
     }
 
     fn answers(&self) -> Answers {
@@ -127,26 +261,59 @@ impl App {
                 .get(self.disk)
                 .map(|d| d.path.clone())
                 .unwrap_or_default(),
-            username: self.fields[0].clone(),
-            password: self.fields[1].clone(),
-            hostname: self.fields[3].clone(),
-            timezone: self.fields[4].clone(),
-            keymap: self.fields[5].clone(),
+            install: self.ways.get(self.way).copied().unwrap_or_default(),
+            encrypt: self.encrypt == 1,
+            passphrase: if self.encrypt == 1 {
+                self.pass[0].clone()
+            } else {
+                String::new()
+            },
+            fullname: self.you[0].trim().to_owned(),
+            username: self.you[1].clone(),
+            password: self.you[2].clone(),
+            hostname: self.you[4].clone(),
+            timezone: self.timezone(),
+            keymap: self.keymap(),
             erase: String::new(),
         }
     }
 
-    fn check_field(&self, i: usize) -> Result<(), String> {
-        let v = &self.fields[i];
+    fn check_you(&self, i: usize) -> Result<(), String> {
+        let v = &self.you[i];
         match i {
-            0 => answers::check_username(v),
-            1 => answers::check_password(v),
-            2 if *v != self.fields[1] => Err("the two passwords differ".into()),
-            3 => answers::check_hostname(v),
-            4 => answers::check_timezone(&self.zoneinfo, v),
-            5 => answers::check_keymap(v),
+            0 => answers::check_fullname(v),
+            1 => answers::check_username(v),
+            2 => answers::check_password(v),
+            3 if *v != self.you[2] => Err("the two passwords differ".into()),
+            4 => answers::check_hostname(v),
             _ => Ok(()),
         }
+    }
+
+    fn check_pass(&self, i: usize) -> Result<(), String> {
+        match i {
+            0 => answers::check_passphrase(&self.pass[0]),
+            _ if self.pass[1] != self.pass[0] => Err("the two passphrases differ".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The *Done* animation is over (or skipped).
+    pub fn anim_over(&self) -> bool {
+        self.anim >= ANIM_FRAMES
+    }
+
+    fn enter_how(&mut self) {
+        let d = &self.disks[self.disk];
+        self.ways = if d.free_space().is_ok() {
+            vec![Install::Free, Install::Disk]
+        } else {
+            vec![Install::Disk]
+        };
+        self.way = 0;
+        self.how = HowStep::Way;
+        self.screen = Screen::How;
+        self.error = None;
     }
 
     /// One key. Returns a confirmed plan when the user starts the install.
@@ -173,15 +340,12 @@ impl App {
                 _ => {}
             },
             Screen::Where => match k.code {
-                KeyCode::Up => self.disk = self.disk.saturating_sub(1),
-                KeyCode::Down => {
-                    self.disk = (self.disk + 1).min(self.disks.len().saturating_sub(1));
+                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+                    self.disk = step_choice(self.disk, self.disks.len(), k.code);
+                    self.error = None;
                 }
                 KeyCode::Enter => match self.disks.get(self.disk) {
-                    Some(d) if d.installable() => {
-                        self.screen = Screen::You;
-                        self.error = None;
-                    }
+                    Some(d) if d.installable() => self.enter_how(),
                     Some(d) => {
                         self.error = Some(format!(
                             "{} cannot be used: {}",
@@ -194,48 +358,105 @@ impl App {
                 KeyCode::Esc => self.screen = Screen::Welcome,
                 _ => {}
             },
+            Screen::How => match (self.how, k.code) {
+                (HowStep::Way, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) => {
+                    self.way = step_choice(self.way, self.ways.len(), k.code);
+                }
+                (HowStep::Way, KeyCode::Enter) => self.how = HowStep::Encrypt,
+                (HowStep::Way, KeyCode::Esc) => {
+                    self.screen = Screen::Where;
+                    self.error = None;
+                }
+                (HowStep::Encrypt, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) => {
+                    self.encrypt = step_choice(self.encrypt, 2, k.code);
+                }
+                (HowStep::Encrypt, KeyCode::Enter) if self.encrypt == 1 => {
+                    self.how = HowStep::Passphrase;
+                    self.pass_field = 0;
+                }
+                (HowStep::Encrypt, KeyCode::Enter) => {
+                    self.screen = Screen::You;
+                    self.error = None;
+                }
+                (HowStep::Encrypt, KeyCode::Esc) => self.how = HowStep::Way,
+                (HowStep::Passphrase, KeyCode::Char(c)) => {
+                    self.pass[self.pass_field].push(c);
+                    self.error = None;
+                }
+                (HowStep::Passphrase, KeyCode::Backspace) => {
+                    self.pass[self.pass_field].pop();
+                }
+                (HowStep::Passphrase, KeyCode::Up | KeyCode::BackTab) => self.pass_field = 0,
+                (HowStep::Passphrase, KeyCode::Down | KeyCode::Tab) => self.pass_field = 1,
+                (HowStep::Passphrase, KeyCode::Enter) => {
+                    if let Err(e) = self.check_pass(self.pass_field) {
+                        self.error = Some(format!("Passphrase: {e}"));
+                    } else if self.pass_field == 0 {
+                        self.pass_field = 1;
+                    } else if let Err(e) = self.check_pass(0) {
+                        self.pass_field = 0;
+                        self.error = Some(format!("Passphrase: {e}"));
+                    } else {
+                        self.screen = Screen::You;
+                        self.error = None;
+                    }
+                }
+                (HowStep::Passphrase, KeyCode::Esc) => {
+                    self.how = HowStep::Encrypt;
+                    self.error = None;
+                }
+                _ => {}
+            },
             Screen::You => match k.code {
                 KeyCode::Char(c) => {
-                    self.fields[self.field].push(c);
+                    self.you[self.you_field].push(c);
                     self.error = None;
                 }
                 KeyCode::Backspace => {
-                    self.fields[self.field].pop();
+                    self.you[self.you_field].pop();
                 }
-                KeyCode::Up | KeyCode::BackTab => self.field = self.field.saturating_sub(1),
-                KeyCode::Down | KeyCode::Tab => self.field = (self.field + 1).min(FIELDS.len() - 1),
-                KeyCode::Enter => match self.check_field(self.field) {
-                    Err(e) => self.error = Some(format!("{}: {e}", FIELDS[self.field])),
-                    Ok(()) if self.field + 1 < FIELDS.len() => self.field += 1,
-                    Ok(()) => {
-                        if let Some((i, e)) = (0..FIELDS.len())
-                            .find_map(|i| self.check_field(i).err().map(|e| (i, e)))
+                KeyCode::Up | KeyCode::BackTab => self.you_field = self.you_field.saturating_sub(1),
+                KeyCode::Down | KeyCode::Tab => {
+                    self.you_field = (self.you_field + 1).min(YOU.len() - 1);
+                }
+                KeyCode::Enter => {
+                    if let Err(e) = self.check_you(self.you_field) {
+                        self.error = Some(format!("{}: {e}", YOU[self.you_field]));
+                    } else {
+                        // The user name follows the name until it is typed.
+                        if self.you_field == 0 && self.you[1].is_empty() {
+                            self.you[1] = answers::suggest_username(&self.you[0]);
+                        }
+                        if self.you_field + 1 < YOU.len() {
+                            self.you_field += 1;
+                        } else if let Some((i, e)) =
+                            (0..YOU.len()).find_map(|i| self.check_you(i).err().map(|e| (i, e)))
                         {
-                            self.field = i;
-                            self.error = Some(format!("{}: {e}", FIELDS[i]));
+                            self.you_field = i;
+                            self.error = Some(format!("{}: {e}", YOU[i]));
                         } else {
-                            match Plan::new(&self.disks, self.answers()) {
-                                Ok(p) => {
-                                    self.plan = Some(p);
-                                    self.typed.clear();
-                                    self.screen = Screen::Look;
-                                    self.error = None;
-                                }
-                                Err(e) => self.error = Some(e.to_string()),
-                            }
+                            self.screen = Screen::Region;
+                            self.region = RegionStep::Zone;
+                            self.error = None;
                         }
                     }
-                },
-                KeyCode::Esc => self.screen = Screen::Where,
+                }
+                KeyCode::Esc => {
+                    self.screen = Screen::How;
+                    self.how = HowStep::Encrypt;
+                    self.error = None;
+                }
                 _ => {}
             },
+            Screen::Region => self.region_key(k.code),
             Screen::Look => match k.code {
                 KeyCode::Char(c) => self.typed.push(c),
                 KeyCode::Backspace => {
                     self.typed.pop();
                 }
                 KeyCode::Esc => {
-                    self.screen = Screen::You;
+                    self.screen = Screen::Region;
+                    self.region = RegionStep::Keyboard;
                     self.error = None;
                 }
                 KeyCode::Enter => {
@@ -253,7 +474,10 @@ impl App {
             },
             Screen::Installing => {}
             Screen::Done => {
-                if matches!(k.code, KeyCode::Enter | KeyCode::Esc) {
+                if !self.anim_over() {
+                    // Any key skips the animation.
+                    self.anim = ANIM_FRAMES;
+                } else if matches!(k.code, KeyCode::Enter | KeyCode::Esc) {
                     self.quit = true;
                 }
             }
@@ -261,11 +485,86 @@ impl App {
         None
     }
 
+    /// A key on *Region*: search, move, take, or go back.
+    fn region_key(&mut self, k: KeyCode) {
+        let zones = &self.zones;
+        let maps = &self.maps;
+        let (picker, is_zone) = match self.region {
+            RegionStep::Zone => (&mut self.zone, true),
+            RegionStep::Keyboard => (&mut self.map, false),
+        };
+        let refilter = |p: &mut Picker| {
+            p.shown = if is_zone {
+                regions::filter(zones, &p.query)
+            } else {
+                regions::filter_keymaps(maps, &p.query)
+            };
+            p.sel = 0;
+        };
+        if picker.nav(k) {
+            return;
+        }
+        match k {
+            KeyCode::Char(c) => {
+                picker.query.push(c);
+                refilter(picker);
+                self.error = None;
+            }
+            KeyCode::Backspace => {
+                picker.query.pop();
+                refilter(picker);
+            }
+            KeyCode::Enter if picker.current().is_none() => {
+                self.error = Some(format!("nothing matches \u{201c}{}\u{201d}", picker.query));
+            }
+            KeyCode::Enter => match self.region {
+                RegionStep::Zone => self.region = RegionStep::Keyboard,
+                RegionStep::Keyboard => match Plan::new(&self.disks, self.answers()) {
+                    Ok(p) => {
+                        self.plan = Some(p);
+                        self.typed.clear();
+                        self.screen = Screen::Look;
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                },
+            },
+            KeyCode::Esc => match self.region {
+                RegionStep::Keyboard => self.region = RegionStep::Zone,
+                RegionStep::Zone => {
+                    self.screen = Screen::You;
+                    self.error = None;
+                }
+            },
+            _ => {}
+        }
+    }
+
     pub fn event(&mut self, e: &Event) {
         match e {
             Event::Start(i, _) => self.step = Some(*i),
             Event::Done(i) => self.done_steps = *i + 1,
-            Event::Note(_) => {}
+            Event::Note(n) => self.notes.push(n.clone()),
+        }
+    }
+
+    /// What a stopped install changed on the disk, in words (ADR 0023
+    /// decision 8): before the partition step nothing; a free-space
+    /// install never touched the other partitions.
+    pub fn what_changed(&self) -> &'static str {
+        let free = self
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.answers.install == Install::Free);
+        let touched = self.step.is_some_and(|s| s >= 1);
+        match (touched, free) {
+            (false, _) => "Nothing on the disk was changed.",
+            (true, true) => {
+                "Only the free space was used; every other partition is as it was. Start the installer again: it reuses that space."
+            }
+            (true, false) => {
+                "The disk was erased but Simurvan is not complete, so it will not boot as it is. Start the installer again: it begins by erasing the disk."
+            }
         }
     }
 }
@@ -275,13 +574,23 @@ impl App {
     reason = "before, at and after the current screen"
 )]
 fn header(app: &App) -> Paragraph<'static> {
-    let names = ["Simurvan", "Where", "You", "Look again", "Installing"];
+    let names = [
+        "Simurvan",
+        "Where",
+        "How",
+        "You",
+        "Region",
+        "Look again",
+        "Installing",
+    ];
     let at = match app.screen {
         Screen::Welcome => 0,
         Screen::Where => 1,
-        Screen::You => 2,
-        Screen::Look => 3,
-        Screen::Installing | Screen::Done => 4,
+        Screen::How => 2,
+        Screen::You => 3,
+        Screen::Region => 4,
+        Screen::Look => 5,
+        Screen::Installing | Screen::Done => 6,
     };
     let mut spans = vec![Span::styled(
         "  S I M U R V A N   ",
@@ -320,6 +629,121 @@ fn hint(s: &str) -> Line<'static> {
     Line::styled(s.to_owned(), Style::default().fg(MUTED))
 }
 
+/// One row of a list: the selected one highlighted with a marker.
+fn choice(text: &str, sel: bool, enabled: bool) -> Line<'static> {
+    let st = if sel {
+        Style::default()
+            .fg(TEXT)
+            .bg(SOFT)
+            .add_modifier(Modifier::BOLD)
+    } else if enabled {
+        Style::default().fg(TEXT)
+    } else {
+        Style::default().fg(MUTED)
+    };
+    Line::styled(
+        format!("{} {text} ", if sel { " \u{203a}" } else { "  " }),
+        st,
+    )
+}
+
+/// A typed field: label, value (dots for secrets), a blinking cursor.
+fn field(app: &App, label: &str, value: &str, secret: bool, sel: bool) -> Line<'static> {
+    let v = if secret {
+        "\u{2022}".repeat(value.chars().count())
+    } else {
+        value.to_owned()
+    };
+    let cursor = if sel && app.tick.is_multiple_of(2) {
+        "\u{2581}"
+    } else {
+        " "
+    };
+    Line::from(vec![
+        Span::styled(
+            format!("  {label:<16}"),
+            Style::default().fg(if sel { ACCENT } else { SUB }),
+        ),
+        Span::styled(
+            format!(" {v}{cursor} "),
+            if sel {
+                Style::default().fg(TEXT).bg(SOFT)
+            } else {
+                Style::default().fg(TEXT)
+            },
+        ),
+    ])
+}
+
+/// A searchable list: the query line, then a window of rows around the
+/// selection.
+fn picker_lines(
+    app: &App,
+    p: &Picker,
+    label: &str,
+    rows: &dyn Fn(usize) -> String,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![field(app, label, &p.query, false, true)];
+    lines.push(Line::raw(""));
+    if p.shown.is_empty() {
+        lines.push(hint("   nothing matches; Backspace to widen the search"));
+        return lines;
+    }
+    let h = height.max(3);
+    let start = p
+        .sel
+        .saturating_sub(h / 2)
+        .min(p.shown.len().saturating_sub(h));
+    for (pos, i) in p.shown.iter().enumerate().skip(start).take(h) {
+        lines.push(choice(&rows(*i), pos == p.sel, true));
+    }
+    lines.push(hint(&format!("   {} of {}", p.sel + 1, p.shown.len())));
+    lines
+}
+
+/// Simurvan in block letters, five rows (the *Done* animation).
+const WORDMARK: [&str; 5] = [
+    " ███ █ █   █ █  █ ███  █   █  ██  █  █",
+    "█    █ ██ ██ █  █ █  █ █   █ █  █ ██ █",
+    " ██  █ █ █ █ █  █ ███  █   █ ████ █ ██",
+    "   █ █ █   █ █  █ █ █   █ █  █  █ █  █",
+    "███  █ █   █  ██  █  █   █   █  █ █  █",
+];
+
+/// The name, drawn column by column as the animation goes, with a light of
+/// turquoise passing through it.
+fn wordmark(app: &App, room: u16) -> Vec<Line<'static>> {
+    let width = WORDMARK[0].chars().count();
+    let pad = " ".repeat(usize::from(room).saturating_sub(width) / 2);
+    let shown = (app.anim * width * 2 / ANIM_FRAMES).min(width);
+    let light = (app.anim * (width + 12) / ANIM_FRAMES).saturating_sub(6);
+    WORDMARK
+        .iter()
+        .map(|row| {
+            let spans: Vec<Span> = row
+                .chars()
+                .enumerate()
+                .map(|(x, c)| {
+                    if x >= shown {
+                        return Span::raw(" ");
+                    }
+                    let near = x.abs_diff(light) <= 2 && !app.anim_over();
+                    Span::styled(
+                        c.to_string(),
+                        Style::default()
+                            .fg(if near { FIRUZE } else { ACCENT })
+                            .add_modifier(Modifier::BOLD),
+                    )
+                })
+                .collect();
+            let mut v = vec![Span::raw(pad.clone())];
+            v.extend(spans);
+            Line::from(v)
+        })
+        .collect()
+}
+
 /// Draw the current screen.
 #[allow(clippy::too_many_lines, reason = "one match arm per screen")]
 pub fn draw(f: &mut ratatui::Frame, app: &App) {
@@ -333,11 +757,12 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     .areas(area);
     f.render_widget(header(app), top);
     let inner = centre(body, 96);
+    let list_h = usize::from(inner.height.saturating_sub(12)).clamp(3, 14);
     let mut lines: Vec<Line> = Vec::new();
     let title = match app.screen {
         Screen::Welcome => {
             lines.push(Line::styled(
-                "Welcome. This puts Simurvan on one whole disk of this computer.",
+                "Welcome. This puts Simurvan on this computer: on a whole disk, or next to the system already there.",
                 Style::default().fg(TEXT),
             ));
             lines.push(hint(
@@ -360,46 +785,41 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         }
         Screen::Where => {
             lines.push(Line::styled(
-                "Which disk becomes Simurvan's? Everything on it will be erased.",
+                "Which disk? The disks of this computer, found by themselves:",
                 Style::default().fg(TEXT),
             ));
             lines.push(Line::raw(""));
             for (i, d) in app.disks.iter().enumerate() {
-                let sel = i == app.disk;
-                let st = if sel {
-                    Style::default()
-                        .fg(TEXT)
-                        .bg(SOFT)
-                        .add_modifier(Modifier::BOLD)
-                } else if d.installable() {
-                    Style::default().fg(TEXT)
-                } else {
-                    Style::default().fg(MUTED)
-                };
-                let mark = if sel { " > " } else { "   " };
-                lines.push(Line::styled(format!("{mark}{}", d.summary()), st));
+                lines.push(choice(&d.summary(), i == app.disk, d.installable()));
                 if let Some(r) = &d.refused {
                     lines.push(Line::styled(
-                        format!("     not offered: {r}"),
+                        format!("      not offered: {r}"),
                         Style::default().fg(MUTED),
                     ));
-                } else if d.parts.is_empty() {
-                    lines.push(Line::styled("     empty", Style::default().fg(SUB)));
-                } else {
-                    for p in &d.parts {
-                        let what = [
-                            p.fstype.clone(),
-                            p.label.as_ref().map(|l| format!("\"{l}\"")),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                        lines.push(Line::styled(
-                            format!("     {}  {}  {what}", p.path, disks::human(p.size)),
-                            Style::default().fg(SUB),
-                        ));
-                    }
+                    continue;
+                }
+                if d.parts.is_empty() {
+                    lines.push(Line::styled("      empty", Style::default().fg(SUB)));
+                }
+                for p in &d.parts {
+                    let what = [
+                        p.fstype.clone(),
+                        p.label.as_ref().map(|l| format!("\"{l}\"")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                    lines.push(Line::styled(
+                        format!("      {}  {}  {what}", p.path, disks::human(p.size)),
+                        Style::default().fg(SUB),
+                    ));
+                }
+                if let Ok(g) = d.free_space() {
+                    lines.push(Line::styled(
+                        format!("      free space  {}", disks::human(g.bytes())),
+                        Style::default().fg(FIRUZE),
+                    ));
                 }
             }
             if app.disks.is_empty() {
@@ -410,50 +830,132 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             }
             "Where"
         }
+        Screen::How => {
+            let d = &app.disks[app.disk.min(app.disks.len().saturating_sub(1))];
+            lines.push(Line::styled(
+                format!("How should Simurvan go onto {}?", d.path),
+                Style::default().fg(if app.how == HowStep::Way { TEXT } else { SUB }),
+            ));
+            lines.push(Line::raw(""));
+            for (i, w) in app.ways.iter().enumerate() {
+                let text = match w {
+                    Install::Free => format!(
+                        "Next to what is there, in the free space ({}); every other partition is kept",
+                        d.free_space()
+                            .map(|g| disks::human(g.bytes()))
+                            .unwrap_or_default()
+                    ),
+                    Install::Disk => "Erase the whole disk and use all of it".to_owned(),
+                };
+                lines.push(choice(&text, i == app.way && app.how == HowStep::Way, true));
+            }
+            if app.ways.len() == 1
+                && let Err(why) = d.free_space()
+            {
+                lines.push(hint(&format!("   Not next to what is there: {why}")));
+            }
+            if app.how != HowStep::Way {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    "Encrypt Simurvan's partition?",
+                    Style::default().fg(if app.how == HowStep::Encrypt {
+                        TEXT
+                    } else {
+                        SUB
+                    }),
+                ));
+                lines.push(Line::raw(""));
+                for (i, t) in ["No", "Yes: a passphrase opens it at every start (LUKS2)"]
+                    .iter()
+                    .enumerate()
+                {
+                    lines.push(choice(
+                        t,
+                        i == app.encrypt && app.how == HowStep::Encrypt,
+                        true,
+                    ));
+                }
+                lines.push(hint(
+                    "   A forgotten passphrase cannot be recovered: the data stays locked.",
+                ));
+            }
+            if app.how == HowStep::Passphrase {
+                lines.push(Line::raw(""));
+                lines.push(field(
+                    app,
+                    "Passphrase",
+                    &app.pass[0],
+                    true,
+                    app.pass_field == 0,
+                ));
+                lines.push(field(app, "Again", &app.pass[1], true, app.pass_field == 1));
+                lines.push(hint(
+                    "   At least 8 characters, typed with the keyboard you choose next.",
+                ));
+            }
+            "How"
+        }
         Screen::You => {
             lines.push(Line::styled(
                 "You, and this computer.",
                 Style::default().fg(TEXT),
             ));
             lines.push(Line::raw(""));
-            for (i, name) in FIELDS.iter().enumerate() {
-                let v = if i == 1 || i == 2 {
-                    "\u{2022}".repeat(app.fields[i].chars().count())
-                } else {
-                    app.fields[i].clone()
-                };
-                let sel = i == app.field;
-                let cursor = if sel && app.tick.is_multiple_of(2) {
-                    "\u{2581}"
-                } else {
-                    " "
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {name:<16}"),
-                        Style::default().fg(if sel { ACCENT } else { SUB }),
-                    ),
-                    Span::styled(
-                        format!(" {v}{cursor} "),
-                        if sel {
-                            Style::default().fg(TEXT).bg(SOFT)
-                        } else {
-                            Style::default().fg(TEXT)
-                        },
-                    ),
-                ]));
+            for (i, name) in YOU.iter().enumerate() {
+                lines.push(field(
+                    app,
+                    name,
+                    &app.you[i],
+                    i == 2 || i == 3,
+                    i == app.you_field,
+                ));
             }
             lines.push(Line::raw(""));
             lines.push(hint(
-                "The user is the computer's administrator (sudo). Time zone like Asia/Tehran.",
+                "Your name is shown on the login screen. The user is the computer's administrator (sudo).",
             ));
             "You"
+        }
+        Screen::Region => {
+            match app.region {
+                RegionStep::Zone => {
+                    lines.push(Line::styled(
+                        "Where are you? Type a country or a city: the clock follows it.",
+                        Style::default().fg(TEXT),
+                    ));
+                    lines.push(Line::raw(""));
+                    lines.extend(picker_lines(
+                        app,
+                        &app.zone,
+                        "Search",
+                        &|i| app.zones.get(i).map(Zone::label).unwrap_or_default(),
+                        list_h,
+                    ));
+                }
+                RegionStep::Keyboard => {
+                    lines.push(Line::styled(
+                        format!("Time zone {}. Which keyboard?", app.timezone()),
+                        Style::default().fg(TEXT),
+                    ));
+                    lines.push(Line::raw(""));
+                    lines.extend(picker_lines(
+                        app,
+                        &app.map,
+                        "Search",
+                        &|i| app.maps.get(i).cloned().unwrap_or_default(),
+                        list_h,
+                    ));
+                }
+            }
+            "Region"
         }
         Screen::Look => {
             if let Some(p) = &app.plan {
                 lines.push(Line::styled(
-                    "Erased, all of it:",
-                    Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+                    format!("{}:", p.disk_heading()),
+                    Style::default()
+                        .fg(if p.erases() { DANGER } else { OK })
+                        .add_modifier(Modifier::BOLD),
                 ));
                 for l in p.erased() {
                     lines.push(Line::styled(format!("   {l}"), Style::default().fg(TEXT)));
@@ -482,6 +984,33 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                 ]));
             }
             "Look again"
+        }
+        Screen::Done if app.outcome == Some(Ok(())) => {
+            lines.push(Line::raw(""));
+            let room = inner.width.saturating_sub(8);
+            lines.extend(wordmark(app, room));
+            let centred = |t: &str| {
+                format!(
+                    "{}{t}",
+                    " ".repeat(usize::from(room).saturating_sub(t.chars().count()) / 2)
+                )
+            };
+            lines.push(Line::raw(""));
+            if app.anim_over() {
+                lines.push(Line::styled(
+                    centred("Simurvan is installed."),
+                    Style::default().fg(OK).add_modifier(Modifier::BOLD),
+                ));
+                for n in &app.notes {
+                    lines.push(Line::styled(centred(n), Style::default().fg(SUB)));
+                }
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    centred("Remove the USB stick, then press Enter to restart."),
+                    Style::default().fg(TEXT),
+                ));
+            }
+            "Done"
         }
         Screen::Installing | Screen::Done => {
             let spin = ["\u{25D0}", "\u{25D3}", "\u{25D1}", "\u{25D2}"][app.tick % 4];
@@ -512,26 +1041,23 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                 ]));
             }
             lines.push(Line::raw(""));
+            for n in &app.notes {
+                lines.push(Line::styled(format!("  {n}"), Style::default().fg(FIRUZE)));
+            }
             match &app.outcome {
-                Some(Ok(())) => {
-                    lines.push(Line::styled(
-                        "Simurvan is installed.",
-                        Style::default().fg(OK).add_modifier(Modifier::BOLD),
-                    ));
-                    lines.push(Line::styled(
-                        "Remove the USB stick, then press Enter to restart.",
-                        Style::default().fg(TEXT),
-                    ));
-                }
                 Some(Err(e)) => {
                     lines.push(Line::styled(
                         "The install stopped.",
                         Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
                     ));
                     lines.push(Line::styled(e.clone(), Style::default().fg(TEXT)));
-                    lines.push(hint("The disk will not boot as it is. Press Enter, fix the cause, and start the installer again: it begins by erasing the disk."));
+                    lines.push(Line::styled(
+                        app.what_changed().to_owned(),
+                        Style::default().fg(SUB),
+                    ));
+                    lines.push(hint("Press Enter to leave the installer."));
                 }
-                None => lines.push(hint("This takes 10 to 30 minutes, most of it downloading.")),
+                _ => lines.push(hint("This takes 10 to 30 minutes, most of it downloading.")),
             }
             if app.screen == Screen::Done {
                 "Done"
@@ -550,13 +1076,20 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             .wrap(Wrap { trim: false }),
         inner,
     );
-    let keys = match app.screen {
-        Screen::Welcome => "Enter continue    Esc leave",
-        Screen::Where => "\u{2191}\u{2193} choose    Enter this disk    Esc back",
-        Screen::You => "type    \u{2191}\u{2193} move    Enter next    Esc back",
-        Screen::Look => "type the disk's path    Enter begin    Esc change something",
-        Screen::Installing => "please wait",
-        Screen::Done => "Enter finish",
+    let keys = match (app.screen, app.how, app.region) {
+        (Screen::Welcome, ..) => "Enter continue    Esc leave",
+        (Screen::Where, ..) => "\u{2191}\u{2193} choose    Enter this disk    Esc back",
+        (Screen::How, HowStep::Passphrase, _) | (Screen::You, ..) => {
+            "type    \u{2191}\u{2193} move    Enter next    Esc back"
+        }
+        (Screen::How, ..) => "\u{2191}\u{2193} choose    Enter this one    Esc back",
+        (Screen::Region, ..) => {
+            "type to search    \u{2191}\u{2193} choose    Enter this one    Esc back"
+        }
+        (Screen::Look, ..) => "type the disk's path    Enter begin    Esc change something",
+        (Screen::Installing, ..) => "please wait",
+        (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
+        (Screen::Done, ..) => "Enter finish",
     };
     f.render_widget(
         Paragraph::new(Line::styled(
@@ -603,8 +1136,16 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let mut app = App::new(checks, found);
+    // A panic must not leave the console raw, blank and recoloured: put it
+    // back, then let the default hook print the message on a usable screen.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        default_hook(info);
+    }));
     set_palette(true);
     crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    discard_typed_ahead();
     let mut out = std::io::stdout();
     let _ = crossterm::execute!(
         out,
@@ -614,13 +1155,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let mut term = Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
         .map_err(|e| e.to_string())?;
     let r = event_loop(&mut term, &mut app);
-    let _ = crossterm::terminal::disable_raw_mode();
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::terminal::LeaveAlternateScreen,
-        crossterm::cursor::Show
-    );
-    set_palette(false);
+    restore_terminal();
     r?;
     if app.outcome == Some(Ok(())) {
         crate::finish(&m)?;
@@ -629,6 +1164,26 @@ pub fn run(reboot: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Keys that waited on this terminal before the interface was up (pressed
+/// while the ISO booted, or left over from an earlier run on the same
+/// console) are thrown away: a stray Esc in them would leave the installer
+/// at its first screen before anyone saw it.
+fn discard_typed_ahead() {
+    let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+}
+
+/// The console as it was before [`run`]: cooked, main screen, cursor shown,
+/// its own colours.
+fn restore_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+    set_palette(false);
 }
 
 fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), String> {
@@ -647,7 +1202,13 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
         if app.quit {
             return Ok(());
         }
-        if event::poll(Duration::from_millis(250)).map_err(|e| e.to_string())? {
+        let animating = app.screen == Screen::Done && !app.anim_over();
+        let wait = if animating {
+            ANIM_FRAME
+        } else {
+            Duration::from_millis(250)
+        };
+        if event::poll(wait).map_err(|e| e.to_string())? {
             if let Ev::Key(k) = event::read().map_err(|e| e.to_string())?
                 && let Some(confirmed) = app.key(k)
             {
@@ -663,6 +1224,9 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             }
         } else {
             app.tick = app.tick.wrapping_add(1);
+            if animating {
+                app.anim += 1;
+            }
         }
     }
 }
@@ -699,36 +1263,66 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
         ],
         d,
     );
-    a.fields = [
+    a.you = [
+        "Saman Shirdel".into(),
         "saman".into(),
         "secret".into(),
         "secret".into(),
         "simurvan".into(),
-        "Asia/Tehran".into(),
-        "us".into(),
     ];
-    a.field = 4;
-    let shots: [(&str, Screen); 5] = [
-        ("1-simurvan", Screen::Welcome),
-        ("2-where", Screen::Where),
-        ("3-you", Screen::You),
-        ("4-look-again", Screen::Look),
-        ("5-installing", Screen::Installing),
+    a.you_field = 1;
+    let zones = vec![
+        Zone {
+            country: String::new(),
+            code: String::new(),
+            city: String::new(),
+            zone: "UTC".into(),
+            aliases: &[],
+        },
+        Zone {
+            country: "Iran".into(),
+            code: "IR".into(),
+            city: "Tehran".into(),
+            zone: "Asia/Tehran".into(),
+            aliases: &[],
+        },
     ];
+    a.set_regions(zones, vec!["us".into(), "uk".into(), "de".into()]);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    for (name, s) in shots {
-        a.screen = s;
-        if s == Screen::Look {
-            a.plan = Plan::new(&a.disks, a.answers()).ok();
-            a.typed = "/dev/nvme0n1".into();
-        }
-        if s == Screen::Installing {
-            a.step = Some(5);
-            a.done_steps = 5;
-        }
-        std::fs::write(dir.join(format!("{name}.txt")), render_text(&a, 100, 34))
-            .map_err(|e| e.to_string())?;
+    let shot = |name: &str, a: &App| {
+        std::fs::write(dir.join(format!("{name}.txt")), render_text(a, 100, 34))
+            .map_err(|e| e.to_string())
+    };
+    shot("1-simurvan", &a)?;
+    a.screen = Screen::Where;
+    shot("2-where", &a)?;
+    a.enter_how();
+    a.how = HowStep::Encrypt;
+    a.encrypt = 1;
+    shot("3-how", &a)?;
+    a.screen = Screen::You;
+    shot("4-you", &a)?;
+    a.screen = Screen::Region;
+    for c in "iran".chars() {
+        let _ = a.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
+    shot("5-region", &a)?;
+    a.encrypt = 0;
+    a.plan = Plan::new(&a.disks, a.answers()).ok();
+    a.typed = "/dev/nvme0n1".into();
+    a.screen = Screen::Look;
+    shot("6-look-again", &a)?;
+    a.screen = Screen::Installing;
+    a.step = Some(5);
+    a.done_steps = 5;
+    shot("7-installing", &a)?;
+    a.screen = Screen::Done;
+    a.done_steps = steps::STEPS.len();
+    a.outcome = Some(Ok(()));
+    a.anim = ANIM_FRAMES / 2;
+    shot("8-done-moving", &a)?;
+    a.anim = ANIM_FRAMES;
+    shot("9-done", &a)?;
     Ok(())
 }
 
@@ -786,18 +1380,39 @@ mod tests {
             ok: true,
             detail: "fine".into(),
         };
-        let mut a = App::new(vec![ok("root"), ok("UEFI")], d);
+        let a = App::new(vec![ok("root"), ok("UEFI")], d);
         assert!(std::fs::create_dir_all(t.join("Asia")).is_ok());
         assert!(std::fs::write(t.join("Asia/Tehran"), "TZif").is_ok());
         assert!(std::fs::write(t.join("UTC"), "TZif").is_ok());
-        a.zoneinfo = t.to_owned();
+        a
+    }
+
+    fn zones() -> Vec<Zone> {
+        let z = |country: &str, code: &str, city: &str, zone: &str| Zone {
+            country: country.into(),
+            code: code.into(),
+            city: city.into(),
+            zone: zone.into(),
+            aliases: &[],
+        };
+        vec![
+            z("", "", "", "UTC"),
+            z("Germany", "DE", "Berlin", "Europe/Berlin"),
+            z("Iran", "IR", "Tehran", "Asia/Tehran"),
+            z("Iraq", "IQ", "Baghdad", "Asia/Baghdad"),
+        ]
+    }
+
+    fn ready(t: &Path) -> App {
+        let mut a = app(t);
+        a.set_regions(zones(), vec!["us".into(), "de".into(), "fr".into()]);
         a
     }
 
     #[test]
-    fn the_whole_flow_needs_the_typed_disk_path() {
+    fn the_whole_flow_is_lists_and_a_few_typed_fields() {
         let Ok(t) = tempfile::tempdir() else { return };
-        let mut a = app(t.path());
+        let mut a = ready(t.path());
         assert_eq!(a.disk, 1, "the USB stick is not preselected");
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert_eq!(a.screen, Screen::Where);
@@ -807,14 +1422,31 @@ mod tests {
         assert!(a.error.as_deref().is_some_and(|e| e.contains("ISO runs")));
         let _ = a.key(key(KeyCode::Down));
         let _ = a.key(key(KeyCode::Enter));
-        assert_eq!(a.screen, Screen::You);
-        typ(&mut a, "Saman");
+        // No free space on this disk: erasing it is the one way, said why.
+        assert_eq!(a.screen, Screen::How);
+        assert_eq!(a.ways, [Install::Disk]);
+        assert!(render_text(&a, 100, 34).contains("Not next to what is there"));
         let _ = a.key(key(KeyCode::Enter));
-        assert!(a.error.is_some(), "uppercase user name accepted");
-        for _ in 0..5 {
-            let _ = a.key(key(KeyCode::Backspace));
-        }
-        typ(&mut a, "saman");
+        // Encryption: yes, then the passphrase twice.
+        let _ = a.key(key(KeyCode::Down));
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.how, HowStep::Passphrase);
+        typ(&mut a, "short");
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("8 characters"))
+        );
+        typ(&mut a, "-enough");
+        let _ = a.key(key(KeyCode::Enter));
+        typ(&mut a, "short-enough");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::You, "{:?}", a.error);
+        // The name suggests the user name.
+        typ(&mut a, "Saman Shirdel");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.you[1], "saman");
         let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "pw");
         let _ = a.key(key(KeyCode::Enter));
@@ -823,33 +1455,129 @@ mod tests {
         assert!(a.error.as_deref().is_some_and(|e| e.contains("differ")));
         let _ = a.key(key(KeyCode::Backspace));
         typ(&mut a, "w");
-        for _ in 0..4 {
-            let _ = a.key(key(KeyCode::Enter));
-        }
+        let _ = a.key(key(KeyCode::Enter));
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Region, "{:?}", a.error);
+        // Typing "iran" puts Tehran first.
+        typ(&mut a, "iran");
+        assert_eq!(a.timezone(), "Asia/Tehran");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.region, RegionStep::Keyboard);
+        let _ = a.key(key(KeyCode::Down));
+        assert_eq!(a.keymap(), "de");
+        let _ = a.key(key(KeyCode::Enter));
         assert_eq!(a.screen, Screen::Look, "{:?}", a.error);
-        let text = render_text(&a, 100, 34);
+        let text = render_text(&a, 100, 40);
         assert!(text.contains("Erased, all of it"));
         assert!(text.contains("/dev/vda1") && text.contains("\"old\""));
-        assert!(!text.contains("pw"), "password shown");
+        assert!(text.contains("LUKS2"));
+        assert!(
+            !text.contains("short-enough") && !text.contains("pw "),
+            "a secret shown"
+        );
         typ(&mut a, "/dev/vd");
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert!(a.error.is_some());
         typ(&mut a, "a");
         let c = a.key(key(KeyCode::Enter));
-        assert!(c.is_some_and(
-            |c| c.plan().disk.path == "/dev/vda" && c.plan().answers.username == "saman"
-        ));
+        assert!(c.is_some(), "not confirmed");
+        let Some(c) = c else { return };
+        let ans = &c.plan().answers;
+        assert_eq!(c.plan().disk.path, "/dev/vda");
+        assert_eq!(
+            (ans.username.as_str(), ans.fullname.as_str()),
+            ("saman", "Saman Shirdel")
+        );
+        assert_eq!(
+            (ans.timezone.as_str(), ans.keymap.as_str()),
+            ("Asia/Tehran", "de")
+        );
+        assert!(ans.encrypt && ans.passphrase == "short-enough");
         assert_eq!(a.screen, Screen::Installing);
+    }
+
+    #[test]
+    fn free_space_is_offered_first_when_the_disk_has_room() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.disks[1].table = disks::parse_table(
+            r#"{"partitiontable":{"label":"gpt","firstlba":34,"lastlba":83886046,"sectorsize":512,"partitions":[{"node":"/dev/vda1","start":2048,"size":20971520,"name":"Windows"}]}}"#,
+            "/dev/vda",
+        )
+        .ok();
+        a.screen = Screen::Where;
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.ways, [Install::Free, Install::Disk]);
+        assert!(render_text(&a, 100, 34).contains("every other partition is kept"));
+        // Esc walks back one step at a time.
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.how, HowStep::Encrypt);
+        let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.how, HowStep::Way);
+        let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.screen, Screen::Where);
+    }
+
+    #[test]
+    fn a_search_that_matches_nothing_cannot_be_taken() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Region;
+        typ(&mut a, "atlantis");
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("nothing matches"))
+        );
+        assert_eq!(a.region, RegionStep::Zone);
+        for _ in 0..8 {
+            let _ = a.key(key(KeyCode::Backspace));
+        }
+        typ(&mut a, "ira");
+        assert_eq!(a.zone.shown.len(), 2, "Iran and Iraq");
+        let _ = a.key(key(KeyCode::Down));
+        assert_eq!(a.timezone(), "Asia/Baghdad");
+    }
+
+    #[test]
+    fn done_moves_the_name_then_waits_for_enter() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = 3;
+        assert!(!render_text(&a, 100, 34).contains("Simurvan is installed"));
+        let _ = a.key(key(KeyCode::Char('x')));
+        assert!(a.anim_over() && !a.quit, "a key skips the animation only");
+        let text = render_text(&a, 100, 34);
+        assert!(text.contains("Simurvan is installed") && text.contains("███"));
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn a_stopped_install_says_what_changed() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.step = Some(0);
+        assert!(a.what_changed().starts_with("Nothing"));
+        a.step = Some(6);
+        assert!(a.what_changed().contains("erased"));
     }
 
     #[test]
     fn every_screen_draws_at_console_sizes() {
         let Ok(t) = tempfile::tempdir() else { return };
         let mut a = app(t.path());
+        a.set_regions(zones(), vec!["us".into()]);
+        a.ways = vec![Install::Disk];
         for s in [
             Screen::Welcome,
             Screen::Where,
+            Screen::How,
             Screen::You,
+            Screen::Region,
             Screen::Look,
             Screen::Installing,
             Screen::Done,

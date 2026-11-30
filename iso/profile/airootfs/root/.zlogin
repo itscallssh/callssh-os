@@ -11,3 +11,7 @@ fi
 if [[ $(tty) == /dev/tty1 ]] && ! grep -q 'script=' /proc/cmdline; then
     simurvan-install
 fi
+
+# Logins are silent (~/.hushlogin, ADR 0026): the help is shown here, once
+# the installer is left for this shell or on another console.
+[[ -r /etc/motd ]] && cat /etc/motd

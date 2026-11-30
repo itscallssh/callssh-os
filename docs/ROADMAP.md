@@ -61,7 +61,7 @@ systemd-boot and ADR 0010 until the migration item is done.
 - [x] Architecture and ADR (0021; supersedes 0010 once this list is done)
 - [x] Verify on OVMF that the pinned Limine consumes `LoaderEntryOneShot` once and honours `LoaderEntryDefault` with no `default_entry` (the trial boot rests on it): tests/limine/probe.sh, 10/10 (run 46325821628)
 - [x] Limine pinned through the snapshot (`LIMINE=` in `packaging/snapshot.conf`, set by `move-snapshot.sh`); the probe, the ISO build and doctor refuse another version (ADR 0021 amendment; `move_snapshot_test.sh`, doctor unit tests, ISO E2E boot 1)
-- [x] `simurvan-system::limine`: config writer and validator, ESP checks (mounted, FAT clean, free space), efivarfs Loader* variables, EFI binary install/update, unit tests with failure injection (`limine.rs`: 27 tests, fail points on every write; ISO E2E P)
+- [x] `simurvan-system::limine`: config writer and validator, ESP checks (mounted, FAT clean, free space), efivarfs Loader* variables, EFI binary install/update, unit tests with failure injection (`limine.rs`: 27 tests, with fail points at its ESP and EFI-variable writes; ISO E2E P)
 - [x] ESP layout: `/EFI/simurvan/BOOTX64.EFI` + firmware entry, `/EFI/BOOT/BOOTX64.EFI`, `/limine/limine.conf`, slots `/simurvan/slot-a`, `slot-b` (ISO E2E boot 1)
 - [x] Kernel and initramfs: previous kernel kept in a slot before every update; nothing the default entry boots is overwritten in place (ISO E2E J, K)
 - [x] Update and recovery on Limine: slot armed before pacman, trial boot of a new kernel (one-shot + `panic=10 rd.shell=0 rd.emergency=reboot`), `simurvan-boot-check` blesses it, a failed trial is recorded and reported (ISO E2E J, K, M, N; unit tests; doctor)

@@ -75,38 +75,44 @@ systemd-boot and ADR 0010 until the migration item is done.
 ### Phase 1B: Simurvan's own installer (ADR 0022)
 
 The ISO, written to a USB stick, boots and starts the installer; the
-installed disk boots Simurvan through Limine. Clean install on a whole disk;
-no dual boot claimed. Depends on phase 1A's `simurvan-system::limine`.
+installed disk boots Simurvan through Limine. Whole disk here; free space
+next to another system is phase 1C (ADR 0023). Depends on phase 1A's
+`simurvan-system::limine`.
+
+Evidence below names the CI run whose log shows the check (ISO E2E run
+46407618324 on `05d7ae2`, 2026-11-30: guided install and five boots; the
+dual-boot job of the same run). Proven in VMs only; a first install on real
+hardware by Saman is still to do.
 Since 2026-11-30 the ISO runs this installer (archinstall is gone); the
 open items below are what is still missing.
 
 - [x] Architecture and ADR (0022; supersedes 0007 once this list is done)
-- [ ] `simurvan-install-core`: typed plan, steps through `Exec`, resumable journal, unit tests against fakes
-- [ ] Hardware preflight: UEFI, x86_64, memory, network (netcheck), clock
+- [x] `simurvan-install-core`: typed plan, steps through `Exec`, unit tests against fakes; an interrupted install starts again from the beginning on the same disk (ADR 0022 decision 5; ISO E2E: install cut off during the base system, then a full install)
+- [x] Hardware preflight: UEFI, x86_64, memory, clock (`preflight.rs`, unit tests); network by the ISO's netcheck
 - [x] Disk discovery: whole disks only; the boot USB, mounted, swap and device-mapper devices never offered; path, model, serial, size, partitions shown
 - [x] Partitioning: GPT, ESP 1 GiB FAT32, btrfs with `@`, `@home`, `@snapshots`, `@log`, `@pkg`, mounted by name; erasing only after the disk path is typed back
 - [x] Base system: pacstrap from the snapshot, packages downloaded ahead (ADR 0019), mkinitcpio
 - [x] Limine installed by `simurvan-system::limine` (ADR 0021)
 - [x] System and user: hostname, locale, time zone, keyboard, user with sudo, greetd, simurvan repository, keyring and package, snapper, first snapshot
 - [x] Post-install verification before the reboot is offered
-- [ ] Terminal interface of Simurvan's own (Libron, Chini, own wording and flow), started on tty1 of the ISO; `--answers` for unattended installs
-- [ ] Interrupted and failed installs: I/O error, full disk, lost mount, power cut mid-install; a re-run on the same disk succeeds
+- [x] Terminal interface of Simurvan's own (Libron, Chini, own wording and flow), started on tty1 of the ISO; `--answers` for unattended installs (ISO E2E: installed through the interface; dual-boot job: `--answers`)
+- [ ] Interrupted and failed installs: I/O error, full disk, lost mount, power cut mid-install; a re-run on the same disk succeeds. Proven so far: a cut during the base system, then a re-run (ISO E2E). I/O error, full disk and lost mount are not tested yet
 - [x] ISO integration: the installer replaces `simurvan-install` and archinstall (PR #44; ISO E2E run 46327749170: install, 5 boots, PASS)
-- [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run
+- [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run. All of it is in ISO E2E except the first part: the live ISO is still started with QEMU's `-kernel`, not through its own EFI loader
 
 ### Phase 1C: dual boot, free space, the boot look (ADR 0023)
 
 - [x] Architecture and ADR (0023; amends 0021 and 0022)
-- [ ] Free-space discovery (GPT gaps of 20 GiB or more) and the free-space plan: two partitions inside the gap, nothing else written
-- [ ] Other systems found on every ESP and listed in Limine's menu after Simurvan's entries (Windows, other EFI loaders); 5 s menu when present
+- [x] Free-space discovery (GPT gaps of 20 GiB or more) and the free-space plan: two partitions inside the gap, nothing else written (dual-boot E2E: partitions 5 and 6; 1 to 4 byte-identical)
+- [x] Other systems found on every ESP and listed in Limine's menu after Simurvan's entries (Windows, other EFI loaders); 5 s menu when present (dual-boot E2E: Windows by partition GUID, chainloaded)
 - [x] Simurvan's look in Limine (branding, colours, wallpaper), checked by the validator (ISO E2E checks it on the installed system)
-- [ ] Plymouth theme `simurvan` from the initramfs to the login screen
-- [ ] *You*: the person's name, the user name suggested from it; *Where*: whole disk or free space; *Done*: the name's animation
-- [ ] Errors: one screen per failure saying what changed and what to do
-- [ ] End-to-end in CI: install into the free space next to a Windows-like layout, other partitions byte-identical, *Windows* in the menu and booted once
+- [x] Plymouth theme `simurvan` from the initramfs to the login screen (ISO E2E: theme in the initramfs, `splash`). Its pixels on a real `plymouthd` and screen are not checked
+- [x] *You*: the person's name, the user name suggested from it; *Where*: whole disk or free space; *Done*: the name's animation (unit tests in `tui.rs`; ISO E2E: the user carries the person's name)
+- [x] Errors: one screen per failure saying what changed and what to do (unit test `a_stopped_install_says_what_changed`)
+- [x] End-to-end in CI: install into the free space next to a Windows-like layout, other partitions byte-identical, *Windows* in the menu and booted once (dual-boot job; the stand-in is the EFI shell as `bootmgfw.efi`, not real Windows)
 - [x] ADR 0024: disk encryption, every choice from a list (amends 0022, 0023)
-- [ ] Region and time zone: one list from tzdata with search (country, code, city, zone); keyboard: a searchable list
-- [ ] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it
+- [x] Region and time zone: one list from tzdata with search (country, code, city, zone); keyboard: a searchable list (unit tests in `regions.rs` and `tui.rs`)
+- [ ] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it. Proven: the passphrase opens the root on two boots, every entry opens it, doctor passes, a rollback works inside LUKS (dual-boot job). Not yet: an update and its undo on the encrypted root
 
 ## Phase 0 checklist
 

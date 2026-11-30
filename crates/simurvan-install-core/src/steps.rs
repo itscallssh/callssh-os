@@ -578,6 +578,7 @@ fn install_steps<E: Exec>(
     // 5. ADR 0019: every package into the new system's own cache first, the
     // archive behind each mirror, before anything is installed.
     begin(5, progress);
+    target_mounted(m, STEPS[5], mnt, &root, &esp)?;
     let pkgs = packages(m, env)?;
     let fetch_root = work.join("fetch-root");
     run(
@@ -614,6 +615,7 @@ fn install_steps<E: Exec>(
 
     // 6. pacstrap reads the new system's cache (its default without -c).
     begin(6, progress);
+    target_mounted(m, STEPS[6], mnt, &root, &esp)?;
     let mut args = vec!["-K", mnt];
     args.extend(pkgs.iter().map(String::as_str));
     run(m, STEPS[6], "pacstrap", &args)?;
@@ -632,6 +634,7 @@ fn install_steps<E: Exec>(
 
     // 7.
     begin(7, progress);
+    target_mounted(m, STEPS[7], mnt, &root, &esp)?;
     write(
         m,
         env,
@@ -708,6 +711,7 @@ fn install_steps<E: Exec>(
 
     // 8. The password is hashed from a file in RAM, never on the target.
     begin(8, progress);
+    target_mounted(m, STEPS[8], mnt, &root, &esp)?;
     let pw = work.join("pw");
     write_secret(&pw, &a.password).map_err(|e| Error::Step {
         step: STEPS[8],
@@ -758,6 +762,7 @@ fn install_steps<E: Exec>(
 
     // 9. Simurvan's packages from the ISO, its repository, snapper, login.
     begin(9, progress);
+    target_mounted(m, STEPS[9], mnt, &root, &esp)?;
     let mut files = Vec::new();
     for p in [
         "simurvan-keyring-",
@@ -904,6 +909,7 @@ fn install_steps<E: Exec>(
 
     // 10. Limine (ADR 0021), through the same module update and doctor use.
     begin(10, progress);
+    target_mounted(m, STEPS[10], mnt, &root, &esp)?;
     let target = Machine {
         root: m.path(mnt),
         exec: &m.exec,
@@ -963,6 +969,7 @@ fn install_steps<E: Exec>(
 
     // 11.
     begin(11, progress);
+    target_mounted(m, STEPS[11], mnt, &root, &esp)?;
     let problems = verify(&target, mnt);
     if !problems.is_empty() {
         return Err(Error::Step {
@@ -979,6 +986,46 @@ fn install_steps<E: Exec>(
     )?;
     run(m, STEPS[11], "sync", &[])?;
     progress(Event::Done(11));
+    Ok(())
+}
+
+/// The new system's file systems must still be where step 4 mounted them
+/// before a step writes into them: the root at `mnt`, its EFI partition at
+/// `mnt/boot`. A lost mount (a USB disk that dropped out, an `umount` from
+/// another console) would otherwise send pacstrap and the configuration
+/// into the live system's RAM and finish an install that is not on the
+/// disk. Stops the step with what is mounted instead.
+fn target_mounted<E: Exec>(
+    m: &Machine<E>,
+    step: &'static str,
+    mnt: &str,
+    root: &str,
+    esp: &str,
+) -> Result<(), Error> {
+    let list = m
+        .exec
+        .output("findmnt", &["-n", "-l", "-o", "TARGET,SOURCE"])
+        .unwrap_or_default();
+    let boot = format!("{mnt}/boot");
+    for (at, dev) in [(mnt, root), (boot.as_str(), esp)] {
+        // The last mount at a place is the one in use; btrfs adds [/subvol].
+        let src = list
+            .lines()
+            .rev()
+            .filter_map(|l| l.split_once(char::is_whitespace))
+            .find(|(t, _)| *t == at)
+            .map(|(_, s)| s.trim());
+        let ok = src.is_some_and(|s| s.split('[').next() == Some(dev));
+        if !ok {
+            return Err(Error::Step {
+                step,
+                message: format!(
+                    "{at} is no longer {dev} of the new system (mounted there: {}); nothing more is written. Start the install again",
+                    src.unwrap_or("nothing")
+                ),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1212,8 +1259,25 @@ mod install_tests {
 
     const FSTAB: &str = "UUID=r\t/\tbtrfs\trw,subvolid=256,subvol=/@\t0 0\nUUID=r\t/home\tbtrfs\trw,subvolid=257,subvol=/@home\t0 0\nUUID=r\t/.snapshots\tbtrfs\trw,subvol=/@snapshots\t0 0\nUUID=r\t/var/log\tbtrfs\trw,subvol=/@log\t0 0\nUUID=r\t/var/cache/pacman/pkg\tbtrfs\trw,subvol=/@pkg\t0 0\nUUID=e\t/boot\tvfat\trw\t0 2\n";
 
+    /// `findmnt`'s answer for `n` steps: the new system's root and ESP
+    /// mounted where step 4 put them.
+    fn mounted(mut s: Script, n: usize, root: &str, esp: &str) -> Script {
+        for _ in 0..n {
+            s = s.ok(
+                "findmnt -n -l -o TARGET,SOURCE",
+                &format!("/ airootfs\n/mnt {root}[/@]\n/mnt/boot {esp}\n"),
+            );
+        }
+        s
+    }
+
     fn script() -> Script {
-        Script::default()
+        script_with(mounted(Script::default(), 7, "/dev/vda2", "/dev/vda1"))
+    }
+
+    /// The whole install's answers after the `findmnt` ones in `base`.
+    fn script_with(base: Script) -> Script {
+        base
             .ok(
                 "bsdtar -xOf",
                 "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
@@ -1373,7 +1437,7 @@ mod install_tests {
         let Ok(c) = c else { return };
         let m = Machine {
             root: t.path().to_owned(),
-            exec: Script::default()
+            exec: mounted(Script::default(), 7, "/dev/mapper/simurvan", "/dev/nvme0n1p5")
                 .ok(
                     "bsdtar -xOf",
                     "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
@@ -1525,6 +1589,54 @@ mod install_tests {
             "went on after the failure"
         );
         assert!(!t.path().join("mnt/var/lib/simurvan/installed").exists());
+    }
+
+    #[test]
+    fn a_lost_mount_stops_the_install_before_it_writes_into_the_live_system() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        // Steps 5 and 6 find the target; then its EFI partition is gone.
+        let s = mounted(Script::default(), 2, "/dev/vda2", "/dev/vda1").ok(
+            "findmnt -n -l -o TARGET,SOURCE",
+            "/ airootfs\n/mnt /dev/vda2[/@]\n",
+        );
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script_with(s),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Step { step, message }) if *step == STEPS[7]
+                && message.contains("/mnt/boot is no longer /dev/vda1")
+                && message.contains("mounted there: nothing")),
+            "{r:?}"
+        );
+        let seen = m.exec.seen();
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.contains("useradd") || c.contains("arch-chroot")),
+            "{seen:?}"
+        );
+        assert!(!t.path().join("mnt/var/lib/simurvan/installed").exists());
+        // The root replaced by something else (the live system's RAM).
+        let s = mounted(Script::default(), 1, "/dev/vda2", "/dev/vda1").ok(
+            "findmnt -n -l -o TARGET,SOURCE",
+            "/ airootfs\n/mnt /dev/vda2[/@]\n/mnt/boot /dev/vda1\n/mnt tmpfs\n",
+        );
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script_with(s),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Step { step, message }) if *step == STEPS[6]
+                && message.contains("/mnt is no longer /dev/vda2")
+                && message.contains("mounted there: tmpfs")),
+            "{r:?}"
+        );
+        assert!(!m.exec.seen().iter().any(|c| c.starts_with("pacstrap")));
     }
 
     #[test]

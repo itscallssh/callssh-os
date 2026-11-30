@@ -708,7 +708,23 @@ pub fn install<E: Exec>(
         });
     }
     let cmdline = format!("root=UUID={uuid} rw rootflags=subvol=@ {QUIET}");
-    install_limine(&target, disk, &cmdline).map_err(step_err(STEPS[10]))?;
+    // Other systems on the machine go into Limine's menu (ADR 0023); one
+    // that cannot be looked into is left out, never a reason to stop.
+    let own = m
+        .exec
+        .output("blkid", &["-s", "PARTUUID", "-o", "value", &esp])
+        .map(|s| s.trim().to_owned())
+        .ok()
+        .filter(|s| !s.is_empty());
+    let scratch = format!("{}/esp", env.work.to_string_lossy());
+    let others = limine::other_systems(m, own.as_deref(), &scratch).unwrap_or_default();
+    for o in &others {
+        progress(Event::Note(format!(
+            "{} found: it will be in the boot menu",
+            o.comment
+        )));
+    }
+    install_limine(&target, disk, "1", others, &cmdline).map_err(step_err(STEPS[10]))?;
     // The first copy of the kernel files in @; the pacman hook keeps it current.
     chroot(m, env, STEPS[10], &["simurvan", "boot", "backup"])?;
 
@@ -783,6 +799,8 @@ pub fn unpin(fstab: &str) -> String {
 pub fn install_limine<E: Exec>(
     target: &Machine<&E>,
     disk: &str,
+    part: &str,
+    others: Vec<limine::Chain>,
     cmdline: &str,
 ) -> Result<(), simurvan_system::Error> {
     let esp = target.path(limine::ESP);
@@ -793,7 +811,11 @@ pub fn install_limine<E: Exec>(
     for slot in [limine::SLOT_A, limine::SLOT_B] {
         limine::fill_slot(&esp, slot, &esp, &files)?;
     }
-    limine::write_config(target, &limine::standard(&files, cmdline))?;
+    let mut config = limine::standard(&files, cmdline).with_chains(others);
+    if limine::place_wallpaper(target)? {
+        config = config.with_look();
+    }
+    limine::write_config(target, &config)?;
     let efi = target.path("/usr/share/limine/BOOTX64.EFI");
     for dir in ["EFI/simurvan", "EFI/BOOT"] {
         let d = esp.join(dir);
@@ -822,7 +844,7 @@ pub fn install_limine<E: Exec>(
                 "--disk",
                 disk,
                 "--part",
-                "1",
+                part,
                 "--loader",
                 "\\EFI\\simurvan\\BOOTX64.EFI",
                 "--label",
@@ -931,6 +953,12 @@ mod install_tests {
         w("mnt/boot/initramfs-linux.img", "initramfs");
         w("mnt/usr/share/limine/BOOTX64.EFI", "limine");
         w("mnt/etc/os-release", "NAME=Arch\n");
+        w("mnt/usr/share/simurvan/boot/limine.png", "png");
+        // Windows on a second disk, as the installer's read-only mount shows it.
+        w(
+            "tmp/simurvan-install/esp/1/EFI/Microsoft/Boot/bootmgfw.efi",
+            "efi",
+        );
     }
 
     fn confirmed() -> Option<Confirmed> {
@@ -963,7 +991,14 @@ mod install_tests {
             )
             .ok("genfstab", FSTAB)
             .ok("openssl passwd -6", "$6$salt$hash\n")
+            .ok("blkid -s PARTUUID", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
             .ok("blkid", "1234-uuid\n")
+            .ok(
+                "lsblk -J -l -o PATH,PARTTYPE,PARTUUID,FSTYPE,MOUNTPOINTS",
+                r#"{"blockdevices":[
+                  {"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","fstype":"vfat","mountpoints":["/mnt/boot"]},
+                  {"path":"/dev/vdb1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f","fstype":"vfat","mountpoints":[null]}]}"#,
+            )
             .ok(
                 "efibootmgr",
                 "BootOrder: 0001\nBoot0001* UEFI QEMU HARDDISK\n",
@@ -1015,6 +1050,16 @@ mod install_tests {
             "{cfg:?}"
         );
         assert!(verify(&tm, "/mnt").is_empty(), "{:?}", verify(&tm, "/mnt"));
+        // ADR 0023: Simurvan's look, and Windows on the other disk in the menu.
+        assert!(cfg.as_ref().is_ok_and(|c| c.look && c.timeout == 5));
+        assert!(cfg.as_ref().is_ok_and(|c| c.chains.len() == 1
+            && c.chains[0].path
+                == "guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/Microsoft/Boot/bootmgfw.efi"));
+        assert!(seen.iter().any(|c| c
+            == "mount -t vfat -o ro,nosuid,nodev,noexec /dev/vdb1 /tmp/simurvan-install/esp/1"));
+        assert!(events.contains(&Event::Note(
+            "Windows found: it will be in the boot menu".into()
+        )));
         let fstab = std::fs::read_to_string(t.path().join("mnt/etc/fstab")).unwrap_or_default();
         assert!(!fstab.contains("subvolid"));
         assert_eq!(

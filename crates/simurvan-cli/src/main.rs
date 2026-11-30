@@ -131,6 +131,9 @@ enum BootCmd {
     /// Put the installed Limine on the EFI partition, the removable copy
     /// after a boot through it (run by a pacman hook; ADR 0021).
     LimineUpdate,
+    /// Write Limine's menu again: Simurvan's look, and the other systems on
+    /// this machine (Windows installed later shows up; ADR 0023).
+    Config,
 }
 
 #[derive(Debug, Subcommand)]
@@ -229,6 +232,7 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
         Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
         Command::Boot(BootCmd::LimineUpdate) => sys_cmds::limine_update(),
+        Command::Boot(BootCmd::Config) => sys_cmds::boot_config(),
     }
 }
 

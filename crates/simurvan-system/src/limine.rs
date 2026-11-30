@@ -78,12 +78,96 @@ pub struct Entry {
     pub cmdline: String,
 }
 
-/// The config Simurvan writes: two global options and the entries.
+/// Another system on the machine, chainloaded from its own EFI partition
+/// (ADR 0023 decision 3). Simurvan never writes that partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    /// A plain identifier, like [`Entry::title`] (`windows`).
+    pub title: String,
+    /// The loader on its own partition: `guid(<PARTUUID>):/EFI/...`.
+    pub path: String,
+    /// What the menu says about it (`Windows`).
+    pub comment: String,
+}
+
+/// The config Simurvan writes: its global options, Simurvan's entries, then
+/// the other systems found on the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Seconds before the default boots; 0 boots at once without a menu.
     pub timeout: u32,
+    /// Simurvan's look in the menu ([`LOOK`], ADR 0023 decision 4).
+    pub look: bool,
     pub entries: Vec<Entry>,
+    /// Other systems, after Simurvan's entries (ADR 0023 decision 3).
+    pub chains: Vec<Chain>,
+}
+
+/// The menu waits this long when another system is on the machine.
+pub const TIMEOUT_WITH_OTHERS: u32 = 5;
+/// Simurvan's wallpaper on the EFI partition, and where the package ships it.
+pub const WALLPAPER: &str = "limine/simurvan.png";
+pub const WALLPAPER_SHIPPED: &str = "/usr/share/simurvan/boot/limine.png";
+/// Simurvan's look (Chini: cobalt ink on milk glaze, ADR 0023 decision 4),
+/// every option from Limine 12.11.1's CONFIG.md. Written in this order;
+/// [`Config::parse`] accepts exactly these values.
+pub const LOOK: [(&str, &str); 12] = [
+    ("interface_branding", "Simurvan"),
+    ("interface_branding_colour", "1D44C2"),
+    ("interface_help_hidden", "yes"),
+    ("wallpaper", "boot():/limine/simurvan.png"),
+    ("wallpaper_style", "centered"),
+    ("backdrop", "F6F3EC"),
+    ("term_foreground", "13203F"),
+    ("term_foreground_bright", "1D44C2"),
+    ("term_background", "80F6F3EC"),
+    (
+        "term_palette",
+        "13203F;B3261E;23774A;9A5B00;1D44C2;7B2E8F;0A6E6D;D6DCE8",
+    ),
+    (
+        "term_palette_bright",
+        "5D6785;8E1D17;1A6440;7A4800;15339A;5E2070;08585A;FFFDF8",
+    ),
+    ("terse", "yes"),
+];
+
+/// What the menu says about each of Simurvan's entries.
+pub fn comment_for(title: &str) -> &'static str {
+    match title {
+        ENTRY_PREVIOUS_A | ENTRY_PREVIOUS_B => "Simurvan with a kernel from before an update",
+        ENTRY_TRIAL => "Simurvan, first boot of a new kernel",
+        ENTRY_FALLBACK => "Simurvan with every driver in the initramfs",
+        _ => "Simurvan",
+    }
+}
+
+fn plain_identifier(t: &str) -> bool {
+    !t.is_empty()
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
+/// `guid(<uuid>):/<path>`: a loader on another partition, by its GPT
+/// partition GUID, without a hash.
+fn chain_path_ok(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("guid(") else {
+        return false;
+    };
+    let Some((uuid, path)) = rest.split_once("):/") else {
+        return false;
+    };
+    let groups: Vec<&str> = uuid.split('-').collect();
+    let lens = [8, 4, 4, 4, 12];
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip(lens)
+            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
+        && !path.is_empty()
+        && !path.contains('#')
+        && !path.contains("..")
+        && path.chars().all(|c| c.is_ascii_graphic() && c != '\\')
 }
 
 /// What the files of a kernel are called, on the EFI partition or in a slot.
@@ -163,27 +247,63 @@ pub fn standard(files: &KernelFiles, cmdline: &str) -> Config {
     }
     Config {
         timeout: 0,
+        look: false,
         entries,
+        chains: Vec::new(),
     }
 }
 
 impl Config {
+    /// With Simurvan's look (the wallpaper must be on the EFI partition).
+    #[must_use]
+    pub fn with_look(mut self) -> Self {
+        self.look = true;
+        self
+    }
+
+    /// With the other systems found on the machine: the menu waits
+    /// [`TIMEOUT_WITH_OTHERS`] seconds when there is one, else none.
+    #[must_use]
+    pub fn with_chains(mut self, chains: Vec<Chain>) -> Self {
+        self.timeout = if chains.is_empty() {
+            0
+        } else {
+            TIMEOUT_WITH_OTHERS
+        };
+        self.chains = chains;
+        self
+    }
+
     /// The text Limine reads.
     pub fn render(&self) -> String {
         let mut s = String::from(
             "# Written by simurvan (ADR 0021). Edits are replaced: change the\n# kernel command line in /etc/simurvan/cmdline and run `simurvan boot config`.\n",
         );
         let _ = writeln!(s, "timeout: {}", self.timeout);
+        if self.look {
+            for (k, v) in LOOK {
+                let _ = writeln!(s, "{k}: {v}");
+            }
+        }
         for e in &self.entries {
             let _ = write!(
                 s,
-                "\n/{}\n    protocol: linux\n    path: boot():/{}\n",
-                e.title, e.kernel
+                "\n/{}\n    comment: {}\n    protocol: linux\n    path: boot():/{}\n",
+                e.title,
+                comment_for(&e.title),
+                e.kernel
             );
             for m in &e.modules {
                 let _ = writeln!(s, "    module_path: boot():/{m}");
             }
             let _ = writeln!(s, "    cmdline: {}", e.cmdline);
+        }
+        for c in &self.chains {
+            let _ = write!(
+                s,
+                "\n/{}\n    comment: {}\n    protocol: efi\n    path: {}\n",
+                c.title, c.comment, c.path
+            );
         }
         s
     }
@@ -195,11 +315,29 @@ impl Config {
     /// # Errors
     ///
     /// Fails on an option or entry Simurvan does not write.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one strict reader for the whole grammar, top to bottom"
+    )]
     pub fn parse(text: &str) -> Result<Self, Error> {
+        #[derive(PartialEq)]
+        enum Kind {
+            Unset,
+            Linux,
+            Efi,
+        }
+        struct Raw {
+            title: String,
+            kind: Kind,
+            path: String,
+            modules: Vec<String>,
+            cmdline: String,
+            comment: String,
+        }
         let bad = |n: usize, why: &str| Error::Invalid(format!("{CONFIG} line {}: {why}", n + 1));
         let mut timeout = None;
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut proto: Vec<bool> = Vec::new();
+        let mut look: Vec<(String, String)> = Vec::new();
+        let mut raws: Vec<Raw> = Vec::new();
         for (n, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -209,20 +347,21 @@ impl Config {
                 if title.starts_with('/') {
                     return Err(bad(n, "sub-entries are not used by simurvan"));
                 }
-                entries.push(Entry {
+                raws.push(Raw {
                     title: title.trim().to_owned(),
-                    kernel: String::new(),
+                    kind: Kind::Unset,
+                    path: String::new(),
                     modules: Vec::new(),
                     cmdline: String::new(),
+                    comment: String::new(),
                 });
-                proto.push(false);
                 continue;
             }
             let (key, value) = line
                 .split_once(':')
                 .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim()))
                 .ok_or_else(|| bad(n, "not `option: value`"))?;
-            let Some(e) = entries.last_mut() else {
+            let Some(e) = raws.last_mut() else {
                 match key.as_str() {
                     "timeout" => {
                         timeout = Some(
@@ -237,6 +376,22 @@ impl Config {
                             "must not be set: LoaderEntryDefault decides (ADR 0021)",
                         ));
                     }
+                    k if LOOK.iter().any(|(l, _)| *l == k) => {
+                        let want = LOOK.iter().find(|(l, _)| *l == k).map(|(_, v)| *v);
+                        if want != Some(value) {
+                            return Err(bad(
+                                n,
+                                &format!(
+                                    "`{k}` is `{value}`; simurvan writes `{}`",
+                                    want.unwrap_or_default()
+                                ),
+                            ));
+                        }
+                        if look.iter().any(|(l, _)| l == k) {
+                            return Err(bad(n, &format!("`{k}` appears twice")));
+                        }
+                        look.push((key.clone(), value.to_owned()));
+                    }
                     other => {
                         return Err(bad(
                             n,
@@ -246,7 +401,7 @@ impl Config {
                 }
                 continue;
             };
-            let path = |v: &str| {
+            let boot_path = |v: &str| {
                 v.strip_prefix("boot():/")
                     .map(str::to_owned)
                     .filter(|p| !p.is_empty() && !p.contains('#') && !p.starts_with('/'))
@@ -258,33 +413,96 @@ impl Config {
                     })
             };
             match key.as_str() {
-                "protocol" if value == "linux" => {
-                    if let Some(p) = proto.last_mut() {
-                        *p = true;
-                    }
+                "protocol" if value == "linux" && e.kind == Kind::Unset => e.kind = Kind::Linux,
+                "protocol"
+                    if (value == "efi" || value == "efi_chainload") && e.kind == Kind::Unset =>
+                {
+                    e.kind = Kind::Efi;
                 }
-                "protocol" => return Err(bad(n, "only `protocol: linux` is used")),
-                "path" | "kernel_path" => e.kernel = path(value)?,
-                "module_path" => e.modules.push(path(value)?),
-                "cmdline" | "kernel_cmdline" => value.clone_into(&mut e.cmdline),
+                "protocol" => {
+                    return Err(bad(
+                        n,
+                        "only `protocol: linux` (Simurvan) and `protocol: efi` (another system) are used, once per entry",
+                    ));
+                }
+                "comment" => {
+                    if value.contains('\n') {
+                        return Err(bad(n, "a comment is one line"));
+                    }
+                    value.clone_into(&mut e.comment);
+                }
+                "path" | "kernel_path" | "image_path" => match e.kind {
+                    Kind::Linux => e.path = boot_path(value)?,
+                    Kind::Efi if chain_path_ok(value) => value.clone_into(&mut e.path),
+                    Kind::Efi => {
+                        return Err(bad(
+                            n,
+                            "another system's loader is `guid(<partition GUID>):/<path>`, without a hash",
+                        ));
+                    }
+                    Kind::Unset => return Err(bad(n, "`path` before `protocol`")),
+                },
+                "module_path" if e.kind == Kind::Linux => e.modules.push(boot_path(value)?),
+                "cmdline" | "kernel_cmdline" if e.kind == Kind::Linux => {
+                    value.clone_into(&mut e.cmdline);
+                }
                 other => {
                     return Err(bad(
                         n,
-                        &format!("entry option `{other}` is not one simurvan writes"),
+                        &format!("entry option `{other}` is not one simurvan writes here"),
                     ));
                 }
             }
         }
         let timeout = timeout.ok_or_else(|| Error::Invalid(format!("{CONFIG}: no timeout")))?;
-        for (e, p) in entries.iter().zip(&proto) {
-            if !p || e.kernel.is_empty() {
+        let look = match look.len() {
+            0 => false,
+            n if n == LOOK.len() => true,
+            _ => {
                 return Err(Error::Invalid(format!(
-                    "{CONFIG}: entry `{}` has no `protocol: linux` or no kernel",
-                    e.title
+                    "{CONFIG}: only part of Simurvan's look is set ({} of {} options)",
+                    look.len(),
+                    LOOK.len()
                 )));
             }
+        };
+        let mut entries = Vec::new();
+        let mut chains = Vec::new();
+        for r in raws {
+            match r.kind {
+                Kind::Linux if !r.path.is_empty() => {
+                    if !chains.is_empty() {
+                        return Err(Error::Invalid(format!(
+                            "{CONFIG}: entry `{}` comes after another system's; Simurvan's entries are first",
+                            r.title
+                        )));
+                    }
+                    entries.push(Entry {
+                        title: r.title,
+                        kernel: r.path,
+                        modules: r.modules,
+                        cmdline: r.cmdline,
+                    });
+                }
+                Kind::Efi if !r.path.is_empty() => chains.push(Chain {
+                    title: r.title,
+                    path: r.path,
+                    comment: r.comment,
+                }),
+                _ => {
+                    return Err(Error::Invalid(format!(
+                        "{CONFIG}: entry `{}` has no protocol or no path",
+                        r.title
+                    )));
+                }
+            }
         }
-        Ok(Self { timeout, entries })
+        Ok(Self {
+            timeout,
+            look,
+            entries,
+            chains,
+        })
     }
 
     /// Problems that would stop a boot, checked against the files on the
@@ -296,13 +514,34 @@ impl Config {
             out.push("no entries".to_owned());
         }
         let mut seen = std::collections::BTreeSet::new();
+        if self.look {
+            match std::fs::metadata(esp.join(WALLPAPER)) {
+                Ok(md) if md.is_file() && md.len() > 0 => {}
+                _ => out.push(format!("the wallpaper {WALLPAPER} is missing or empty")),
+            }
+        }
+        for c in &self.chains {
+            if !plain_identifier(&c.title) {
+                out.push(format!(
+                    "entry title `{}` is not a plain identifier",
+                    c.title
+                ));
+            }
+            if !seen.insert(c.title.as_str()) {
+                out.push(format!("entry `{}` appears twice", c.title));
+            }
+            if !chain_path_ok(&c.path) {
+                out.push(format!(
+                    "entry `{}`: `{}` is not a loader on a partition",
+                    c.title, c.path
+                ));
+            }
+            if c.comment.contains('\n') || c.comment.is_empty() {
+                out.push(format!("entry `{}`: the comment must be one line", c.title));
+            }
+        }
         for e in &self.entries {
-            if e.title.is_empty()
-                || !e
-                    .title
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
-            {
+            if !plain_identifier(&e.title) {
                 out.push(format!(
                     "entry title `{}` is not a plain identifier",
                     e.title
@@ -390,6 +629,250 @@ pub fn write_config<E: Exec>(m: &Machine<E>, config: &Config) -> Result<(), Erro
         )));
     }
     Ok(())
+}
+
+/// GPT partition type of an EFI system partition.
+pub const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+
+/// `name` in `dir`, ignoring case as FAT does.
+fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            .then(|| e.path())
+    })
+}
+
+/// The other systems on one EFI partition, mounted at `root` (a path on
+/// the machine), as [`Chain`]s on partition `partuuid`: Windows Boot
+/// Manager, then each other loader directory under `/EFI` (shim, GRUB or
+/// systemd-boot), never `BOOT` (the removable copy of whichever system
+/// put it there) or Simurvan's own.
+fn loaders_on(dir: &Path, partuuid: &str) -> Vec<Chain> {
+    let mut out = Vec::new();
+    let Some(efi) = find_ci(dir, "EFI") else {
+        return out;
+    };
+    // Paths as the partition spells them: Limine matches a name longer
+    // than 8.3 case sensitively (CONFIG.md, "Paths").
+    let name_of = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let efi_name = name_of(&efi);
+    let at = |rel: &str| format!("guid({partuuid}):/{efi_name}/{rel}");
+    if let Some(ms) = find_ci(&efi, "Microsoft")
+        && let Some(boot) = find_ci(&ms, "Boot")
+        && let Some(f) = find_ci(&boot, "bootmgfw.efi")
+        && f.is_file()
+    {
+        out.push(Chain {
+            title: "windows".into(),
+            path: at(&format!(
+                "{}/{}/{}",
+                name_of(&ms),
+                name_of(&boot),
+                name_of(&f)
+            )),
+            comment: "Windows".into(),
+        });
+    }
+    let mut dirs: Vec<(String, PathBuf)> = std::fs::read_dir(&efi)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str().map(|n| (n.to_owned(), e.path())))
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    for (name, d) in dirs {
+        let lower = name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "boot" | "microsoft" | "simurvan") {
+            continue;
+        }
+        let ident: String = lower
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        if ident.trim_matches('-').is_empty()
+            || !name.chars().all(|c| c.is_ascii_graphic() && c != '\\')
+        {
+            continue;
+        }
+        for loader in ["shimx64.efi", "grubx64.efi", "systemd-bootx64.efi"] {
+            if let Some(f) = find_ci(&d, loader).filter(|f| f.is_file()) {
+                let file = f
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(loader)
+                    .to_owned();
+                out.push(Chain {
+                    title: format!("other-{}", ident.trim_matches('-')),
+                    path: at(&format!("{name}/{file}")),
+                    comment: name.clone(),
+                });
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Every other system on the machine (ADR 0023 decision 3): each EFI
+/// partition except Simurvan's own (`own_partuuid`) is looked into, where
+/// it is already mounted or else mounted read-only under `scratch` for the
+/// look and unmounted again; nothing on it is written. A partition that
+/// cannot be mounted is skipped (a damaged or foreign ESP never stops an
+/// install or a config write). Titles stay unique (`-2`, `-3`...).
+///
+/// # Errors
+///
+/// Fails only when lsblk cannot list the partitions.
+pub fn other_systems<E: Exec>(
+    m: &Machine<E>,
+    own_partuuid: Option<&str>,
+    scratch: &str,
+) -> Result<Vec<Chain>, Error> {
+    let out = m.exec.output(
+        "lsblk",
+        &[
+            "-J",
+            "-l",
+            "-o",
+            "PATH,PARTTYPE,PARTUUID,FSTYPE,MOUNTPOINTS",
+        ],
+    )?;
+    let l: serde_json::Value = serde_json::from_str(&out)
+        .map_err(|e| Error::Invalid(format!("cannot read lsblk's output: {e}")))?;
+    let devs = l
+        .get("blockdevices")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| Error::Invalid("lsblk printed no blockdevices".into()))?;
+    let field = |d: &serde_json::Value, k: &str| {
+        d.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let own = own_partuuid.map(str::to_ascii_lowercase);
+    let mut chains: Vec<Chain> = Vec::new();
+    for (i, d) in devs.iter().enumerate() {
+        let is_esp = field(d, "parttype").is_some_and(|t| t.eq_ignore_ascii_case(ESP_TYPE));
+        let (Some(path), Some(uuid)) = (
+            field(d, "path"),
+            field(d, "partuuid").map(|u| u.to_ascii_lowercase()),
+        ) else {
+            continue;
+        };
+        if !is_esp
+            || own.as_deref() == Some(uuid.as_str())
+            || field(d, "fstype").as_deref() != Some("vfat")
+        {
+            continue;
+        }
+        let mounted = d
+            .get("mountpoints")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .find(|x| !x.is_empty())
+            })
+            .map(str::to_owned);
+        let (dir, ours) = if let Some(mp) = mounted {
+            (mp, false)
+        } else {
+            let d = format!("{scratch}/{i}");
+            if m.exec.output("mkdir", &["-p", &d]).is_err()
+                || m.exec
+                    .output(
+                        "mount",
+                        &["-t", "vfat", "-o", "ro,nosuid,nodev,noexec", &path, &d],
+                    )
+                    .is_err()
+            {
+                continue;
+            }
+            (d, true)
+        };
+        for mut c in loaders_on(&m.path(&dir), &uuid) {
+            let base = c.title.clone();
+            let mut n = 1;
+            while chains.iter().any(|x| x.title == c.title) {
+                n += 1;
+                c.title = format!("{base}-{n}");
+            }
+            chains.push(c);
+        }
+        if ours {
+            let _ = m.exec.output("umount", &[&dir]);
+        }
+    }
+    Ok(chains)
+}
+
+/// Put Simurvan's wallpaper on the EFI partition when the package ships one
+/// and the copy there differs. Returns whether it is there now.
+///
+/// # Errors
+///
+/// Fails when the copy cannot be written.
+pub fn place_wallpaper<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
+    let src = m.path(WALLPAPER_SHIPPED);
+    let dst = m.path(ESP).join(WALLPAPER);
+    let Ok(want) = std::fs::read(&src) else {
+        return Ok(dst.is_file());
+    };
+    if want.is_empty() {
+        return Ok(dst.is_file());
+    }
+    if std::fs::read(&dst).ok().as_deref() != Some(want.as_slice()) {
+        if let Some(d) = dst.parent() {
+            std::fs::create_dir_all(d).map_err(io_err(d))?;
+        }
+        crate::write_atomic(&dst, &want)?;
+    }
+    Ok(true)
+}
+
+/// Write the config again from what it is now (ADR 0023): the same
+/// Simurvan entries, Simurvan's look when its wallpaper is on the EFI
+/// partition, and the other systems found on the machine now (one added
+/// since the install shows up, one removed goes). Returns whether the
+/// config changed. `simurvan boot config` runs it.
+///
+/// # Errors
+///
+/// Fails, leaving the config as it was, when it cannot be read or the new
+/// one does not check out.
+pub fn refresh_config<E: Exec>(m: &Machine<E>, scratch: &str) -> Result<bool, Error> {
+    let now = read_config(m)?;
+    let look = place_wallpaper(m)?;
+    let own = m
+        .exec
+        .output("findmnt", &["-n", "-o", "PARTUUID", ESP])
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let chains = other_systems(m, own.as_deref(), scratch)?;
+    let mut next = Config {
+        timeout: 0,
+        look,
+        entries: now.entries.clone(),
+        chains: Vec::new(),
+    }
+    .with_chains(chains);
+    if !look {
+        next.look = false;
+    }
+    if next == now {
+        return Ok(false);
+    }
+    write_config(m, &next)?;
+    Ok(true)
 }
 
 /// The Boot Loader Interface variables, read and written in efivarfs.
@@ -1018,10 +1501,184 @@ mod tests {
         );
         let text = c.render();
         assert!(
-            text.contains("\n/simurvan\n    protocol: linux\n    path: boot():/vmlinuz-linux\n")
+            text.contains("\n/simurvan\n    comment: Simurvan\n    protocol: linux\n    path: boot():/vmlinuz-linux\n")
         );
         assert!(!text.contains("default_entry"));
         assert_eq!(Config::parse(&text).ok(), Some(c));
+    }
+
+    fn windows() -> Chain {
+        Chain {
+            title: "windows".into(),
+            path: "guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/Microsoft/Boot/bootmgfw.efi"
+                .into(),
+            comment: "Windows".into(),
+        }
+    }
+
+    #[test]
+    fn the_look_and_other_systems_render_and_read_back() {
+        let c = standard(&files(), "quiet")
+            .with_look()
+            .with_chains(vec![windows()]);
+        assert_eq!(c.timeout, TIMEOUT_WITH_OTHERS);
+        let text = c.render();
+        assert!(text.contains("interface_branding: Simurvan\n"));
+        assert!(text.contains("wallpaper: boot():/limine/simurvan.png\n"));
+        assert!(text.ends_with(
+            "\n/windows\n    comment: Windows\n    protocol: efi\n    path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/Microsoft/Boot/bootmgfw.efi\n"
+        ));
+        // Global options come before the first entry.
+        let first_entry = text.find("\n/").unwrap_or(0);
+        assert!(text.find("terse: yes").is_some_and(|i| i < first_entry));
+        assert_eq!(Config::parse(&text).ok(), Some(c.clone()));
+        // No other system: no menu, as ADR 0021 had it.
+        assert_eq!(c.with_chains(vec![]).timeout, 0);
+    }
+
+    #[test]
+    fn the_look_is_all_or_nothing_and_exactly_simurvans() {
+        let one = "timeout: 0\n/a\n protocol: linux\n path: boot():/k\n";
+        let look = LOOK.iter().fold(String::new(), |mut acc, (k, v)| {
+            let _ = writeln!(acc, "{k}: {v}");
+            acc
+        });
+        let full = format!("timeout: 0\n{look}/a\n protocol: linux\n path: boot():/k\n");
+        assert!(Config::parse(&full).is_ok_and(|c| c.look));
+        assert!(Config::parse(one).is_ok_and(|c| !c.look));
+        let partial = format!(
+            "timeout: 0\n{}/a\n protocol: linux\n path: boot():/k\n",
+            &look[..look.find("wallpaper").unwrap_or(0)]
+        );
+        assert!(Config::parse(&partial).is_err());
+        let changed = full.replace("backdrop: F6F3EC", "backdrop: 000000");
+        assert!(Config::parse(&changed).is_err());
+        let twice = full.replace("terse: yes\n", "terse: yes\nterse: yes\n");
+        assert!(Config::parse(&twice).is_err());
+    }
+
+    #[test]
+    fn other_systems_are_chainloaded_by_partition_and_come_last() {
+        let lin = "timeout: 5\n/a\n protocol: linux\n path: boot():/k\n";
+        let ok = format!(
+            "{lin}/w\n comment: Windows\n protocol: efi\n path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/Microsoft/Boot/bootmgfw.efi\n"
+        );
+        assert!(
+            Config::parse(&ok)
+                .is_ok_and(|c| c.chains.len() == 1 && c.chains[0].comment == "Windows")
+        );
+        for bad in [
+            // A loader on Simurvan's own partition, or by drive number, or hashed.
+            format!("{lin}/w\n protocol: efi\n path: boot():/EFI/x.efi\n"),
+            format!("{lin}/w\n protocol: efi\n path: hdd(1:1):/EFI/x.efi\n"),
+            format!(
+                "{lin}/w\n protocol: efi\n path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/x.efi#ab\n"
+            ),
+            format!("{lin}/w\n protocol: efi\n path: guid(not-a-guid):/EFI/x.efi\n"),
+            format!(
+                "{lin}/w\n protocol: efi\n path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/../x.efi\n"
+            ),
+            // Options that do not belong to a chainload.
+            format!(
+                "{lin}/w\n protocol: efi\n path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/x.efi\n cmdline: x\n"
+            ),
+            // Two protocols, or Simurvan after another system.
+            format!("{lin}/w\n protocol: efi\n protocol: linux\n path: boot():/k\n"),
+            "timeout: 5\n/w\n protocol: efi\n path: guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/x.efi\n/a\n protocol: linux\n path: boot():/k\n".to_owned(),
+        ] {
+            assert!(Config::parse(&bad).is_err(), "accepted: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn problems_cover_the_wallpaper_and_other_systems() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let esp = esp_with_kernel(t.path());
+        let mut c = standard(&files(), "quiet").with_look();
+        c.entries.truncate(1);
+        assert!(c.problems(&esp).iter().any(|p| p.contains("wallpaper")));
+        assert!(std::fs::create_dir_all(esp.join("limine")).is_ok());
+        assert!(std::fs::write(esp.join(WALLPAPER), "png").is_ok());
+        assert_eq!(c.problems(&esp), Vec::<String>::new());
+        let mut w = windows();
+        w.title = ENTRY_CURRENT.into();
+        let c2 = c.clone().with_chains(vec![w]);
+        assert!(c2.problems(&esp).iter().any(|p| p.contains("twice")));
+        let mut w = windows();
+        w.comment = String::new();
+        assert!(
+            c.with_chains(vec![w])
+                .problems(&esp)
+                .iter()
+                .any(|p| p.contains("comment"))
+        );
+    }
+
+    #[test]
+    fn other_systems_are_found_on_every_esp_but_simurvans_and_nothing_is_written() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mk = |rel: &str| {
+            let p = t.path().join(rel);
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(&p, "efi");
+        };
+        // Windows' ESP, not mounted: mounted read-only under the scratch dir.
+        mk("tmp/s/0/EFI/Microsoft/Boot/bootmgfw.efi");
+        mk("tmp/s/0/EFI/Boot/bootx64.efi");
+        mk("tmp/s/0/EFI/ubuntu/shimx64.efi");
+        mk("tmp/s/0/EFI/ubuntu/grubx64.efi");
+        // A second disk's ESP, already mounted somewhere.
+        mk("media/esp2/efi/fedora/grubx64.efi");
+        mk("media/esp2/efi/empty/readme.txt");
+        let json = r#"{"blockdevices":[
+          {"path":"/dev/nvme0n1p1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"0F6A1D7C-2B3E-4C5D-8E9F-0A1B2C3D4E5F","fstype":"vfat","mountpoints":[null]},
+          {"path":"/dev/nvme0n1p2","parttype":"e3c9e316-0b5c-4db8-817d-f92df00215ae","partuuid":"11111111-2222-3333-4444-555555555555","fstype":null,"mountpoints":[null]},
+          {"path":"/dev/nvme0n1p3","parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7","partuuid":"22222222-2222-3333-4444-555555555555","fstype":"ntfs","mountpoints":[null]},
+          {"path":"/dev/nvme0n1p4","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","fstype":"vfat","mountpoints":["/boot"]},
+          {"path":"/dev/sda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"33333333-2222-3333-4444-555555555555","fstype":"vfat","mountpoints":["/media/esp2"]},
+          {"path":"/dev/sdb1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"44444444-2222-3333-4444-555555555555","fstype":"vfat","mountpoints":[null]}
+        ]}"#;
+        let s = Script::default()
+            .out(
+                "lsblk -J -l -o PATH,PARTTYPE,PARTUUID,FSTYPE,MOUNTPOINTS",
+                json,
+            )
+            .out("mkdir -p /tmp/s/0", "")
+            .out(
+                "mount -t vfat -o ro,nosuid,nodev,noexec /dev/nvme0n1p1 /tmp/s/0",
+                "",
+            )
+            .out("umount /tmp/s/0", "")
+            // A damaged ESP that will not mount is skipped.
+            .out("mkdir -p /tmp/s/5", "")
+            .fail(
+                "mount -t vfat -o ro,nosuid,nodev,noexec /dev/sdb1 /tmp/s/5",
+                "bad superblock",
+            );
+        let mm = m(t.path(), s);
+        let found = other_systems(&mm, Some("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"), "/tmp/s");
+        assert!(mm.exec.done(), "{:?}", mm.exec.seen());
+        let found = found.unwrap_or_default();
+        let titles: Vec<&str> = found.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["windows", "other-ubuntu", "other-fedora"],
+            "{found:?}"
+        );
+        assert_eq!(
+            found[0].path,
+            "guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/Microsoft/Boot/bootmgfw.efi"
+        );
+        assert_eq!(
+            found[1].path,
+            "guid(0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f):/EFI/ubuntu/shimx64.efi"
+        );
+        assert!(found[2].path.ends_with("):/efi/fedora/grubx64.efi"));
+        // Every one of them is a config Simurvan would write.
+        let c = standard(&files(), "quiet").with_chains(found);
+        assert!(Config::parse(&c.render()).is_ok_and(|r| r == c));
     }
 
     #[test]
@@ -1073,7 +1730,9 @@ mod tests {
         assert!(
             Config {
                 timeout: 0,
-                entries: vec![]
+                look: false,
+                entries: vec![],
+                chains: vec![]
             }
             .problems(&esp)
             .contains(&"no entries".to_owned())
@@ -1261,6 +1920,55 @@ mod tests {
         assert!(write_config(&mm, &standard(&files(), "root=UUID=x rw quiet")).is_ok());
         mm
     }
+    #[test]
+    fn refresh_adds_the_look_and_a_windows_installed_later_and_keeps_the_entries() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let lsblk_none = r#"{"blockdevices":[{"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","fstype":"vfat","mountpoints":["/boot"]}]}"#;
+        let lsblk_win = r#"{"blockdevices":[{"path":"/dev/vda1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","fstype":"vfat","mountpoints":["/boot"]},
+            {"path":"/dev/vdb1","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"0f6a1d7c-2b3e-4c5d-8e9f-0a1b2c3d4e5f","fstype":"vfat","mountpoints":[null]}]}"#;
+        let find = "findmnt -n -o PARTUUID /boot";
+        let s = Script::default()
+            // 1: nothing new (no wallpaper shipped, no other system).
+            .out(find, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+            .out(
+                "lsblk -J -l -o PATH,PARTTYPE,PARTUUID,FSTYPE,MOUNTPOINTS",
+                lsblk_none,
+            )
+            // 2: the package ships the wallpaper, Windows is on a second disk.
+            .out(find, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+            .out(
+                "lsblk -J -l -o PATH,PARTTYPE,PARTUUID,FSTYPE,MOUNTPOINTS",
+                lsblk_win,
+            )
+            .out("mkdir -p /run/s/1", "")
+            .out(
+                "mount -t vfat -o ro,nosuid,nodev,noexec /dev/vdb1 /run/s/1",
+                "",
+            )
+            .out("umount /run/s/1", "");
+        let mm = limine_machine(t.path(), s);
+        let before = read_config(&mm).ok();
+        assert!(matches!(refresh_config(&mm, "/run/s"), Ok(false)));
+        assert_eq!(read_config(&mm).ok(), before);
+        let w = t.path().join("usr/share/simurvan/boot/limine.png");
+        assert!(std::fs::create_dir_all(w.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&w, "png").is_ok());
+        let bm = t.path().join("run/s/1/EFI/Microsoft/Boot/bootmgfw.efi");
+        assert!(std::fs::create_dir_all(bm.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&bm, "efi").is_ok());
+        assert!(matches!(refresh_config(&mm, "/run/s"), Ok(true)));
+        assert!(mm.exec.done(), "{:?}", mm.exec.seen());
+        let after = read_config(&mm).unwrap_or_else(|_| standard(&files(), ""));
+        assert!(after.look);
+        assert_eq!(after.timeout, TIMEOUT_WITH_OTHERS);
+        assert_eq!(after.chains.len(), 1);
+        assert_eq!(Some(after.entries), before.map(|b| b.entries));
+        assert_eq!(
+            std::fs::read(t.path().join("boot").join(WALLPAPER)).ok(),
+            Some(b"png".to_vec())
+        );
+    }
+
     const FIND: &str = "findmnt -n -o SOURCE,FSTYPE,OPTIONS --mountpoint /boot";
     const DF: &str = "df -B1 --output=avail /boot";
     fn var(t: &Path, name: &str) -> PathBuf {

@@ -99,7 +99,7 @@ open items below are what is still missing.
 - [x] Architecture and ADR (0023; amends 0021 and 0022)
 - [ ] Free-space discovery (GPT gaps of 20 GiB or more) and the free-space plan: two partitions inside the gap, nothing else written
 - [ ] Other systems found on every ESP and listed in Limine's menu after Simurvan's entries (Windows, other EFI loaders); 5 s menu when present
-- [ ] Simurvan's look in Limine (branding, colours, wallpaper), checked by the validator
+- [x] Simurvan's look in Limine (branding, colours, wallpaper), checked by the validator (ISO E2E checks it on the installed system)
 - [ ] Plymouth theme `simurvan` from the initramfs to the login screen
 - [ ] *You*: the person's name, the user name suggested from it; *Where*: whole disk or free space; *Done*: the name's animation
 - [ ] Errors: one screen per failure saying what changed and what to do

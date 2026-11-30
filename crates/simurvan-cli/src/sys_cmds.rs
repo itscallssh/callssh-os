@@ -268,6 +268,37 @@ pub fn limine_update() -> ExitCode {
     }
 }
 
+pub fn boot_config() -> ExitCode {
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    let scratch = "/run/simurvan/esp";
+    match simurvan_system::limine::refresh_config(&m, scratch) {
+        Ok(changed) => {
+            let others = simurvan_system::limine::read_config(&m)
+                .map(|c| {
+                    c.chains
+                        .iter()
+                        .map(|x| x.comment.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let what = if others.is_empty() {
+                "Simurvan only".to_owned()
+            } else {
+                format!("Simurvan, then {}", others.join(", "))
+            };
+            println!(
+                "{} Limine's menu: {what}.",
+                if changed { "Rewrote" } else { "Unchanged:" }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
 pub fn boot_check() -> ExitCode {
     use simurvan_system::limine::{self, Check};
     let m = Machine::system();

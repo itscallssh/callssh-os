@@ -46,5 +46,14 @@ ln -sf ../dual-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/dual-
 sync
 umount -R /mnt
 cryptsetup close simurvan-e2e
+# The live system's shutdown ramfs (unmounts the live medium at poweroff)
+# must still build: pacstrap binds the live /run into the new system, and
+# plymouth's tmpfiles entry used to add a hook the live ISO does not have.
+if systemctl start mkinitcpio-generate-shutdown-ramfs.service; then
+    say "PASS the live system's shutdown ramfs builds after the install"
+else
+    say "FAIL the live system's shutdown ramfs:"
+    journalctl -b -u mkinitcpio-generate-shutdown-ramfs.service --no-pager -o cat | tail -n 30
+fi
 say "INSTALL-DONE"
 poweroff

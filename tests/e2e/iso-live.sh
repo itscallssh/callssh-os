@@ -141,6 +141,15 @@ if ! { findmnt -no FSROOT /mnt | grep -qx /@ && findmnt -no FSROOT /mnt/var/log 
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 tar -xf /root/guest.tar -C /mnt/root/e2e
+# Arch's linux packages for the kernel update test, onto the installed
+# disk directly (too big for the live ISO's copy-on-write space).
+nk=0
+while read -r f; do
+    [[ -n $f ]] || continue
+    curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/kernels/$f" || { say "FAIL fetch $f"; poweroff; }
+    nk=$((nk + 1))
+done < <(curl -fsS --retry 5 "$B/kernels.list")
+((nk >= 4)) || { say "FAIL fetch the kernel packages: $nk of 4 files"; poweroff; }
 install -m644 /mnt/root/e2e/iso-e2e.service /mnt/etc/systemd/system/iso-e2e.service
 ln -sf ../iso-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/iso-e2e.service
 echo "$secs" >/mnt/var/log/e2e/install-seconds

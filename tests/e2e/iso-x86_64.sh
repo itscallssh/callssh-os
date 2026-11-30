@@ -51,7 +51,13 @@ cp -- "$HERE/../../packaging/repo.conf" "$WORK/www/guest/repo.conf"
 cp -- "$POOL"/e2e-canary-*.pkg.tar.gz "$WORK/www/guest/pool/"
 # Arch's linux, two releases, for the real kernel update (fetch-kernels.sh).
 [[ -f $POOL/kernels.env ]] || die "no kernels.env in $POOL (run tests/e2e/fetch-kernels.sh $POOL)"
-cp -- "$POOL"/kernels.env "$POOL"/linux-*.pkg.tar.zst "$POOL"/linux-*.pkg.tar.zst.sig "$WORK/www/guest/pool/"
+# They are served on their own (www/kernels, listed in kernels.list) and
+# go straight onto the installed disk: in guest.tar they would not fit in
+# the live ISO's copy-on-write space, where the tar is first written.
+cp -- "$POOL"/kernels.env "$WORK/www/guest/pool/"
+mkdir -p -- "$WORK/www/kernels"
+cp -- "$POOL"/linux-*.pkg.tar.zst "$POOL"/linux-*.pkg.tar.zst.sig "$WORK/www/kernels/"
+(cd "$WORK/www/kernels" && ls -1 >../kernels.list)
 tar -C "$WORK/www/guest" -cf "$WORK/www/guest.tar" .
 # The password the installer sets, and the login screen test types.
 E2E_PASSWORD=simurvan-e2e

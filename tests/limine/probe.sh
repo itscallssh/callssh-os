@@ -128,25 +128,25 @@ timeout: 0
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 panic=10 probe.entry=probe-a
+    cmdline: console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=10 probe.entry=probe-a
 
 /probe-b
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 panic=10 probe.entry=probe-b
+    cmdline: console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=10 probe.entry=probe-b
 
 /probe-c
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/initramfs.img
-    cmdline: console=ttyS0 panic=10 probe.entry=probe-c
+    cmdline: console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=10 probe.entry=probe-c
 
 /probe-broken
     protocol: linux
     path: boot():/vmlinuz-linux
     module_path: boot():/broken.img
-    cmdline: console=ttyS0 panic=10 probe.entry=probe-broken panic=5 rd.shell=0 rd.emergency=reboot
+    cmdline: console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=10 probe.entry=probe-broken panic=5 rd.shell=0 rd.emergency=reboot
 CONF
 esp=$W/esp.img
 rm -f "$esp"
@@ -173,10 +173,11 @@ file "$esp" || true
 
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
-# No `serial: yes` in limine.conf: with it, boots hung in Limine's own
-# serial output ("linux: Loading k" and silence) 5 times in one CI run;
-# the product's config has no serial either. The kernel's console=ttyS0
-# carries everything the checks read.
+# No `serial: yes` in limine.conf, as in the product's config; the
+# kernel's console=ttyS0 carries everything the checks read. Dropping it
+# did not stop the rare hang below (still about one boot in 30 on CI,
+# before the kernel's first line), so earlyprintk shows whether the
+# kernel was entered at all.
 # A boot that neither reached the probe nor panicked hit the time limit:
 # the VM hung. That says nothing about the variables under test, so the
 # boot runs again from the NVRAM it started with, and the checks never

@@ -23,6 +23,9 @@ With LOG and QMP_ONCE_KEYS in the environment it types those keys once:
 when QMP_ONCE_MARKER appears in the log, or QMP_ONCE_AFTER seconds after
 the start (default 10), whichever comes first. The ISO's own boot menu
 (systemd-boot), where the test adds its parameters to the entry's line.
+With QMP_WAKE_KEY (a key name, such as spc) it presses that key every
+QMP_WAKE_EVERY seconds (default 0.25) until then: the ISO's menu is
+hidden and opens only for a key pressed while the loader starts (ADR 0026).
 
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
 """
@@ -122,6 +125,11 @@ def main() -> int:
         once = os.environ.get("QMP_ONCE_KEYS")
         once_marker = os.environ.get("QMP_ONCE_MARKER", "")
         once_after = float(os.environ.get("QMP_ONCE_AFTER", "10"))
+        wake = os.environ.get("QMP_WAKE_KEY")
+        wake_every = float(os.environ.get("QMP_WAKE_EVERY", "0.25"))
+        if wake and wake not in QCODES.values() and wake not in NAMED.values():
+            print(f"qmp_shots: unknown QMP_WAKE_KEY {wake}", file=sys.stderr)
+            return 2
         log_path = sys.argv[5] if len(sys.argv) >= 6 else None
         while True:
             if log_path:
@@ -153,6 +161,8 @@ def main() -> int:
                         seen = bool(once_marker) and once_marker.encode() in lf.read()
                 except OSError:
                     seen = False
+                if not seen and wake and time.time() - t0 < once_after:
+                    call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": wake}]}})
                 if seen or time.time() - t0 >= once_after:
                     time.sleep(2)  # let the menu draw
                     for chord in keys_of(once):
@@ -200,7 +210,7 @@ def main() -> int:
                     name = f"{prefix}-{n:03d}-{int(time.time() - t0):04d}s.png"
                     os.replace(tmp, os.path.join(out, name))
                     last = h
-            time.sleep(interval)
+            time.sleep(min(interval, wake_every) if once and wake else interval)
     except (EOFError, OSError, ValueError):
         pass
     return 0

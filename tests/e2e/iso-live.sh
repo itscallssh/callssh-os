@@ -41,7 +41,8 @@ fi
 # An install cut off half way (ADR 0022): stopped while pacstrap installs
 # the base system, mounts and pacstrap's gpg-agent left behind. The next
 # run must release them, offer the disk again and install from scratch.
-simurvan-install --answers /root/answers >/root/first.log 2>&1 &
+# (its output also on the serial log, where the runner checks step 6)
+{ simurvan-install --answers /root/answers 2>&1 | tee /root/first.log; } &
 first=$!
 for _ in $(seq 1 900); do grep -q '\[7/12\] Install the base system' /root/first.log && break; sleep 1; done
 sleep 15
@@ -53,13 +54,40 @@ else
     say "FAIL cutting off the first install: $(tail -n 3 /root/first.log | tr '\n' ' ')"
 fi
 
+# The real install, through the interface, as a person would: the disk of
+# the cut-off run is offered again, the answers typed, the path typed back.
+pw=$(sed -n 's/^PASSWORD=//p' /root/answers)
+host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
 t0=$(date +%s)
-if ! simurvan-install --answers /root/answers; then
-    say "FAIL install"
+TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer --no-reboot &
+tui "E2E-KEYS {ret}" 6
+tui "E2E-KEYS {ret}"
+tui "E2E-KEYS saman{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}{ret}{ret}"
+tui "E2E-KEYS /dev/vda" 3
+tui "E2E-SHOT installer-4b-look-again-confirmed" 2
+tui "E2E-KEYS {ret}"
+tui "E2E-SHOT installer-5-installing" 25
+for _ in $(seq 1 2400); do
+    [[ -e /mnt/var/lib/simurvan/installed ]] && break
+    pgrep -x simurvan-installer >/dev/null || break
+    sleep 1
+done
+sleep 3
+tui "E2E-SHOT installer-6-done" 1
+if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+    tui "E2E-SHOT installer-6-stopped" 1
+    say "FAIL install through the interface (screen: installer-6-stopped.png)"
     poweroff
 fi
+tui "E2E-KEYS {ret}" 2
+for _ in $(seq 1 60); do pgrep -x simurvan-installer >/dev/null || break; sleep 1; done
+chvt 1
 secs=$(($(date +%s) - t0))
-say "PASS unattended install from the ISO in ${secs}s, after the cut-off one"
+if findmnt /mnt >/dev/null; then
+    say "FAIL the interface left /mnt mounted"
+else
+    say "PASS installed through the interface in ${secs}s, after the cut-off one"
+fi
 
 if ! { mount -o subvol=@ /dev/vda2 /mnt && mount -o subvol=@log /dev/vda2 /mnt/var/log; }; then
     say "FAIL mount the installed system"

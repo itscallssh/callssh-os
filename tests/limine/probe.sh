@@ -193,16 +193,38 @@ boot() { # boot N -> $W/boot-N.log
     cp "$W/vars.fd" "$W/vars.pre"
     for try in 1 2 3; do
         rc=0
+        rm -f "$W/qmp.sock" "$W/qemu-$1-$try.log"
+        # The hang's cause is still unknown (it has stopped inside OVMF on a
+        # fresh NVRAM and after "starting Boot0002"): QEMU logs CPU resets
+        # and guest errors, and qmp_where.py follows the VM from its start
+        # and reads where it is just before the limit.
         timeout "$limit" qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
             -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
             -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
             -drive if=none,id=d0,file="$disk",format=raw -device ide-hd,drive=d0,bootindex=1 \
-            -display none -serial file:"$W/boot-$1.log" -monitor none -net none || rc=$?
+            -display none -serial file:"$W/boot-$1.log" -monitor none -net none \
+            -qmp unix:"$W/qmp.sock",server=on,wait=off \
+            -d cpu_reset,guest_errors -D "$W/qemu-$1-$try.log" &
+        local qpid=$!
+        python3 "$ROOT/tests/limine/qmp_where.py" "$W/qmp.sock" $((limit - 6)) >"$W/boot-$1-qmp-$try.txt" 2>&1 &
+        local wpid=$!
+        wait "$qpid" || rc=$?
+        wait "$wpid" || true
         tr -d '\r' <"$W/boot-$1.log" >"$W/boot-$1.txt"
-        if ((rc == 124)) && ! grep -aqE '^PROBE-DONE|Kernel panic' "$W/boot-$1.txt"; then
+        # Neither the probe's line nor a panic: the boot did not happen,
+        # whether QEMU hit the limit (rc 124) or left by itself (a reset
+        # with -no-reboot). Never let such a boot count as a step.
+        if ! grep -aqE '^PROBE-DONE|Kernel panic' "$W/boot-$1.txt"; then
             HANGS=$((HANGS + 1))
-            echo "--- boot $1 hung after ${limit}s (try $try); again from the same NVRAM"
+            echo "--- boot $1 did not boot (try $try, qemu exit $rc); again from the same NVRAM"
             grep -avE '^\s*$' "$W/boot-$1.txt" | tail -n 5 | cut -c1-200
+            echo "--- QMP:"
+            cut -c1-200 "$W/boot-$1-qmp-$try.txt" | head -n 80
+            echo "--- QEMU log (resets, guest errors):"
+            grep -av '^$' "$W/qemu-$1-$try.log" 2>/dev/null | grep -aE 'reset|error|RIP|EIP|CR0' | head -n 20 | cut -c1-200
+            cp "$W/boot-$1.txt" "$W/boot-$1-hang-$try-serial.txt"
+            cp "$W/qemu-$1-$try.log" "$W/boot-$1-hang-$try-qemu.txt" 2>/dev/null || true
+            cp "$W/vars.fd" "$W/boot-$1-hang-$try-vars.fd"
             cp "$W/vars.pre" "$W/vars.fd"
             continue
         fi
@@ -236,6 +258,6 @@ check "4: default deleted, entry 1 again" [ "$(field 4 entry)" = probe-a ]
 echo "hung boots retried: $HANGS"
 steps_in_order() { local n; for n in 0 1 2 3 4; do [ "$(field "$n" step)" = "$n" ] || return 1; done; }
 check "each boot ran its own step (no boot lost or repeated)" steps_in_order
-for f in "$W"/boot-*.txt; do echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5; done
+for f in "$W"/boot-[0-9t]*.txt; do [[ $f == *-qmp-* || $f == *-hang-* ]] && continue; echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5 || true; done
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

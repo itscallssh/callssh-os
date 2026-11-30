@@ -4,6 +4,10 @@ name: Limine
 # (QEMU + OVMF through Limine's own EFI binary; never QEMU -kernel).
 on:
   workflow_dispatch:
+    inputs:
+      runs:
+        description: "How many probes in a row (to catch the rare hang with its diagnostics)"
+        default: "1"
   pull_request:
     paths:
       - tests/limine/**
@@ -22,7 +26,7 @@ jobs:
   probe:
     name: Limine boot variables on OVMF (one-shot, default, failed trial)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.runs && 120 || 30 }}  # one probe takes about 5 min
     steps:
       - uses: actions/checkout@v4
       - name: Host tools
@@ -35,10 +39,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - run: bash tests/limine/probe.sh /tmp/probe
+      - name: Probe
+        env:
+          RUNS: ${{ inputs.runs || '1' }}
+        run: |
+          [[ $RUNS =~ ^[1-9][0-9]?$ ]] || { echo "runs: 1 to 99" >&2; exit 1; }
+          for i in $(seq 1 "$RUNS"); do
+            echo "=== probe $i of $RUNS"
+            bash tests/limine/probe.sh "/tmp/probe/run-$i"
+          done
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: limine-probe-logs
-          path: /tmp/probe/boot-*.txt
+          path: |
+            /tmp/probe/run-*/boot-*.txt
+            /tmp/probe/run-*/boot-*-vars.fd
+            /tmp/probe/run-*/qemu-*.log
           retention-days: 14

@@ -200,6 +200,14 @@ Found while writing the end-to-end test of a real `linux` package update.
   snapshot's kernel in `/boot` and clears `LoaderEntryDefault`,
   `LoaderEntryOneShot`, the trial, the failed trial and the armed slot.
   Before, doctor's advice (roll back) left the failure on record for good.
+- **A trial armed during a boot is judged by the next boot.** An update
+  cut off while an earlier one's kernel files waited for their trial is
+  undone by the recovery early in the boot that came up through the slot;
+  those untried files are back, so the trial is armed again. The boot
+  check of that same boot ran after the recovery and called it a failed
+  trial (the ISO E2E found it). The trial marker now records the kernel's
+  `boot_id` of the boot that armed it, and the boot check leaves a trial
+  from its own boot alone.
 - **A release that comes back installs.** A kept directory is files no
   package owns at the paths that release's package has, and pacman checks
   file conflicts before any hook runs, so installing that release again

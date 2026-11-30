@@ -56,6 +56,8 @@ pub const LIMINE_REMOVABLE: &str = "EFI/BOOT/BOOTX64.EFI";
 /// Left by a trial that did not reach the boot check: the machine runs the
 /// previous kernel; doctor and `simurvan status` report it.
 pub const TRIAL_FAILED: &str = "simurvan/trial-failed";
+/// The running boot's id (a new one every boot).
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// Added to the command line of a kernel's first, trial boot (ADR 0021
 /// decision 6): a panic or a failed initramfs reboots instead of waiting.
 pub const TRIAL_ARGS: &str = "panic=10 rd.shell=0 rd.emergency=reboot";
@@ -1535,12 +1537,36 @@ pub fn disarm<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     };
     if changed {
         vars.set(&m.exec, "LoaderEntryOneShot", ENTRY_TRIAL)?;
-        crate::write_atomic(&esp.join(TRIAL), format!("{entry}\n").as_bytes())?;
+        // The boot that armed the trial is not the trial: a recovery that
+        // re-arms one early in a boot must not see that same boot judged
+        // as the trial that failed (see [`boot_check`]).
+        let stamp = this_boot(m).map_or_else(String::new, |id| format!("boot={id}\n"));
+        crate::write_atomic(&esp.join(TRIAL), format!("{entry}\n{stamp}").as_bytes())?;
     } else {
         vars.remove(&m.exec, "LoaderEntryDefault")?;
     }
     std::fs::remove_file(&armed).map_err(io_err(&armed))?;
     crate::boot::sync_dir(&esp.join("simurvan"))
+}
+
+/// The kernel's id of the running boot, when it can be read.
+fn this_boot<E: Exec>(m: &Machine<E>) -> Option<String> {
+    std::fs::read_to_string(m.path(BOOT_ID))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether the trial marker was written during the running boot: then the
+/// trial is the next boot, and this one says nothing about it.
+fn armed_this_boot<E: Exec>(m: &Machine<E>, trial: &Path) -> bool {
+    let Some(id) = this_boot(m) else {
+        return false;
+    };
+    std::fs::read_to_string(trial).is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.strip_prefix("boot=").is_some_and(|b| b.trim() == id))
+    })
 }
 
 /// What [`boot_check`] found.
@@ -1567,6 +1593,9 @@ pub fn boot_check<E: Exec>(m: &Machine<E>) -> Result<Check, Error> {
     promote_binary(m)?;
     let trial = esp.join(TRIAL);
     if !trial.exists() {
+        return Ok(Check::Nothing);
+    }
+    if armed_this_boot(m, &trial) {
         return Ok(Check::Nothing);
     }
     let vars = EfiVars::of(m);
@@ -2477,6 +2506,59 @@ mod tests {
             EfiVars::of(&mm).get("LoaderEntryDefault").as_deref(),
             Some(ENTRY_PREVIOUS_A)
         );
+    }
+
+    fn write_boot_id(root: &Path, id: &str) {
+        let p = root.join("proc/sys/kernel/random/boot_id");
+        assert!(
+            p.parent()
+                .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+        );
+        assert!(std::fs::write(p, format!("{id}\n")).is_ok());
+    }
+
+    #[test]
+    fn a_trial_armed_during_this_boot_is_judged_on_the_next_one() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        // A boot that came up through the slot (after a power cut) undoes
+        // the update; the kernel files it puts back were never tried.
+        write_boot_id(t.path(), "recovery-boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join("initramfs-linux.img"), "untried").is_ok());
+        assert!(disarm(&mm).is_ok());
+        let selected = [
+            &[6u8, 0, 0, 0][..],
+            &ENTRY_PREVIOUS_A
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>(),
+        ]
+        .concat();
+        assert!(std::fs::write(var(t.path(), "LoaderEntrySelected"), selected).is_ok());
+        // The boot check of that same boot leaves the trial for the next.
+        assert_eq!(boot_check(&mm).ok(), Some(Check::Nothing));
+        assert!(esp.join(TRIAL).exists());
+        assert!(!esp.join(TRIAL_FAILED).exists());
+        assert_eq!(
+            EfiVars::of(&mm).get("LoaderEntryOneShot").as_deref(),
+            Some(ENTRY_TRIAL)
+        );
+        // The next boot did not come through the trial: that one failed.
+        write_boot_id(t.path(), "next-boot");
+        assert_eq!(
+            boot_check(&mm).ok(),
+            Some(Check::Failed {
+                booted: ENTRY_PREVIOUS_A.into()
+            })
+        );
+        assert!(esp.join(TRIAL_FAILED).exists());
     }
 
     #[test]

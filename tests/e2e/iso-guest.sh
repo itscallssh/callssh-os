@@ -317,6 +317,15 @@ login_screen() {
 # nothing logged at error level or worse (kernel, drivers, firmware,
 # services), and the network came up through NetworkManager by itself.
 # The test's own unit is left out: it is still starting.
+# The kernel's errors of this boot. Known and harmless, kept out with the
+# reason: the kernel says at error level that the CPU offers no Intel TDX
+# (a host feature for confidential VMs) on every machine without it, this
+# VM included.
+kernel_errors() {
+    journalctl -b -k -p err --no-pager -q -o short-monotonic 2>&1 |
+        grep -v -e 'virt/tdx: TDX not supported by the host platform' || true
+}
+
 clean_boot() {
     local failed errs kerr i net
     # Boot is over when no job but this test's own is queued.
@@ -327,11 +336,7 @@ clean_boot() {
     failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
     [[ -z $failed ]] && pass "no unit failed on the installed system's first boot" ||
         fail "failed units" "$failed $(systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40)"
-    # Known and harmless, kept out with the reason: the kernel says at error
-    # level that the CPU offers no Intel TDX (a host feature for confidential
-    # VMs) on every machine without it, this VM included.
-    kerr=$(journalctl -b -k -p err --no-pager -q -o short-monotonic 2>&1 |
-        grep -v -e 'virt/tdx: TDX not supported by the host platform' || true)
+    kerr=$(kernel_errors)
     [[ -z $kerr ]] && pass "the kernel logged no error (drivers, firmware, file systems)" ||
         fail "kernel errors" "$kerr"
     errs=$(journalctl -b -p err --no-pager -q -o short-monotonic _TRANSPORT=syslog + _TRANSPORT=journal + _TRANSPORT=stdout 2>&1 |
@@ -490,7 +495,7 @@ stage3() {
     esp_state "boot 3, as it came back from the disk"
     [[ $(efivar LoaderEntrySelected) == simurvan-previous-* ]] &&
         pass "K Limine booted the previous kernel's slot" || fail "K fallback boot" "$(efivar LoaderEntrySelected)"
-    local j
+    local j i
     j=$(cat /var/lib/simurvan/update/journal 2>/dev/null)
     printf '%s\n' "$j" >>"$STATE/log"
     journalctl -b -u simurvan-update-recover.service --no-pager >>"$STATE/log" 2>&1
@@ -498,15 +503,29 @@ stage3() {
     [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"
     [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck"
-    [[ -z $(efivar LoaderEntryDefault) && ! -e /boot/simurvan/armed ]] &&
-        pass "K the normal entry is the default again" || fail "K disarm" "$(efivar LoaderEntryDefault)"
+    # The undo put back the kernel files of update I, whose trial was
+    # still pending when J started: they wait for that trial again, with
+    # the slot (which booted) as the default. This boot is not the trial:
+    # its boot check, after the recovery, must not call it failed.
+    for i in $(seq 1 60); do
+        systemctl list-jobs --no-legend --plain 2>/dev/null | grep -q simurvan-boot-check || break
+        sleep 1
+    done
+    [[ ! -e /boot/simurvan/armed && -e /boot/simurvan/trial && ! -e /boot/simurvan/trial-failed &&
+        $(efivar LoaderEntryOneShot) == simurvan-trial && $(efivar LoaderEntryDefault) == simurvan-previous-* ]] &&
+        pass "K update I's untried kernel files wait for their trial again, the slot stays the default" ||
+        fail "K disarm" "default=$(efivar LoaderEntryDefault) oneshot=$(efivar LoaderEntryOneShot) $(ls /boot/simurvan)"
     grep -q '^\[ ok \] update' <<<"$(simurvan doctor 2>&1)" && pass "K doctor: no unfinished update" || fail "K doctor"
     next_boot 4
 }
 
 stage4() {
     say "boot 4: a normal boot after the recovery"
-    [[ $(efivar LoaderEntrySelected) == "$(cat "$STATE/normal-entry")" ]] && pass "L the normal entry boots" || fail "L entry" "$(efivar LoaderEntrySelected)"
+    local i
+    [[ $(efivar LoaderEntrySelected) == simurvan-trial ]] && pass "L Limine started the trial of update I's kernel files" || fail "L entry" "$(efivar LoaderEntrySelected)"
+    for i in $(seq 1 60); do [[ -e /boot/simurvan/trial ]] || break; sleep 1; done
+    [[ ! -e /boot/simurvan/trial && ! -e /boot/simurvan/trial-failed && -z $(efivar LoaderEntryDefault) ]] &&
+        pass "L the trial confirmed them: the normal entry is the default" || fail "L boot check" "$(journalctl -b -u simurvan-boot-check.service --no-pager | tail -n3)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "L with the restored initramfs" || fail "L initramfs"
     local o
     o=$(out_of simurvan update --recover)
@@ -659,8 +678,15 @@ image_release() {
 }
 efivar_set() { # efivar_set NAME VALUE: a Boot Loader Interface variable (UTF-16LE)
     local f=/sys/firmware/efi/efivars/$1-$EFI_GUID
+    local tmp
     [[ -e $f ]] && chattr -i "$f"
-    { printf '\x07\x00\x00\x00'; printf '%s\0' "$2" | iconv -f UTF-8 -t UTF-16LE; } >"$f"
+    # efivarfs takes a variable in one write(2): attributes and value
+    # written apart fail with EIO (a run lost boot 11's one-shot so).
+    tmp=$(mktemp)
+    { printf '\x07\x00\x00\x00'; printf '%s\0' "$2" | iconv -f UTF-8 -t UTF-16LE; } >"$tmp"
+    cat "$tmp" >"$f"
+    rm -f "$tmp"
+    [[ $(efivar "$1") == "$2" ]]
 }
 modules_dir_ok() { # the modules of release $1 are whole: index, drivers
     [[ -s /usr/lib/modules/$1/modules.dep && -d /usr/lib/modules/$1/kernel/drivers ]]
@@ -751,7 +777,8 @@ stage10() {
     [[ -n $slot_old && -e /usr/lib/modules/$OLD_REL/.simurvan-kept ]] &&
         pass "V slot $slot_old starts $OLD_REL, whose modules stay kept" || fail "V slot of the previous kernel" "$(ls -la /boot/simurvan/slot-*)"
     echo "$slot_old" >"$STATE/slot-old"
-    efivar_set LoaderEntryOneShot "simurvan-previous-$slot_old"
+    efivar_set LoaderEntryOneShot "simurvan-previous-$slot_old" ||
+        fail "V one-shot to the previous kernel's slot" "$(efivar LoaderEntryOneShot)"
     next_boot 11
 }
 
@@ -772,7 +799,9 @@ stage11() {
         pass "W the network card's driver loaded from the kept modules, connected" || fail "W network on the previous kernel" "state=$net $(lsmod | head -n 20 | tr '\n' ' ')"
     modprobe dummy 2>>"$STATE/log" && lsmod | grep -q '^dummy' && pass "W modprobe loads a module of $OLD_REL" ||
         fail "W modprobe" "$(modprobe -v dummy 2>&1)"
-    [[ -z $(journalctl -b -k -p err --no-pager -q) ]] && pass "W the kernel logged no error" || fail "W kernel errors" "$(journalctl -b -k -p err --no-pager -q)"
+    local kerr
+    kerr=$(kernel_errors)
+    [[ -z $kerr ]] && pass "W the kernel logged no error" || fail "W kernel errors" "$kerr"
     next_boot 12
 }
 

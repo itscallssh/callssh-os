@@ -196,7 +196,7 @@ pub fn armed_id<E: Exec>(m: &Machine<E>) -> Option<String> {
 /// not start (the default entry is still the normal one, or is set back).
 pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     // Limine machines (ADR 0021) have slots instead.
-    if crate::limine::active(m) {
+    if crate::limine::configured(m) {
         return crate::limine::arm(m);
     }
     let Some(normal) = normal_entry(m) else {

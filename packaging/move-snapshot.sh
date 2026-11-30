@@ -10,6 +10,8 @@
 #   core and extra databases answer);
 # - SNAPSHOT in packaging/snapshot.conf, and pkgver (the day with dots)
 #   with pkgrel=1 in packaging/simurvan-snapshot/PKGBUILD;
+# - LIMINE in snapshot.conf: the new day's limine package version (the
+#   pull request's Limine probe then proves its behaviour, ADR 0021);
 # - when the new day's qt6-base differs from the old day's, quickshell's
 #   pkgrel goes up by 0.1 (ADR 0015: it is built against one exact Qt).
 #
@@ -44,16 +46,23 @@ for r in core extra; do
 done
 curl -fsSL --retry 3 -o "$work/old-extra.db" "$ARCHIVE/$old/extra/os/x86_64/extra.db" || die "cannot read the current day's extra.db ($old)"
 qt() { tar -tzf "$1" | sed -n 's|^\(\./\)\{0,1\}qt6-base-\([^/]*-[^/-]*\)/$|\2|p' | head -n1; }
+lim=$(tar -tzf "$work/extra.db" | sed -n 's|^\(\./\)\{0,1\}limine-\([0-9][^/]*-[^/-]*\)/$|\2|p' | head -n1)
+[[ -n $lim ]] || die "limine not found in $new's extra.db"
 qt_old=$(qt "$work/old-extra.db")
 qt_new=$(qt "$work/extra.db")
 [[ -n $qt_old && -n $qt_new ]] || die "qt6-base not found in extra.db"
 
-sed -i "s|^SNAPSHOT=.*|SNAPSHOT=$new|" "$CONF"
+sed -i -e "s|^SNAPSHOT=.*|SNAPSHOT=$new|" -e "s|^LIMINE=.*|LIMINE=$lim|" "$CONF"
 sed -i -e "s|^pkgver=.*|pkgver=${new//\//.}|" -e "s|^pkgrel=.*|pkgrel=1|" "$SNAP_PKGBUILD"
-for want in "$CONF:SNAPSHOT=$new" "$SNAP_PKGBUILD:pkgver=${new//\//.}" "$SNAP_PKGBUILD:pkgrel=1"; do
+for want in "$CONF:SNAPSHOT=$new" "$CONF:LIMINE=$lim" "$SNAP_PKGBUILD:pkgver=${new//\//.}" "$SNAP_PKGBUILD:pkgrel=1"; do
     grep -qx -- "${want#*:}" "${want%%:*}" || die "could not write the new day (${want#*:})"
 done
 say "snapshot: $old -> $new (simurvan-snapshot ${new//\//.}-1)"
+if [[ $lim != "${LIMINE:-}" ]]; then
+    say "limine: ${LIMINE:-none} -> $lim (the Limine probe must pass on it)"
+else
+    say "limine: $lim on both days"
+fi
 
 if [[ $qt_old != "$qt_new" ]]; then
     rel=$(sed -n 's/^pkgrel=//p' "$QS_PKGBUILD")

@@ -306,6 +306,15 @@ stage1() {
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
+    # Limine's four states, read from the real firmware (ADR 0021): the
+    # pinned package, the config, the firmware entry in BootOrder, and
+    # LoaderInfo saying this boot came through it.
+    local pin
+    pin=$(awk '$1 == "limine" { print $2 }' /usr/lib/simurvan-snapshot/pins 2>/dev/null)
+    grep -q '^\[ ok \] boot .*firmware entry in order.*this boot came through Limine' <<<"$doc" &&
+        [[ -n $pin && $(pacman -Q limine | cut -d' ' -f2) == "$pin" ]] &&
+        pass "doctor: Limine installed as pinned ($pin), configured, registered in BootOrder, running" ||
+        fail "Limine state" "pin=${pin:-none} $(pacman -Q limine 2>&1); $(grep boot <<<"$doc")"
     systemctl is-enabled simurvan-update-recover.service >/dev/null 2>&1 && [[ -f /etc/snapper/filters/simurvan.txt ]] &&
         pass "recovery service enabled, snapper filter in place" || fail "recovery service / filter"
     # (stdout only: until the first update pacman warns that the [simurvan]

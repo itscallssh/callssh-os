@@ -102,6 +102,23 @@ compgen -G "$S/pkgs/quickshell-*.pkg.tar.*" >/dev/null || die "no quickshell pac
 say "fetching Vazirmatn and Libron (OFL-1.1)"
 "$ROOT/iso/fetch-fonts.sh" "$S/rootfs/usr/local/share/fonts"
 
+# The installed system's Limine is the snapshot's, and only the version
+# snapshot.conf pins (ADR 0021): the one tests/limine/probe.sh proved.
+say "checking the snapshot's limine against the pin"
+(
+    # shellcheck source=../packaging/snapshot.conf disable=SC1091
+    source "$ROOT/packaging/snapshot.conf"
+    db=$WORK/limine-check-extra.db
+    for host in "$ARCHIVE_URL" $ARCHIVE_MIRRORS; do
+        curl -fsSL --retry 3 -o "$db" "$host/$SNAPSHOT/extra/os/x86_64/extra.db" && break
+        rm -f -- "$db"
+    done
+    [[ -s $db ]] || die "cannot read extra.db of $SNAPSHOT"
+    have=$(tar -tzf "$db" | sed -n 's|^\(\./\)\{0,1\}limine-\([0-9][^/]*-[^/-]*\)/$|\2|p' | head -n1)
+    [[ $have == "$LIMINE" ]] || die "$SNAPSHOT has limine ${have:-none}, but snapshot.conf pins $LIMINE"
+    say "limine $have, as pinned"
+)
+
 # mkarchiso's pacstrap reads this machine's package cache: fill it first
 # (ADR 0019), so a live mirror missing one signature falls back to the
 # archive instead of failing the build. Same configuration as mkarchiso.

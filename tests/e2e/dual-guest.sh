@@ -81,6 +81,7 @@ stage1() {
     doc=$(simurvan doctor 2>&1)
     echo "$doc" >"$STATE/doctor"
     ! grep -q '^\[FAIL\] \(root-fs\|rollback\|boot\)' <<<"$doc" &&
+        grep -q '^\[ ok \] boot .*firmware entry in order.*this boot came through Limine' <<<"$doc" &&
         pass "doctor: root, rollback and boot checks pass on the encrypted root" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
     # A snapshot, a change after it, then a rollback to the snapshot.
     local n

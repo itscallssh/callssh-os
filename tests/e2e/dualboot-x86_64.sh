@@ -23,7 +23,7 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ISO=$(realpath -- "${1:?ISO}")
 STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
 WORK=${3:?work dir}
-TIMEOUT=${DUAL_E2E_TIMEOUT:-3600}
+TIMEOUT=${DUAL_E2E_TIMEOUT:-1200}  # the install, about 3 min with KVM
 # A boot from the disk takes about a minute: a stuck one ends here rather
 # than at the install's limit.
 BOOT_TIMEOUT=${DUAL_E2E_BOOT_TIMEOUT:-900}

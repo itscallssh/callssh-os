@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for the part of GitHub's REST API that packaging/publish-aarch64.sh
-and packaging/publish-github.sh use: releases (list, get by tag, create,
+"""A stand-in for the part of GitHub's REST API that packaging/publish-aarch64.sh,
+packaging/publish-github.sh and packaging/release-iso.sh use: releases (list, get by tag, create,
 update, delete) and their assets (list, upload, delete), with GitHub's own
 rules that matter to them: a release created without "make_latest" is made
 the latest (GitHub's default, "true"), names outside
@@ -87,6 +87,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(422, {"message": "tag exists"})
             r = {"id": s["next"], "tag_name": d["tag_name"], "name": d["name"],
                  "draft": d.get("draft", False), "make_latest": d.get("make_latest", "true"),
+                 "prerelease": d.get("prerelease", False),
                  "assets": []}
             s["next"] += 1
             rels.append(r)

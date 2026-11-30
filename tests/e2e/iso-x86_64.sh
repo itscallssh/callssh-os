@@ -105,11 +105,20 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
 say "installing from the ISO (serial log: $WORK/install.log)"
 # The ISO as a USB stick or DVD boots on UEFI: OVMF starts the ISO's own
 # EFI loader (systemd-boot, from its El Torito image), never QEMU -kernel.
-# At its menu the runner edits the default entry's line ("e", End) to add
-# the test's script and a serial console; everything else is the ISO's.
-QMP_ONCE_MARKER="install medium" QMP_ONCE_AFTER=12 \
+# Its menu is hidden (ADR 0026): the runner presses Space while the loader
+# starts, as a person would, and at the menu edits the default entry's
+# line ("e", End) to add the test's script and a serial console;
+# everything else is the ISO's.
+QMP_WAKE_KEY=spc QMP_ONCE_MARKER="Simurvan, with a screen reader" QMP_ONCE_AFTER=90 \
     QMP_ONCE_KEYS="e{end} script=http://10.0.2.2:8000/live.sh console=ttyS0,115200{ret}" \
     vm install -cdrom "$ISO" -boot d
+grep -aq 'Simurvan, with a screen reader' "$WORK/install.log" ||
+    die "the ISO's hidden menu did not open for a key held at start, or does not list Simurvan's entries"
+# What the firmware and the loader showed, before the live system's first word.
+if sed -n '1,/ISO-E2E:/p' "$WORK/install.log" | grep -aiE 'arch linux|install medium' | head -n 3 | grep .; then
+    die "the ISO's boot menu still names Arch (ADR 0026)"
+fi
+say "PASS the ISO's menu is hidden, opens for a key, and lists only Simurvan's entries"
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
 # Enter on the installer's last screen restarts the machine (QEMU

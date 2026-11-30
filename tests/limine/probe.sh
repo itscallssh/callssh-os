@@ -258,6 +258,6 @@ check "4: default deleted, entry 1 again" [ "$(field 4 entry)" = probe-a ]
 echo "hung boots retried: $HANGS"
 steps_in_order() { local n; for n in 0 1 2 3 4; do [ "$(field "$n" step)" = "$n" ] || return 1; done; }
 check "each boot ran its own step (no boot lost or repeated)" steps_in_order
-for f in "$W"/boot-*.txt; do echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5; done
+for f in "$W"/boot-[0-9t]*.txt; do [[ $f == *-qmp-* || $f == *-hang-* ]] && continue; echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5 || true; done
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

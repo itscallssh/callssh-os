@@ -20,7 +20,14 @@
 #   boot 4  the normal entry boots again, with the restored initramfs; an
 #           update that changes the initramfs leaves a trial boot pending
 #   boot 5  that trial: Limine booted simurvan-trial once, and
-#           simurvan-boot-check made the new initramfs the default
+#           simurvan-boot-check made the new initramfs the default; then
+#           updates refused with nothing changed (EFI partition full,
+#           read-only, unmounted; Limine config broken); then an update
+#           whose initramfs is zeros (the health check cannot tell)
+#   boot 6  its trial: panics and resets by itself (no script runs; the
+#           runner only checks that it ended on its own)
+#   boot 7  the firmware took the previous kernel's slot by itself;
+#           simurvan-boot-check recorded the failed trial; doctor says so
 #
 # Never run this on a real machine.
 
@@ -468,6 +475,86 @@ stage5() {
     [[ ! -e /boot/simurvan/trial && -z $(efivar LoaderEntryDefault) && -z $(efivar LoaderEntryOneShot) && ! -e /boot/simurvan/trial-failed ]] &&
         pass "N simurvan-boot-check confirmed the new initramfs: the normal entry is the default" || fail "N boot check" "$(journalctl -b -u simurvan-boot-check.service --no-pager | tail -n3)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.m") ]] && pass "N running the updated initramfs" || fail "N initramfs"
+    refusals
+    # Q. An update whose initramfs cannot boot, though the health check sees
+    # a non-empty file: its trial boot panics (panic=10), and the firmware's
+    # next boot must be the previous kernel's slot, with nobody's help.
+    publish 8
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(canary) == 8-1 && -e /boot/simurvan/trial && $(efivar LoaderEntryOneShot) == simurvan-trial ]] &&
+        pass "Q an unbootable initramfs passes the health check and waits for its trial" || fail "Q update" "$o $(efivar LoaderEntryOneShot)"
+    efivar LoaderEntryDefault >"$STATE/q-default"
+    esp_state "Q, before the trial that must fail"
+    # The runner: the next boot ends in a panic, without this script.
+    say "E2E-NEXT-BOOT-FAILS"
+    next_boot 6
+}
+
+# P. The update refuses before anything changes when the EFI partition is
+# full, read-only, unmounted, or its Limine config does not parse.
+refusals() {
+    local o snaps before_sha
+    publish 7
+    snaps=$(snapper --no-dbus -c root list 2>/dev/null | wc -l)
+    before_sha=$(sha /boot/initramfs-linux.img)
+    unchanged() { # nothing installed, armed or snapshotted
+        [[ $(canary) == 6-1 && ! -e /boot/simurvan/armed && -z $(efivar LoaderEntryDefault) ]] &&
+            [[ $(snapper --no-dbus -c root list 2>/dev/null | wc -l) == "$snaps" && $(sha /boot/initramfs-linux.img) == "$before_sha" ]]
+    }
+    local avail
+    avail=$(df -B1 --output=avail /boot | tail -n1)
+    dd if=/dev/zero of=/boot/e2e-fill bs=1M count=$(((avail >> 20) - 4)) status=none 2>>"$STATE/log"
+    sync
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q 'MiB free' <<<"$o" && unchanged &&
+        pass "P a full EFI partition: the update refuses, nothing changed" || fail "P full ESP" "$o"
+    rm -f /boot/e2e-fill
+    sync
+    mount -o remount,ro /boot
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    mount -o remount,rw /boot
+    grep -q 'exit=1' <<<"$o" && grep -q 'read-only' <<<"$o" && unchanged &&
+        pass "P a read-only EFI partition: the update refuses, nothing changed" || fail "P read-only ESP" "$o"
+    umount /boot
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    local d
+    d=$(simurvan doctor 2>&1)
+    mount /boot
+    grep -q 'exit=1' <<<"$o" && grep -q 'nothing is mounted there' <<<"$o" && unchanged &&
+        grep -q '^\[FAIL\] boot .*nothing is mounted there' <<<"$d" &&
+        pass "P an unmounted EFI partition: the update refuses, doctor says so" || fail "P unmounted ESP" "$o; $(grep boot <<<"$d")"
+    cp /boot/limine/limine.conf "$STATE/limine.conf.good"
+    sed -i '/^timeout:/d' /boot/limine/limine.conf
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    cp "$STATE/limine.conf.good" /boot/limine/limine.conf
+    sync
+    grep -q 'exit=1' <<<"$o" && grep -q 'no timeout' <<<"$o" && unchanged &&
+        pass "P a Limine config that does not parse: the update refuses, nothing changed" || fail "P invalid config" "$o"
+    grep -q '^\[ ok \] boot' <<<"$(simurvan doctor 2>&1)" && pass "P doctor: the boot check is ok again" || fail "P doctor after"
+}
+
+stage6() {
+    say "boot 7: after the trial boot that panicked"
+    esp_state "boot 7"
+    local sel i
+    sel=$(efivar LoaderEntrySelected)
+    [[ $sel == simurvan-previous-* && $sel == "$(cat "$STATE/q-default")" ]] &&
+        pass "R the firmware's next boot was the previous kernel's slot ($sel), by itself" || fail "R fallback" "selected=$sel default=$(cat "$STATE/q-default")"
+    ! grep -q 'rd.emergency=reboot' /proc/cmdline && pass "R not the trial entry" || fail "R cmdline" "$(cat /proc/cmdline)"
+    for i in $(seq 1 60); do [[ -e /boot/simurvan/trial-failed ]] && break; sleep 1; done
+    journalctl -b -u simurvan-boot-check.service --no-pager >>"$STATE/log" 2>&1
+    [[ -e /boot/simurvan/trial-failed && ! -e /boot/simurvan/trial ]] &&
+        pass "R simurvan-boot-check recorded the failed trial: $(cat /boot/simurvan/trial-failed)" || fail "R boot check" "$(journalctl -b -u simurvan-boot-check.service --no-pager | tail -n3)"
+    local d
+    d=$(simurvan doctor 2>&1)
+    printf '%s\n' "$d" >>"$STATE/log"
+    grep -q '^\[FAIL\] boot .*did not boot' <<<"$d" && grep -q 'rollback' <<<"$d" &&
+        pass "R doctor names the failed kernel and the way back" || fail "R doctor" "$(grep -A1 boot <<<"$d")"
     finish
 }
 
@@ -477,5 +564,6 @@ case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     3) stage3 ;;
     4) stage4 ;;
     5) stage5 ;;
+    6) stage6 ;;
     *) say "nothing to do" ;;
 esac

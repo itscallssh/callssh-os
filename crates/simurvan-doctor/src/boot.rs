@@ -108,9 +108,9 @@ fn esp_mount_checks(host: &Host, problems: &mut Vec<String>, notes: &mut Vec<Str
 }
 
 /// `avail` bytes free on the EFI partition against the `need` of the next
-/// update's slot copy plus a new Limine binary (1 MiB headroom each way).
+/// update's slot copy, with the headroom the update itself keeps.
 fn space_problem(avail: u64, need: u64) -> Option<String> {
-    let want = need + (2 << 20);
+    let want = need + limine::ARM_HEADROOM;
     (avail < want).then(|| {
         format!(
             "{} has {} MiB free; the next update needs about {} MiB for the previous kernel's copy, so it would refuse",
@@ -468,8 +468,9 @@ mod tests {
     #[test]
     fn too_little_space_for_the_next_update_is_named() {
         assert_eq!(space_problem(300 << 20, 100 << 20), None);
+        assert!(space_problem(110 << 20, 100 << 20).is_some());
         let p = space_problem(50 << 20, 100 << 20).unwrap_or_default();
-        assert!(p.contains("50 MiB free") && p.contains("102 MiB"), "{p}");
+        assert!(p.contains("50 MiB free") && p.contains("116 MiB"), "{p}");
     }
 
     #[test]

@@ -1408,6 +1408,9 @@ pub fn current_files(c: &Config) -> Result<KernelFiles, Error> {
     })
 }
 
+/// Free space kept on the EFI partition beyond a slot copy when arming.
+pub const ARM_HEADROOM: u64 = 16 << 20;
+
 /// Before an update: copy the running kernel into the slot that is not the
 /// default and make that slot the default, so an update cut off half way
 /// boots the kernel from before it (ADR 0021 decision 5). Returns `false`
@@ -1427,7 +1430,7 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     let vars = EfiVars::of(m);
     let (slot, entry) = spare_slot(&vars);
     let need = slot_need(&esp, slot, &esp, &files)?;
-    esp_check(m, need + (16 << 20))?;
+    esp_check(m, need + ARM_HEADROOM)?;
     fill_slot(&esp, slot, &esp, &files)?;
     slot_ok(&esp, slot).map_err(Error::Invalid)?;
     if cfg.entry(entry).is_none() {

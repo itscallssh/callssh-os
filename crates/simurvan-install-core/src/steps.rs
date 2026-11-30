@@ -333,7 +333,13 @@ pub fn install<E: Exec>(
     c: &Confirmed,
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
-    keeping_live_shutdown_conf(m, || install_steps(m, env, c, progress))
+    // ADR 0025: nothing is written to a disk from a medium that has not
+    // proved itself (checked here too, whatever the interface did).
+    let medium = crate::medium::current(m);
+    if !medium.allows_install() {
+        return Err(Error::Preflight(medium.summary()));
+    }
+    keeping_live_shutdown_conf(m, || install_steps(m, env, c, &medium, progress))
 }
 
 #[allow(
@@ -345,6 +351,7 @@ fn install_steps<E: Exec>(
     m: &Machine<E>,
     env: &Env,
     c: &Confirmed,
+    medium: &crate::medium::Verdict,
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
     let plan = c.plan();
@@ -648,6 +655,15 @@ fn install_steps<E: Exec>(
     // 7.
     begin(7, progress);
     target_mounted(m, STEPS[7], mnt, &root, &esp)?;
+    // The medium's verdict goes with the system (ADR 0025): what it was
+    // installed from, for doctor and bug reports.
+    write(
+        m,
+        env,
+        STEPS[7],
+        crate::medium::INSTALLED_RECORD,
+        &format!("{}# {}\n", medium.render(), medium.summary()),
+    )?;
     write(
         m,
         env,
@@ -1241,6 +1257,10 @@ mod install_tests {
             );
         }
         w("etc/pacman.d/mirrorlist", "old\n");
+        w(
+            "run/simurvan/medium",
+            "state=good\nkey=0123456789ABCDEF0123456789ABCDEF01234567\nfiles=12\n",
+        );
         // What pacstrap and mkinitcpio leave in the new system.
         w("mnt/boot/vmlinuz-linux", "kernel");
         w("mnt/boot/initramfs-linux.img", "initramfs");
@@ -1355,6 +1375,32 @@ mod install_tests {
     }
 
     #[test]
+    fn no_disk_is_touched_unless_the_medium_proved_itself() {
+        for state in [
+            Some("state=checking\ndone=1\ntotal=9\n"),
+            Some("state=bad\nfile=arch/x86_64/airootfs.sfs\ndetail=is not as built\n"),
+            Some("state=unavailable\ndetail=no medium\n"),
+            None,
+        ] {
+            let Ok(t) = tempfile::tempdir() else { return };
+            setup(t.path());
+            let v = t.path().join("run/simurvan/medium");
+            match state {
+                Some(s) => assert!(std::fs::write(&v, s).is_ok()),
+                None => assert!(std::fs::remove_file(&v).is_ok()),
+            }
+            let Some(c) = confirmed() else { return };
+            let m = Machine {
+                root: t.path().to_owned(),
+                exec: Script::default(),
+            };
+            let r = install(&m, &Env::default(), &c, &mut |_| {});
+            assert!(matches!(r, Err(Error::Preflight(_))), "{state:?}: {r:?}");
+            assert!(m.exec.seen().is_empty(), "{state:?}: {:?}", m.exec.seen());
+        }
+    }
+
+    #[test]
     fn a_whole_install_runs_every_step_in_order_and_leaves_a_verified_limine_setup() {
         let Ok(t) = tempfile::tempdir() else { return };
         setup(t.path());
@@ -1398,6 +1444,14 @@ mod install_tests {
             "{cfg:?}"
         );
         assert!(verify(&tm, "/mnt").is_empty(), "{:?}", verify(&tm, "/mnt"));
+        // The medium's verdict went with the system (ADR 0025).
+        let rec = std::fs::read_to_string(t.path().join("mnt/var/log/simurvan/medium.txt"))
+            .unwrap_or_default();
+        assert!(rec.starts_with("state=good\n"), "{rec}");
+        assert!(
+            rec.contains("# the install medium is as built: 12 files"),
+            "{rec}"
+        );
         // ADR 0023: Simurvan's look, and Windows on the other disk in the menu.
         assert!(cfg.as_ref().is_ok_and(|c| c.look && c.timeout == 5));
         assert!(cfg.as_ref().is_ok_and(|c| c.chains.len() == 1

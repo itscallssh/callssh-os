@@ -93,12 +93,17 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
 }
 
 say "installing from the ISO (serial log: $WORK/install.log)"
-vm install -cdrom "$ISO" \
-    -kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux" \
-    -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
-    -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
+# The ISO as a USB stick or DVD boots on UEFI: OVMF starts the ISO's own
+# EFI loader (systemd-boot, from its El Torito image), never QEMU -kernel.
+# At its menu the runner edits the default entry's line ("e", End) to add
+# the test's script and a serial console; everything else is the ISO's.
+QMP_ONCE_MARKER="install medium" QMP_ONCE_AFTER=12 \
+    QMP_ONCE_KEYS="e{end} script=http://10.0.2.2:8000/live.sh console=ttyS0,115200{ret}" \
+    vm install -cdrom "$ISO" -boot d
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+grep -aq 'ISO-E2E: PASS the live ISO booted through its own EFI loader' "$WORK/install.log" ||
+    die "the live ISO did not boot through its own EFI loader"
 if grep -aq 'ISO-E2E: FAIL' "$WORK/install.log"; then
     grep -a 'ISO-E2E: FAIL' "$WORK/install.log" | tr -d '\r'
     die "a check on the live ISO failed"

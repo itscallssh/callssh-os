@@ -131,8 +131,9 @@ jobs:
         with:
           name: iso-under-test
           path: iso-out
+      - run: python3 tests/e2e/make_packages.py --no-qs /tmp/pool
       - name: Run the test
-        run: tests/e2e/dualboot-x86_64.sh iso-out/simurvan-*.iso /usr/share/efi-shell-x64/shellx64.efi /tmp/dual-e2e
+        run: tests/e2e/dualboot-x86_64.sh iso-out/simurvan-*.iso /usr/share/efi-shell-x64/shellx64.efi /tmp/dual-e2e /tmp/pool
       - if: always()
         uses: actions/upload-artifact@v4
         with:

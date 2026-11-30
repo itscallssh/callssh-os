@@ -98,7 +98,7 @@ open items below are what is still missing.
 - [x] Terminal interface of Simurvan's own (Libron, Chini, own wording and flow), started on tty1 of the ISO; `--answers` for unattended installs (ISO E2E: installed through the interface; dual-boot job: `--answers`)
 - [ ] Interrupted and failed installs: I/O error, full disk, lost mount, power cut mid-install; a re-run on the same disk succeeds. Proven so far: a cut during the base system, then a re-run (ISO E2E). I/O error, full disk and lost mount are not tested yet
 - [x] ISO integration: the installer replaces `simurvan-install` and archinstall (PR #44; ISO E2E run 46327749170: install, 5 boots, PASS)
-- [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run. All of it is in ISO E2E except the first part: the live ISO is still started with QEMU's `-kernel`, not through its own EFI loader
+- [x] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run. All of it is in ISO E2E; the live ISO boots through its own EFI loader (OVMF → the ISO's systemd-boot, checked by `LoaderInfo` on the live system; the runner only adds the test's parameters to the menu entry)
 
 ### Phase 1C: dual boot, free space, the boot look (ADR 0023)
 
@@ -112,7 +112,7 @@ open items below are what is still missing.
 - [x] End-to-end in CI: install into the free space next to a Windows-like layout, other partitions byte-identical, *Windows* in the menu and booted once (dual-boot job; the stand-in is the EFI shell as `bootmgfw.efi`, not real Windows)
 - [x] ADR 0024: disk encryption, every choice from a list (amends 0022, 0023)
 - [x] Region and time zone: one list from tzdata with search (country, code, city, zone); keyboard: a searchable list (unit tests in `regions.rs` and `tui.rs`)
-- [ ] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it. Proven: the passphrase opens the root on two boots, every entry opens it, doctor passes, a rollback works inside LUKS (dual-boot job). Not yet: an update and its undo on the encrypted root
+- [x] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it. Proven: the passphrase opens the root on two boots, every entry opens it, doctor passes, a rollback works inside LUKS (dual-boot job). Also an update the health check undoes (initramfs deleted, /boot restored) and one it keeps, on the encrypted root (dual-boot job)
 
 ## Phase 0 checklist
 

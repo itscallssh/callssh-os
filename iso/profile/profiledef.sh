@@ -2,7 +2,8 @@
 # shellcheck disable=SC2034
 # archiso profile for the Simurvan live/installer ISO.
 # Based on archiso's releng profile (tested with archiso 92); build.sh copies
-# releng and overlays this directory on top of it.
+# releng, replaces its boot entries with efiboot/ and syslinux/ here (ADR
+# 0026) and overlays airootfs/ on top of it.
 
 iso_name="simurvan"
 iso_label="SIMURVAN_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
@@ -27,5 +28,6 @@ file_permissions=(
   ["/usr/local/bin/livecd-sound"]="0:0:755"
   ["/usr/local/bin/simurvan-install"]="0:0:755"
   ["/usr/local/bin/simurvan-installer"]="0:0:755"
+  ["/usr/local/lib/simurvan/live-identity"]="0:0:755"
   ["/usr/local/lib/simurvan/netcheck"]="0:0:755"
 )

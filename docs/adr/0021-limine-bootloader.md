@@ -200,6 +200,19 @@ Found while writing the end-to-end test of a real `linux` package update.
   snapshot's kernel in `/boot` and clears `LoaderEntryDefault`,
   `LoaderEntryOneShot`, the trial, the failed trial and the armed slot.
   Before, doctor's advice (roll back) left the failure on record for good.
+- **A release that comes back installs.** A kept directory is files no
+  package owns at the paths that release's package has, and pacman checks
+  file conflicts before any hook runs, so installing that release again
+  (after a downgrade away from the running kernel, the update back to it)
+  failed with `exists in filesystem`. The ISO E2E found it. `simurvan
+  update` now reads what the transaction installs while nothing has
+  changed (`pacman -Sup`, then the downloaded file of the kernel's own
+  package, recorded at keep time as `.simurvan-pkgbase`), moves each such
+  directory to `/usr/lib/modules/.simurvan-stash` just before pacman, and
+  after pacman drops it if the release is installed, or puts it back if
+  not. A leftover stash is put back by the next update or blessed boot.
+  A plain `pacman -U`/`-S` of that release, outside `simurvan update`,
+  still meets the conflict; `simurvan update` is the supported way.
 - Tested end to end (ISO E2E, boots 7 to 12): the fix after a failed
   trial keeps the slot that booted and answers the failure; Arch's own
   `linux` package replaces the release before it, its first boot is a

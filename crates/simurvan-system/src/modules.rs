@@ -14,6 +14,14 @@
 //! (current entry, both slots, fallback) and not the running kernel is of
 //! its version.
 //!
+//! A kept directory is files no package owns at the very paths a package
+//! of that release has: pacman refuses to install that release again
+//! (`exists in filesystem`), before any hook can step in. That happens
+//! when the release comes back (a downgrade to it, then the update to the
+//! same release again). So `simurvan update` moves such a directory aside
+//! for the transaction ([`stash_for`]) and puts it back if the release is
+//! still not installed after it ([`unstash`]).
+//!
 //! Only on a machine that boots through Limine (elsewhere nothing starts
 //! a removed kernel, and nothing could tell when its copy may go).
 //!
@@ -31,6 +39,11 @@ pub const MODULES: &str = "/usr/lib/modules";
 pub const KEEP: &str = "/usr/lib/modules/.simurvan-keep";
 /// In a kept directory: it is a copy of a removed kernel's modules.
 pub const KEPT_MARK: &str = ".simurvan-kept";
+/// In a kept directory: the package (`pkgbase`) the kernel came from.
+pub const KEPT_PKGBASE: &str = ".simurvan-pkgbase";
+/// Kept directories moved out of pacman's way for one transaction that
+/// installs that very release again ([`stash_for`], [`unstash`]).
+pub const STASH: &str = "/usr/lib/modules/.simurvan-stash";
 
 /// What a transaction did to the modules.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -139,6 +152,8 @@ pub fn restore<E: Exec>(m: &Machine<E>) -> Result<Kept, Error> {
         }
         let pkgbase = dir.join("pkgbase");
         if pkgbase.exists() {
+            let name = std::fs::read_to_string(&pkgbase).map_err(io_err(&pkgbase))?;
+            crate::write_atomic(&dir.join(KEPT_PKGBASE), name.trim().as_bytes())?;
             std::fs::remove_file(&pkgbase).map_err(io_err(&pkgbase))?;
         }
         crate::write_atomic(
@@ -152,6 +167,97 @@ pub fn restore<E: Exec>(m: &Machine<E>) -> Result<Kept, Error> {
     }
     out.pruned = prune(m)?;
     Ok(out)
+}
+
+/// Before a transaction: move aside every kept directory whose release a
+/// package in it installs again, so pacman does not refuse those files.
+/// `installs` are the transaction's packages, name and file (what
+/// `pacman -Sup --print-format '%n %l'` prints, the files already
+/// downloaded). Returns the versions moved.
+///
+/// # Errors
+///
+/// Fails when a directory cannot be moved; nothing has changed then
+/// except the directories moved before it, which [`unstash`] puts back.
+pub fn stash_for<E: Exec>(
+    m: &Machine<E>,
+    installs: &[(String, PathBuf)],
+) -> Result<Vec<String>, Error> {
+    let mut moved = Vec::new();
+    for (ver, dir) in version_dirs(&m.path(MODULES)) {
+        if !dir.join(KEPT_MARK).exists() {
+            continue;
+        }
+        let base = std::fs::read_to_string(dir.join(KEPT_PKGBASE)).unwrap_or_default();
+        let base = base.trim();
+        let wanted = format!("usr/lib/modules/{ver}/vmlinuz");
+        let comes_back = installs.iter().any(|(name, file)| {
+            // A kept directory from before its package was recorded: any
+            // package may be its kernel, so look in every one.
+            (base.is_empty() || name == base) && {
+                let f = file.to_string_lossy();
+                // Found or not, bsdtar lists only that path; a file that
+                // cannot be read counts as bringing it back (moving it
+                // aside for one transaction is harmless).
+                match m.exec.output("bsdtar", &["-tqf", f.as_ref(), &wanted]) {
+                    Ok(out) => out.lines().any(|l| l.trim() == wanted),
+                    Err(e) => !e.to_string().contains("Not found in archive"),
+                }
+            }
+        });
+        if !comes_back {
+            continue;
+        }
+        let stash = m.path(STASH);
+        std::fs::create_dir_all(&stash).map_err(io_err(&stash))?;
+        let to = stash.join(&ver);
+        if to.exists() {
+            std::fs::remove_dir_all(&to).map_err(io_err(&to))?;
+        }
+        std::fs::rename(&dir, &to).map_err(io_err(&to))?;
+        moved.push(ver);
+    }
+    Ok(moved)
+}
+
+/// After the transaction (whatever became of it): each directory
+/// [`stash_for`] moved aside goes away if its release is installed now,
+/// and back where it was if not. Returns the versions put back.
+///
+/// # Errors
+///
+/// Fails when a directory cannot be moved back; it stays in [`STASH`],
+/// and the next call (the next update, or the boot check) tries again.
+pub fn unstash<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
+    let stash = m.path(STASH);
+    if !stash.exists() {
+        return Ok(Vec::new());
+    }
+    let modules = m.path(MODULES);
+    let mut back = Vec::new();
+    for (ver, saved) in version_dirs(&stash) {
+        let dir = modules.join(&ver);
+        if owned(&dir) {
+            std::fs::remove_dir_all(&saved).map_err(io_err(&saved))?;
+            continue;
+        }
+        if dir.exists() {
+            cp(m, &saved.join("."), &dir, true)?;
+            std::fs::remove_dir_all(&saved).map_err(io_err(&saved))?;
+        } else {
+            std::fs::rename(&saved, &dir).map_err(io_err(&dir))?;
+        }
+        back.push(ver);
+    }
+    std::fs::remove_dir_all(&stash).map_err(io_err(&stash))?;
+    Ok(back)
+}
+
+/// Whether any kept directory exists (then [`stash_for`] has work).
+pub fn any_kept<E: Exec>(m: &Machine<E>) -> bool {
+    version_dirs(&m.path(MODULES))
+        .iter()
+        .any(|(_, d)| d.join(KEPT_MARK).exists())
 }
 
 /// Remove the kept directories no bootable kernel needs. Needed: the running
@@ -485,5 +591,105 @@ pub(crate) mod tests {
         let back = r.join("usr/lib/modules/7.3.5-arch1-1");
         assert!(back.join("modules.dep").is_file() && back.join(KEPT_MARK).is_file());
         assert!(!back.join("pkgbase").exists());
+    }
+
+    #[test]
+    fn a_release_that_comes_back_finds_its_kept_directory_out_of_the_way() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let r = t.path();
+        // Running 7.3.6, downgraded to 7.3.5: 7.3.6's modules were kept.
+        kernel_dir(r, "7.3.6-arch1-1");
+        esp(r, "7.3.6-arch1-1", "7.3.6-arch1-1");
+        let m = machine(
+            r,
+            effect_script(vec![cp_effect(
+                r,
+                "usr/lib/modules/7.3.6-arch1-1",
+                "usr/lib/modules/.simurvan-keep/7.3.6-arch1-1",
+                false,
+            )]),
+        );
+        assert!(save(&m).is_ok());
+        let kept = r.join("usr/lib/modules/7.3.6-arch1-1");
+        assert!(std::fs::remove_dir_all(&kept).is_ok());
+        kernel_dir(r, "7.3.5-arch1-1");
+        put(&r.join("proc/sys/kernel/osrelease"), b"7.3.6-arch1-1\n");
+        assert!(restore(&m).is_ok());
+        assert!(is_kept(&m, "7.3.6-arch1-1"));
+        assert!(any_kept(&m));
+        assert_eq!(
+            std::fs::read_to_string(kept.join(KEPT_PKGBASE))
+                .ok()
+                .as_deref(),
+            Some("linux")
+        );
+
+        // The update brings 7.3.6 back: its package has that directory.
+        let pkg = r.join("cache/linux-7.3.6.arch1-1-x86_64.pkg.tar.zst");
+        let other = r.join("cache/mesa-1-1-x86_64.pkg.tar.zst");
+        let wanted = "usr/lib/modules/7.3.6-arch1-1/vmlinuz";
+        let m = machine(
+            r,
+            Script::default().out(
+                &format!("bsdtar -tqf {} {wanted}", pkg.display()),
+                &format!("{wanted}\n"),
+            ),
+        );
+        let installs = vec![("mesa".to_owned(), other), ("linux".to_owned(), pkg)];
+        assert_eq!(
+            stash_for(&m, &installs).ok(),
+            Some(vec!["7.3.6-arch1-1".to_owned()])
+        );
+        assert!(m.exec.done(), "mesa is not that kernel's package: not read");
+        assert!(!kept.exists(), "out of pacman's way");
+
+        // pacman installed it: the copy is not needed.
+        kernel_dir(r, "7.3.6-arch1-1");
+        assert_eq!(unstash(&m).ok(), Some(Vec::new()));
+        assert!(kept.join("pkgbase").is_file());
+        assert!(!kept.join(KEPT_MARK).exists());
+        assert!(!r.join("usr/lib/modules/.simurvan-stash").exists());
+    }
+
+    #[test]
+    fn a_transaction_that_did_not_install_the_release_gets_the_copy_back() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let r = t.path();
+        let kept = r.join("usr/lib/modules/7.3.6-arch1-1");
+        put(&kept.join(KEPT_MARK), b"");
+        put(&kept.join(KEPT_PKGBASE), b"linux");
+        put(&kept.join("kernel/net/dummy.ko.zst"), b"x");
+        let pkg = r.join("cache/linux.pkg.tar.zst");
+        let wanted = "usr/lib/modules/7.3.6-arch1-1/vmlinuz";
+        // A package of the kernel without that release: left in place.
+        let m = machine(
+            r,
+            Script::default().fail(
+                &format!("bsdtar -tqf {} {wanted}", pkg.display()),
+                &format!("bsdtar: {wanted}: Not found in archive"),
+            ),
+        );
+        let installs = vec![("linux".to_owned(), pkg.clone())];
+        assert_eq!(stash_for(&m, &installs).ok(), Some(Vec::new()));
+        assert!(kept.join(KEPT_MARK).is_file());
+
+        // An unreadable package of it: moved aside all the same, and back
+        // after a transaction that failed.
+        let m = machine(
+            r,
+            Script::default().fail(
+                &format!("bsdtar -tqf {} {wanted}", pkg.display()),
+                "bsdtar: Error opening archive: No such file or directory",
+            ),
+        );
+        assert_eq!(
+            stash_for(&m, &installs).ok(),
+            Some(vec!["7.3.6-arch1-1".to_owned()])
+        );
+        assert!(!kept.exists());
+        assert_eq!(unstash(&m).ok(), Some(vec!["7.3.6-arch1-1".to_owned()]));
+        assert!(kept.join("kernel/net/dummy.ko.zst").is_file());
+        assert!(is_kept(&m, "7.3.6-arch1-1"));
+        assert_eq!(unstash(&m).ok(), Some(Vec::new()), "nothing left");
     }
 }

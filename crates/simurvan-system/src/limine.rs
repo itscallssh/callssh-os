@@ -1583,6 +1583,7 @@ pub fn boot_check<E: Exec>(m: &Machine<E>) -> Result<Check, Error> {
         crate::boot::sync_dir(&esp.join("simurvan"))?;
         // The kept modules of a kernel no entry starts any more can go;
         // failing that is not a reason to doubt the new kernel.
+        let _ = crate::modules::unstash(m);
         let _ = crate::modules::prune(m);
         return Ok(Check::Blessed);
     }

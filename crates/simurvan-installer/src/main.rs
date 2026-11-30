@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! simurvan-installer                 the guided install (terminal interface)
+//! simurvan-installer --no-reboot     the same, back to the shell when done
 //! simurvan-installer --answers FILE  unattended, from KEY=VALUE lines
 //! simurvan-installer --plan FILE     show what the answers would do, change nothing
 //! ```
@@ -24,15 +25,21 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => tui::run(),
+        [] => tui::run(true),
+        ["--no-reboot"] => tui::run(false),
         ["--answers", f] => unattended(f, true),
         ["--plan", f] => unattended(f, false),
         ["--render", dir] => tui::render_all(std::path::Path::new(dir)),
         ["-h" | "--help"] => {
-            println!("simurvan-installer [--answers FILE | --plan FILE]");
+            println!(
+                "simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR]"
+            );
             Ok(())
         }
-        _ => Err("usage: simurvan-installer [--answers FILE | --plan FILE]".to_owned()),
+        _ => Err(
+            "usage: simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR]"
+                .to_owned(),
+        ),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -64,6 +71,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let a = Answers::parse(&text).map_err(|e| format!("{file}: {e}"))?;
     a.check(Path::new("/usr/share/zoneinfo"))
         .map_err(|e| format!("{file}: {e}"))?;
+    if install {
+        steps::release_previous(&m, &Env::default());
+    }
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let erase = a.erase.clone();

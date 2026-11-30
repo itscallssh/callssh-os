@@ -65,6 +65,10 @@ struct Lsblk {
 
 #[derive(Deserialize)]
 struct Dev {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    pkname: Option<String>,
     path: String,
     #[serde(rename = "type")]
     kind: String,
@@ -85,11 +89,17 @@ struct Dev {
 }
 
 /// The lsblk call [`discover`] makes.
+///
+/// NAME is asked for although nothing reads it: without it lsblk prints a
+/// flat list instead of a tree, and the partitions under a disk (with their
+/// mount points) were lost (ISO E2E run 46329737216 showed a partitioned
+/// disk as "no partitions"). PKNAME lets [`parse`] attach partitions even
+/// from a flat list.
 pub const LSBLK: [&str; 4] = [
     "-J",
     "-b",
     "-o",
-    "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,MOUNTPOINTS",
+    "NAME,PKNAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,MOUNTPOINTS",
 ];
 
 fn clean(s: Option<String>) -> Option<String> {
@@ -115,8 +125,30 @@ pub fn discover<E: Exec>(m: &Machine<E>, boot_disk: Option<&str>) -> Result<Vec<
 pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
     let l: Lsblk = serde_json::from_str(json)
         .map_err(|e| Error::Disk(format!("cannot read lsblk's output: {e}")))?;
+    // A flat list (no tree): put every child under its parent by PKNAME.
+    let (mut tops, mut flat): (Vec<Dev>, Vec<Dev>) = l
+        .blockdevices
+        .into_iter()
+        .partition(|d| d.pkname.as_deref().is_none_or(str::is_empty));
+    let mut rounds = 0;
+    while let Some(c) = flat.pop() {
+        let parent = c.pkname.clone().unwrap_or_default();
+        if let Some(p) = find_named(&mut tops, &parent) {
+            p.children.push(c);
+        } else if rounds < 64
+            && flat
+                .iter()
+                .any(|f| f.name.as_deref() == Some(parent.as_str()))
+        {
+            // Its parent is itself still to be placed: later.
+            rounds += 1;
+            flat.insert(0, c);
+        } else {
+            tops.push(c);
+        }
+    }
     let mut disks = Vec::new();
-    for d in l.blockdevices.into_iter().filter(|d| d.kind == "disk") {
+    for d in tops.into_iter().filter(|d| d.kind == "disk") {
         let mut parts = Vec::new();
         let mut busy = None;
         let mut flat = Vec::new();
@@ -185,6 +217,18 @@ pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
         });
     }
     Ok(disks)
+}
+
+fn find_named<'a>(devs: &'a mut [Dev], name: &str) -> Option<&'a mut Dev> {
+    for d in devs {
+        if d.name.as_deref() == Some(name) {
+            return Some(d);
+        }
+        if let Some(c) = find_named(&mut d.children, name) {
+            return Some(c);
+        }
+    }
+    None
 }
 
 fn collect<'a>(devs: &'a [Dev], out: &mut Vec<&'a Dev>) {
@@ -295,5 +339,23 @@ mod tests {
         assert_eq!(human(512_110_190_592), "476.9 GiB");
         assert_eq!(human(104_857_600), "100 MiB");
         assert!(parse("not json", None).is_err());
+    }
+
+    #[test]
+    fn a_flat_list_still_shows_partitions_and_their_mounts() {
+        let flat = r#"{"blockdevices":[
+          {"name":"vda","pkname":null,"path":"/dev/vda","type":"disk","size":32212254720,"model":null,"serial":null,"tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null]},
+          {"name":"vda1","pkname":"vda","path":"/dev/vda1","type":"part","size":1073741824,"model":null,"serial":null,"tran":null,"rm":false,"ro":false,"fstype":"vfat","label":"SIMURVAN","mountpoints":[null]},
+          {"name":"vda2","pkname":"vda","path":"/dev/vda2","type":"part","size":31136415744,"model":null,"serial":null,"tran":null,"rm":false,"ro":false,"fstype":"btrfs","label":"simurvan","mountpoints":["/mnt","/mnt/home"]}
+        ]}"#;
+        let d = parse(flat, None).unwrap_or_default();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].parts.len(), 2, "{d:?}");
+        assert!(
+            d[0].refused
+                .as_deref()
+                .is_some_and(|r| r.contains("/dev/vda2 is mounted at /mnt")),
+            "{d:?}"
+        );
     }
 }

@@ -317,8 +317,12 @@ pub fn restore_from<E: Exec>(m: &Machine<E>, source: &Path) -> Result<Vec<String
         std::fs::rename(tmp, to).map_err(io_err(to))?;
         crate::settle_rename(to).map_err(io_err(to))?;
     }
-    let referenced: std::collections::BTreeSet<String> =
-        entry_files(&boot).into_iter().map(|(_, f)| f).collect();
+    // Files a boot entry names stay, systemd-boot's or Limine's (ADR 0021).
+    let referenced: std::collections::BTreeSet<String> = entry_files(&boot)
+        .into_iter()
+        .chain(crate::limine::entry_files(&boot))
+        .map(|(_, f)| f)
+        .collect();
     for extra in kernel_files(&boot)? {
         if !names.contains(&extra) && !referenced.contains(&extra) {
             let p = boot.join(&extra);

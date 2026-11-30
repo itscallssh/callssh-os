@@ -99,6 +99,10 @@ vm install -cdrom "$ISO" \
     -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+if grep -aq 'ISO-E2E: FAIL' "$WORK/install.log"; then
+    grep -a 'ISO-E2E: FAIL' "$WORK/install.log" | tr -d '\r'
+    die "a check on the live ISO failed"
+fi
 # ADR 0019: the installer downloads the new system's packages into its own
 # cache, through pacman-fetch, before pacstrap.
 grep -aq 'ok \[6/12\] Download the packages' "$WORK/install.log" ||

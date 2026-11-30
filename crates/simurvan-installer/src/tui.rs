@@ -593,10 +593,13 @@ fn set_palette(on: bool) {
     let _ = out.flush();
 }
 
-/// The guided install, on this terminal.
-pub fn run() -> Result<(), String> {
+/// The guided install, on this terminal. With `reboot`, a finished install
+/// restarts the machine when the user leaves the last screen; without
+/// (`--no-reboot`), it only unmounts the new system and returns to the shell.
+pub fn run(reboot: bool) -> Result<(), String> {
     let m = Machine::system();
     let checks = preflight::checks(&m);
+    steps::release_previous(&m, &Env::default());
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let mut app = App::new(checks, found);
@@ -621,7 +624,9 @@ pub fn run() -> Result<(), String> {
     r?;
     if app.outcome == Some(Ok(())) {
         crate::finish(&m)?;
-        let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
+        if reboot {
+            let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
+        }
     }
     Ok(())
 }

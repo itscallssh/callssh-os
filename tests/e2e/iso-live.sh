@@ -18,6 +18,12 @@ if [[ $li == systemd-boot* && -n $sel ]]; then
 else
     say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
 fi
+# The live kernel binds its console early (iso/build.sh: fbcon=nodefer).
+if grep -qwE 'fbcon=nodefer' /proc/cmdline; then
+    say "PASS the live kernel binds its console early (fbcon=nodefer)"
+else
+    say "FAIL the live kernel's command line lacks fbcon=nodefer: $(cat /proc/cmdline)"
+fi
 # Nothing on the live system may fail to start (a red FAILED at boot).
 timeout 120 systemctl is-system-running --wait >/dev/null 2>&1
 failed=$(systemctl list-units --failed --no-legend --plain 2>&1)

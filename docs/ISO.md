@@ -67,7 +67,7 @@ the installer printed (its last screen names the step that stopped).
 
 ## Known limits (alpha)
 
-- Whole-disk install only; no dual boot, no disk encryption yet.
+- Whole-disk install only today; dual boot and installing into free space are decided (ADR 0023) and being built. No disk encryption yet.
 - The desktop is Hyprland with the Chini theme; the Chini shell (rail,
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.

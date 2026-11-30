@@ -1886,6 +1886,24 @@ mod tests {
     }
 
     #[test]
+    fn health_reads_limines_config_for_the_files_the_boot_needs() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(
+            r,
+            "boot/limine/limine.conf",
+            "timeout: 0\n\n/simurvan\n    protocol: linux\n    path: boot():/vmlinuz-linux\n    module_path: boot():/intel-ucode.img\n    module_path: boot():/initramfs-linux.img\n    cmdline: root=UUID=x rw rootflags=subvol=@\n",
+        );
+        let m = machine(r, healthy(Script::default(), &[]));
+        let got: Vec<String> = health(&m, &[]).into_iter().map(|p| p.text).collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("simurvan needs /boot/intel-ucode.img"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn missing_initramfs_is_a_health_problem() {
         let Some(t) = setup() else { return };
         assert!(std::fs::remove_file(t.path().join("boot/initramfs-linux.img")).is_ok());

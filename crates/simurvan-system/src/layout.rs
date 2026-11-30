@@ -329,6 +329,25 @@ UUID=boot\t/boot\tvfat\trw,relatime\t0 2
         );
         assert!(check(&machine(t.path())).is_ok());
 
+        // Limine's config (ADR 0021) is read the same way.
+        assert!(std::fs::remove_dir_all(&entries).is_ok());
+        let limine = t.path().join("boot/limine");
+        assert!(std::fs::create_dir_all(&limine).is_ok());
+        let conf =
+            "/simurvan\n    protocol: linux\n    cmdline: root=UUID=x rw rootflags=subvolid=256\n";
+        assert!(std::fs::write(limine.join("limine.conf"), conf).is_ok());
+        assert!(
+            matches!(check(&machine(t.path())), Err(Error::Layout(e)) if e.contains("limine/limine.conf"))
+        );
+        assert!(
+            std::fs::write(
+                limine.join("limine.conf"),
+                conf.replace("subvolid=256", "subvol=@")
+            )
+            .is_ok()
+        );
+        assert!(check(&machine(t.path())).is_ok());
+
         let pinned = FSTAB.replace("subvol=/@\t", "subvolid=256,subvol=/@\t");
         assert!(std::fs::write(t.path().join("etc/fstab"), pinned).is_ok());
         assert!(

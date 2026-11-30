@@ -114,6 +114,14 @@ open items below are what is still missing.
 - [x] Region and time zone: one list from tzdata with search (country, code, city, zone); keyboard: a searchable list (unit tests in `regions.rs` and `tui.rs`)
 - [x] Disk encryption: LUKS2 root opened as `/dev/mapper/simurvan`, `sd-encrypt`, passphrase through a RAM key file; ISO E2E types the passphrase and runs an update, undo and rollback inside it. Proven: the passphrase opens the root on two boots, every entry opens it, doctor passes, a rollback works inside LUKS (dual-boot job). Also an update the health check undoes (initramfs deleted, /boot restored) and one it keeps, on the encrypted root (dual-boot job)
 
+### Phase 1D: a medium that proves itself, a hardware report (ADR 0025)
+
+- [ ] ADR 0025 accepted
+- [ ] Signed manifest of the medium at build time; `simurvan-medium-check` on the live ISO; *Install* locked until the verdict is good
+- [ ] Signed ISO releases: `.sha256` and `.sig` by the release key, checked by the publish step; README says how to verify
+- [ ] Hardware report before the disk (GPU driver, Wi-Fi/Bluetooth firmware, Secure Boot, UEFI, disk health, RAM), saved to `/var/log/simurvan/hardware.txt`; unit tests from recorded real-machine data
+- [ ] ISO E2E: corrupt-medium scenario (refused, target disk unchanged) and Secure Boot on (stop line, nothing written)
+
 ## Phase 0 checklist
 
 - [x] License, README, vision, architecture, ADRs 0001–0006

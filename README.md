@@ -87,9 +87,12 @@ cargo build --release
 ## Getting the ISO
 
 The ISO is built by GitHub Actions ([iso.yml](.github/workflows/iso.yml)):
-open **Actions → ISO → Run workflow** and download the `simurvan-iso` artifact,
-or push a `v*` tag to attach the ISO to a release. Moving the repository to
-the `simurvan` organization is covered in [docs/ORGANIZATION.md](docs/ORGANIZATION.md).
+open **Actions → ISO → Run workflow** and download the `simurvan-iso` artifact
+(unsigned, for testing), or push a `v*` tag: the ISO is then signed by the
+release key and attached to the release with its `.sha256` and `.sig`.
+Check both before you write it to a stick: [docs/INSTALL.md](docs/INSTALL.md).
+Moving the repository to the `simurvan` organization is covered in
+[docs/ORGANIZATION.md](docs/ORGANIZATION.md).
 
 ## Requirements
 

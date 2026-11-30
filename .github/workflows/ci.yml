@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git python pacman-contrib jq
+      - run: pacman -Syu --noconfirm --needed base-devel rust git python pacman-contrib jq libisoburn libarchive
       - uses: actions/checkout@v4
       # Install from a signed repository; refuse a changed package, a changed
       # database, an unsigned package and an untrusted key.
@@ -107,6 +107,8 @@ jobs:
       - run: bash tests/aarch64_publish_test.sh
       # Channel releases are never created as "latest".
       - run: bash tests/publish_github_test.sh
+      # Signed ISO releases (ADR 0025): sign, verify, publish, never replace.
+      - run: bash tests/release_iso_test.sh
       # Copying the channels to the Codeberg mirror (ADR 0020), against a
       # stand-in for Forgejo's API.
       - run: bash tests/mirror_sync_test.sh

@@ -8,9 +8,10 @@
 #
 # The medium proves itself (ADR 0025): the ISO carries simurvan/medium.sha256,
 # the SHA-256 of every other file on it, signed by the key in
-# SIMURVAN_MEDIUM_KEY (an armored secret key file). Without it the build
-# makes a throwaway key that only this ISO trusts (development and CI);
-# the live system's check says which key signed.
+# SIMURVAN_MEDIUM_KEY (a secret key file, armored or not; for a release the
+# repository key, which packaging/release-iso.sh then requires). Without it
+# the build makes a throwaway key that only this ISO trusts (development
+# and CI); the live system's check says which key signed.
 #
 # Needs: archiso, base-devel (makepkg), git, gnupg, libarchive (bsdtar), and
 # either cargo or --bin.
@@ -209,6 +210,8 @@ gpg --homedir "$MGPG" --batch --quiet --local-user "$MFPR" --detach-sign \
     --output "$T/simurvan/medium.sha256.sig" "$T/simurvan/medium.sha256" ||
     die "cannot sign the medium's manifest"
 gpgconf --homedir "$MGPG" --kill all 2>/dev/null || true
+# The secret key is not needed again: it leaves the work directory now.
+rm -rf -- "$MGPG"
 say "$(wc -l <"$T/simurvan/medium.sha256") files, signed by $MFPR"
 
 say "running mkarchiso, pass 2: the image"

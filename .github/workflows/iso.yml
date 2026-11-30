@@ -1,14 +1,15 @@
 name: ISO
 
 # Build the installer ISO. Run it by hand from the Actions tab
-# ("Run workflow"), or push a v* tag to also attach it to a release.
+# ("Run workflow"), or push a v* tag to also sign it and attach it, with
+# its .sha256 and .sig, to that tag's release (ADR 0025, docs/INSTALL.md).
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write   # only used to attach the ISO to a release on tags
+  contents: write   # only used to publish the release files on tags
 
 concurrency:
   group: iso-${{ github.ref }}
@@ -32,15 +33,48 @@ jobs:
       # The ISO is built from Simurvan's Arch snapshot (ADR 0012), so the
       # Quickshell built here links the Qt installed systems have (ADR 0015).
       - run: bash packaging/use-snapshot.sh
-      - run: pacman -S --noconfirm --needed archiso base-devel rust git file libarchive
+      - run: pacman -S --noconfirm --needed archiso base-devel rust git file libarchive gnupg jq curl
+      # A release (v* tag) is signed by the repository key (ADR 0025): the
+      # medium manifest inside the ISO, and the ISO itself. A build by hand
+      # uses a throwaway key for the medium and is never signed or released.
+      - name: Import the signing key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: |
+          set -eu
+          bash packaging/import-signing-key.sh
+          . packaging/repo.conf
+          umask 077
+          gpg --batch --armor --export-secret-keys "$REPO_KEY_FPR" >"$RUNNER_TEMP/medium-key.gpg"
+          echo "SIMURVAN_MEDIUM_KEY=$RUNNER_TEMP/medium-key.gpg" >>"$GITHUB_ENV"
       - run: bash iso/build.sh --out out
+      - name: Forget the exported key
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        run: rm -f -- "$RUNNER_TEMP/medium-key.gpg"
+      - name: Sign the ISO
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          isos=(out/simurvan-*.iso)
+          [[ ${#isos[@]} -eq 1 ]] || { echo "::error::expected one ISO in out/, found ${#isos[@]}"; exit 1; }
+          bash packaging/release-iso.sh sign "${isos[0]}"
       - uses: actions/upload-artifact@v4
         with:
           name: simurvan-iso
           path: out/simurvan-*
           retention-days: 14
           compression-level: 0   # the ISO is already compressed
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/simurvan-*
+      # The ISO, its .sha256 and its .sig on the tag's release; nothing
+      # already there is ever replaced (packaging/release-iso.sh).
+      - name: Publish the release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          isos=(out/simurvan-*.iso)
+          bash packaging/release-iso.sh publish "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "${isos[0]}"

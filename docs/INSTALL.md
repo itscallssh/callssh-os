@@ -1,0 +1,66 @@
+# Getting and checking the ISO
+
+Every Simurvan release on https://github.com/simurlabs/os/releases has
+three files (ADR 0025):
+
+| File | What it is |
+| --- | --- |
+| `simurvan-YYYY.MM.DD-x86_64.iso` | the installer ISO |
+| `simurvan-YYYY.MM.DD-x86_64.iso.sha256` | its SHA-256 |
+| `simurvan-YYYY.MM.DD-x86_64.iso.sig` | its signature by Simurvan's release key |
+
+Check both before you write the ISO to a stick. The SHA-256 proves the
+download is complete; only the signature proves it is Simurvan's.
+
+## The release key
+
+```
+FEC6 E025 7688 FDFC 4673  6FAA 8313 8652 895D EFF6
+```
+
+The same key signs every Simurvan package (`packaging/repo.conf`). Its
+public half is `packaging/simurvan-keyring/simurvan.asc` in this
+repository. It expires on 2028-11-27; a new key is announced as
+`docs/KEY-ROTATION.md` describes.
+
+## Linux and macOS
+
+In the folder with the three files:
+
+```sh
+sha256sum -c simurvan-*.iso.sha256         # macOS: shasum -a 256 -c simurvan-*.iso.sha256
+curl -fsSLO https://raw.githubusercontent.com/simurlabs/os/main/packaging/simurvan-keyring/simurvan.asc
+gpg --show-keys --with-fingerprint simurvan.asc   # must print the fingerprint above
+gpg --import simurvan.asc
+gpg --verify simurvan-*.iso.sig simurvan-*.iso
+```
+
+Good when `sha256sum` prints `OK` and `gpg` prints `Good signature`
+with `Primary key fingerprint: FEC6 E025 7688 FDFC 4673  6FAA 8313 8652
+895D EFF6`. The key's name still reads `callssh OS packages`, the
+project's earlier name; the fingerprint is what counts. gpg's warning that the key "is not certified with a
+trusted signature" only means you have not signed the key yourself. Anything else, such as `BAD signature`,
+another fingerprint or a failed SHA-256: do not use the ISO, download it
+again.
+
+## Windows
+
+In PowerShell, in the folder with the three files:
+
+```powershell
+(Get-FileHash .\simurvan-*.iso -Algorithm SHA256).Hash.ToLower()
+Get-Content .\simurvan-*.iso.sha256
+```
+
+The two hashes must be the same. For the signature, install Gpg4win
+(https://gpg4win.org) and run the same `gpg` lines as on Linux.
+
+## On the stick
+
+Write the ISO as a whole-disk image (`dd`, or Rufus in DD mode; not
+Ventoy). When it boots, the live system checks every file of the stick
+against a manifest signed by the same key before any disk is touched; the
+installer's first screen shows the result, and *Install* waits for it. A
+damaged stick is named file by file: write the ISO to it again.
+
+Then follow `docs/FIRST-INSTALL.md`.

@@ -65,6 +65,22 @@ cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
 mkdir -p "$P/airootfs/etc/systemd/system"
 ln -sf /dev/null "$P/airootfs/etc/systemd/system/systemd-loop@.service"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
+# The live kernel binds its framebuffer console when the DRM driver loads,
+# not later (fbcon=nodefer). Arch's kernel defers fbcon's take-over until
+# something is drawn; on the live ISO that comes ~9 s later, as the root
+# login on tty1 starts, and udev's 90-vconsole.rules reruns
+# systemd-vconsole-setup right then: loadkeys meets tty1 mid-hangup and
+# fails with EIO, a red FAILED on every boot of a VM or a plain GPU. Bound
+# early, the console is set up once, before any getty exists. Every boot
+# entry archiso ships (systemd-boot, syslinux, GRUB, PXE) gets it.
+mapfile -t boot_cfgs < <(grep -rl --include='*.conf' --include='*.cfg' 'archisobasedir=' \
+    "$P/efiboot" "$P/syslinux" "$P/grub" 2>/dev/null)
+((${#boot_cfgs[@]})) || die "no archiso boot entries found under $P"
+sed -i -E '/archisobasedir=/{/(^|[[:space:]])fbcon=nodefer([[:space:]]|$)/!s/archisobasedir=/fbcon=nodefer archisobasedir=/}' \
+    "${boot_cfgs[@]}"
+if grep -h 'archisobasedir=' "${boot_cfgs[@]}" | grep -qvE '(^|[[:space:]])fbcon=nodefer[[:space:]]'; then
+    die "a boot entry is missing fbcon=nodefer"
+fi
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 
 S="$P/airootfs/usr/local/share/simurvan"

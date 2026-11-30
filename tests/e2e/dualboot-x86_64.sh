@@ -11,7 +11,11 @@
 # from Limine's menu. Windows' four partitions must be byte-identical
 # before and after.
 #
-#   tests/e2e/dualboot-x86_64.sh ISO WINDOWS_STANDIN_EFI WORK_DIR
+#   tests/e2e/dualboot-x86_64.sh ISO WINDOWS_STANDIN_EFI WORK_DIR [CANARY_POOL]
+#
+# With CANARY_POOL (tests/e2e/make_packages.py --no-qs) boot 1 also runs
+# two updates inside the encrypted root: one the health check must undo,
+# one it keeps.
 #
 # Needs qemu-system-x86 ovmf libarchive-tools gdisk dosfstools ntfs-3g
 # python3, sudo (loop devices) and /dev/kvm for a run of minutes. Never
@@ -23,6 +27,8 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ISO=$(realpath -- "${1:?ISO}")
 STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
 WORK=${3:?work dir}
+POOL=${4:-}
+[[ -z $POOL ]] || POOL=$(realpath -- "$POOL")
 TIMEOUT=${DUAL_E2E_TIMEOUT:-1200}  # the install, about 3 min with KVM
 # A boot from the disk takes about a minute: a stuck one ends here rather
 # than at the install's limit.
@@ -84,6 +90,11 @@ bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64
 install -m755 "$HERE/dual-live.sh" "$WORK/www/live.sh"
 install -m755 "$HERE/dual-guest.sh" "$WORK/www/dual-guest.sh"
 install -m644 "$HERE/dual-e2e.service" "$WORK/www/dual-e2e.service"
+mkdir -p -- "$WORK/www/pool"
+if [[ -n $POOL ]]; then
+    for v in 1 4 7; do cp -- "$POOL/e2e-canary-$v-1-any.pkg.tar.gz" "$WORK/www/pool/"; done
+fi
+(cd "$WORK/www/pool" && ls -1 >../pool.list)
 cat >"$WORK/www/dual-answers" <<ANS
 DISK=/dev/vda
 INSTALL=free

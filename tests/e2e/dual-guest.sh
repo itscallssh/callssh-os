@@ -10,8 +10,10 @@
 #
 #   boot 1  the passphrase opened the root; Simurvan's partitions are inside
 #           the gap and every other partition is there; Limine lists Windows
-#           (by its partition GUID) after Simurvan, 5 s menu; doctor; a
-#           snapshot, a change, and a rollback to the snapshot
+#           (by its partition GUID) after Simurvan, 5 s menu; doctor; when
+#           the runner gave canaries, an update the health check undoes
+#           (it deletes the initramfs) and one it keeps, inside the
+#           encrypted root; a snapshot, a change, and a rollback to it
 #   boot 2  the passphrase again; the change is gone (rolled back inside
 #           the encrypted root); Windows is booted once (LoaderEntryOneShot)
 #
@@ -55,6 +57,52 @@ root_on_luks() {
         cryptsetup status simurvan | grep -q 'type: *LUKS2'
 }
 
+POOL=/root/e2e/pool
+REPO=/srv/e2e
+sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
+canary() { pacman -Q e2e-canary 2>/dev/null | awk '{print $2}'; }
+publish() { # the [e2e] repository offers exactly this canary version
+    sleep 2
+    rm -f "$REPO"/*
+    cp "$POOL/e2e-canary-$1-1-any.pkg.tar.gz" "$REPO/"
+    repo-add -q "$REPO/e2e.db.tar.gz" "$REPO"/e2e-canary-*.pkg.tar.gz
+}
+
+# Update and undo inside the encrypted root (ADR 0024): pacman sees only
+# the test repository; then the real configuration comes back.
+updates_in_luks() {
+    ls "$POOL"/e2e-canary-1-1-any.pkg.tar.gz >/dev/null 2>&1 || return 0
+    cp /etc/pacman.conf /etc/pacman.conf.real
+    cat >/etc/pacman.conf <<'CONF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[e2e]
+SigLevel = Optional TrustAll
+Server = file:///srv/e2e
+CONF
+    mkdir -p "$REPO"
+    publish 1
+    pacman -Sy --noconfirm e2e-canary >>"$STATE/log" 2>&1 && simurvan boot backup >>"$STATE/log" 2>&1 &&
+        pass "canary 1 installed on the encrypted root" || fail "canary 1"
+    local o before
+    before=$(sha /boot/initramfs-linux.img)
+    publish 4
+    o=$(simurvan update -y 2>&1; echo "exit=$?")
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 1-1 ]] &&
+        [[ $(sha /boot/initramfs-linux.img) == "$before" ]] && root_on_luks &&
+        pass "an update that deleted the initramfs was undone inside LUKS, /boot restored" || fail "undo in LUKS" "$o"
+    publish 7
+    o=$(simurvan update -y 2>&1; echo "exit=$?")
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && [[ $(canary) == 7-1 ]] &&
+        pass "a good update kept inside LUKS" || fail "update in LUKS" "$o"
+    cp /etc/pacman.conf.real /etc/pacman.conf
+}
+
 stage1() {
     root_on_luks && pass "the root is the LUKS2 container, opened with the passphrase at boot" ||
         fail "encrypted root" "$(findmnt -n -o SOURCE /); $(cryptsetup status simurvan 2>&1)"
@@ -83,6 +131,7 @@ stage1() {
     ! grep -q '^\[FAIL\] \(root-fs\|rollback\|boot\)' <<<"$doc" &&
         grep -q '^\[ ok \] boot .*firmware entry in order.*this boot came through Limine' <<<"$doc" &&
         pass "doctor: root, rollback and boot checks pass on the encrypted root" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
+    updates_in_luks
     # A snapshot, a change after it, then a rollback to the snapshot.
     local n
     n=$(snapper -c root create -p -d "e2e before the change" 2>&1)

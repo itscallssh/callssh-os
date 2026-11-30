@@ -40,6 +40,11 @@ if ! printf '%s' "$pass" | cryptsetup open --key-file - "$root" simurvan-e2e ||
     poweroff
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
+# The canary packages for the updates inside the encrypted root, if any.
+mkdir -p /mnt/root/e2e/pool
+while read -r f; do
+    [[ -n $f ]] && curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/pool/$f"
+done < <(curl -fsS --retry 5 "$B/pool.list" 2>/dev/null)
 install -m755 /root/dual-guest.sh /mnt/root/e2e/dual-guest.sh
 install -m644 /root/dual-e2e.service /mnt/etc/systemd/system/dual-e2e.service
 ln -sf ../dual-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/dual-e2e.service

@@ -106,7 +106,7 @@ fi
 pw=$(sed -n 's/^PASSWORD=//p' /root/answers)
 host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
 t0=$(date +%s)
-on_tty2 /root/tui-2.err --no-reboot
+on_tty2 /root/tui-2.err
 tui "E2E-KEYS {ret}" 6
 # The disk of the cut-off run: its Simurvan partitions count as free space,
 # offered first; the whole disk ({down}) is what this run installs on. No
@@ -131,20 +131,12 @@ if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
     tui_postmortem /root/tui-2.err
     poweroff
 fi
-# The name's animation (any key skips it), then Enter to finish.
-tui "E2E-KEYS {ret}" 2
-tui "E2E-KEYS {ret}" 2
-for _ in $(seq 1 60); do pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break; sleep 1; done
-chvt 1
 secs=$(($(date +%s) - t0))
-if findmnt /mnt >/dev/null; then
-    say "FAIL the interface left /mnt mounted"
-else
-    say "PASS installed through the interface in ${secs}s, after the cut-off one"
-fi
-
-if ! { mount -o subvol=@ /dev/vda2 /mnt && mount -o subvol=@log /dev/vda2 /mnt/var/log; }; then
-    say "FAIL mount the installed system"
+# The installed system is still mounted at /mnt (with @log at /mnt/var/log)
+# while Done is on the screen: the test for its first boot goes in now,
+# because Enter unmounts it and restarts the machine, as a person sees it.
+if ! { findmnt -no FSROOT /mnt | grep -qx /@ && findmnt -no FSROOT /mnt/var/log | grep -qx /@log; }; then
+    say "FAIL the installed system is not mounted at /mnt on Done: $(findmnt -R /mnt | tr '\n' ' ')"
     poweroff
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
@@ -153,6 +145,14 @@ install -m644 /mnt/root/e2e/iso-e2e.service /mnt/etc/systemd/system/iso-e2e.serv
 ln -sf ../iso-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/iso-e2e.service
 echo "$secs" >/mnt/var/log/e2e/install-seconds
 sync
-umount -R /mnt
+say "PASS installed through the interface in ${secs}s, after the cut-off one"
+# The name's animation (any key skips it), then Enter: the installer
+# unmounts the new system and restarts the machine (QEMU -no-reboot ends
+# there; the runner checks the kernel said "reboot: Restarting system").
 say "INSTALL-DONE"
+tui "E2E-SHOT installer-10-enter-restarts" 1
+tui "E2E-KEYS {ret}" 2
+tui "E2E-KEYS {ret}" 2
+sleep 90
+say "FAIL Enter on Done did not restart the machine: $(tr '\n' ' ' </root/tui-2.err 2>/dev/null) $(findmnt -R /mnt | tr '\n' ' ')"
 poweroff

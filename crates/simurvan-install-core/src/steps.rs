@@ -56,10 +56,17 @@ pub enum Event {
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
-pub const BASE: [&str; 19] = [
+pub const BASE: [&str; 21] = [
     "base",
     "linux",
     "linux-firmware",
+    // Sound on most Intel laptops since 2019 (the SOF DSP): without it the
+    // kernel logs a missing firmware and there is no audio device.
+    "sof-firmware",
+    // The kernel's Wi-Fi regulatory database: without it every boot logs
+    // "failed to load regulatory.db" and Wi-Fi keeps the world's narrowest
+    // channel rules.
+    "wireless-regdb",
     "intel-ucode",
     "amd-ucode",
     "btrfs-progs",

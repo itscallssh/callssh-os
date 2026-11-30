@@ -30,7 +30,7 @@ tui "E2E-SHOT installer-4-look-again" 3
 # Back out: nothing may have been written (the disk still has no table).
 tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}" 2
 sleep 3
-pkill -x simurvan-installer 2>/dev/null || true
+pkill -f '^/usr/local/bin/simurvan-installer' 2>/dev/null || true
 chvt 1
 if [[ -z $(lsblk -no PTTYPE /dev/vda 2>/dev/null | tr -d '[:space:]') ]]; then
     say "PASS the guided installer wrote nothing to /dev/vda before the typed confirmation"
@@ -46,7 +46,7 @@ fi
 first=$!
 for _ in $(seq 1 900); do grep -q '\[7/12\] Install the base system' /root/first.log && break; sleep 1; done
 sleep 15
-pkill -KILL -x simurvan-installer; pkill -KILL -x pacstrap; pkill -KILL -x pacman
+pkill -KILL -f '^/usr/local/bin/simurvan-installer'; pkill -KILL -x pacstrap; pkill -KILL -x pacman
 wait "$first" 2>/dev/null
 if grep -q '\[7/12\] Install the base system' /root/first.log && ! grep -q 'Simurvan is installed' /root/first.log && findmnt /mnt >/dev/null; then
     say "PASS a first install was cut off during the base system, its mounts left behind"
@@ -69,7 +69,7 @@ tui "E2E-KEYS {ret}"
 tui "E2E-SHOT installer-5-installing" 25
 for _ in $(seq 1 2400); do
     [[ -e /mnt/var/lib/simurvan/installed ]] && break
-    pgrep -x simurvan-installer >/dev/null || break
+    pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break
     sleep 1
 done
 sleep 3
@@ -80,7 +80,7 @@ if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
     poweroff
 fi
 tui "E2E-KEYS {ret}" 2
-for _ in $(seq 1 60); do pgrep -x simurvan-installer >/dev/null || break; sleep 1; done
+for _ in $(seq 1 60); do pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break; sleep 1; done
 chvt 1
 secs=$(($(date +%s) - t0))
 if findmnt /mnt >/dev/null; then

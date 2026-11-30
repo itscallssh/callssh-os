@@ -13,8 +13,8 @@
 # the build makes a throwaway key that only this ISO trusts (development
 # and CI); the live system's check says which key signed.
 #
-# Needs: archiso, base-devel (makepkg), git, gnupg, libarchive (bsdtar), and
-# either cargo or --bin.
+# Needs: archiso (with squashfs-tools), base-devel (makepkg), git, gnupg,
+# libarchive (bsdtar), and either cargo or --bin.
 # Uses ~6 GB in the work dir.
 
 set -Eeuo pipefail
@@ -73,22 +73,38 @@ cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
 mkdir -p "$P/airootfs/etc/systemd/system"
 ln -sf /dev/null "$P/airootfs/etc/systemd/system/systemd-loop@.service"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
+# Simurvan's own boot entries (ADR 0026): releng's menus (Arch's names,
+# memtest, a 15 s wait) are dropped for iso/profile/efiboot and syslinux,
+# which start the default at once with Simurvan's boot screen.
+rm -rf -- "$P/efiboot" "$P/syslinux" "$P/grub"
+cp -r "$ROOT/iso/profile/efiboot" "$ROOT/iso/profile/syslinux" "$P/"
+mapfile -t boot_cfgs < <(grep -rl --include='*.conf' --include='*.cfg' 'archisobasedir=' "$P/efiboot" "$P/syslinux")
+((${#boot_cfgs[@]} == 3)) || die "expected 3 boot entries (UEFI x2, BIOS), found ${#boot_cfgs[@]}"
 # The live kernel binds its framebuffer console when the DRM driver loads,
 # not later (fbcon=nodefer). Arch's kernel defers fbcon's take-over until
 # something is drawn; on the live ISO that comes ~9 s later, as the root
 # login on tty1 starts, and udev's 90-vconsole.rules reruns
 # systemd-vconsole-setup right then: loadkeys meets tty1 mid-hangup and
 # fails with EIO, a red FAILED on every boot of a VM or a plain GPU. Bound
-# early, the console is set up once, before any getty exists. Every boot
-# entry archiso ships (systemd-boot, syslinux, GRUB, PXE) gets it.
-mapfile -t boot_cfgs < <(grep -rl --include='*.conf' --include='*.cfg' 'archisobasedir=' \
-    "$P/efiboot" "$P/syslinux" "$P/grub" 2>/dev/null)
-((${#boot_cfgs[@]})) || die "no archiso boot entries found under $P"
-sed -i -E '/archisobasedir=/{/(^|[[:space:]])fbcon=nodefer([[:space:]]|$)/!s/archisobasedir=/fbcon=nodefer archisobasedir=/}' \
-    "${boot_cfgs[@]}"
+# early, the console is set up once, before any getty exists. Every entry
+# has it.
 if grep -h 'archisobasedir=' "${boot_cfgs[@]}" | grep -qvE '(^|[[:space:]])fbcon=nodefer[[:space:]]'; then
     die "a boot entry is missing fbcon=nodefer"
 fi
+[[ $(grep -h 'archisobasedir=.* quiet splash ' "${boot_cfgs[@]}" | grep -c .) -eq 2 ]] ||
+    die "the main UEFI and BIOS entries must start quiet with the splash"
+if grep -rniE 'arch ?linux|install medium|memtest' "$P/efiboot" "$P/syslinux"; then
+    die "a boot entry still names Arch (ADR 0026)"
+fi
+# The boot screen on the live system: the installed system's theme, the
+# plymouth package, and its hook in the live initramfs right after udev.
+install -d "$P/airootfs/usr/share/plymouth/themes"
+cp -r "$ROOT/system/usr/share/plymouth/themes/simurvan" "$P/airootfs/usr/share/plymouth/themes/"
+grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x86_64"
+hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
+sed -i -E '/^HOOKS=/{/[( ]plymouth[ )]/!s/([( ])udev([ )])/\1udev plymouth\2/}' "$hooks_conf"
+grep -qE '^HOOKS=\(.*[( ]udev plymouth[ )]' "$hooks_conf" ||
+    die "cannot add plymouth after udev in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 # The medium check runs from boot (simurvan-medium-check.service).
 mkdir -p "$P/airootfs/etc/systemd/system/multi-user.target.wants"
@@ -228,6 +244,27 @@ install -d "$WORK/readback"
 bsdtar -xf "$iso" -C "$WORK/readback"
 "$INSTALLER" --medium-verify "$WORK/readback" "$P/airootfs/usr/local/share/simurvan/medium/key.gpg" ||
     die "the ISO does not pass its own medium check"
+# What the ISO shows while it starts (ADR 0026): Simurvan's entries, no
+# menu, and a live system that calls itself Simurvan with its boot screen.
+R=$WORK/readback
+[[ $(sed -n 's/^timeout[[:space:]]\{1,\}//p' "$R/loader/loader.conf") == 0 ]] ||
+    die "the ISO's systemd-boot shows a menu"
+grep -qx 'default 01-simurvan.conf' "$R/loader/loader.conf" || die "the ISO's default entry is not Simurvan's"
+[[ $(find "$R/loader/entries" -name '*.conf' -printf '%f\n' | sort | paste -sd' ') == "01-simurvan.conf 02-simurvan-speech.conf" ]] ||
+    die "the ISO's UEFI entries are not Simurvan's two: $(ls "$R/loader/entries")"
+if grep -rniE 'arch ?linux|install medium' "$R/loader" "$R/boot/syslinux"/*.cfg; then
+    die "the ISO's boot entries still name Arch"
+fi
+sfs=$R/arch/x86_64/airootfs.sfs
+live() { unsquashfs -cat "$sfs" "$1" 2>/dev/null; }
+live etc/os-release | grep -qx 'PRETTY_NAME="Simurvan"' || die "the live system's os-release is not Simurvan's (80-simurvan-live.hook)"
+live etc/issue | grep -q '^Simurvan ' || die "the live system's /etc/issue is not Simurvan's"
+live etc/hostname | grep -qx simurvan || die "the live system's host name is not simurvan"
+live etc/plymouth/plymouthd.conf | grep -qx 'Theme=simurvan' || die "the live system's boot screen is not Simurvan's"
+live usr/share/plymouth/themes/simurvan/simurvan.script | grep -q 'wordmark.png' || die "Simurvan's Plymouth theme is not on the live system"
+if live etc/pacman.d/hooks/80-simurvan-live.hook >/dev/null; then
+    die "the build-time hook 80-simurvan-live.hook was left on the live system"
+fi
 rm -rf -- "$WORK/readback"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"

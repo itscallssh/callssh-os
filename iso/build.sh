@@ -55,6 +55,15 @@ mkdir -p -- "$WORK"
 P="$WORK/profile"
 cp -r /usr/share/archiso/configs/releng "$P"
 cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
+# systemd 261/262 pulls in systemd-loop@ for a hybrid ISO booted as a CD
+# (sector size 2048 against the GPT's 512) and the unit fails, since
+# systemd-dissect --attach wants a root partition the ISO does not have:
+# a red FAILED on every DVD or VM-CD boot (systemd issue #43605, fixed by
+# --relax in v263). archiso mounts the medium itself and never uses that
+# loop device, so the live system does without it. Drop this once the
+# snapshot has systemd 263. USB sticks (512-byte sectors) never hit it.
+mkdir -p "$P/airootfs/etc/systemd/system"
+ln -sf /dev/null "$P/airootfs/etc/systemd/system/systemd-loop@.service"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 

@@ -283,18 +283,52 @@ pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
     }
 }
 
+/// The live system's own shutdown ramfs list (mkinitcpio's tmpfiles entry).
+const LIVE_SHUTDOWN_CONF: &str = "/run/initramfs/mkinitcpio-shutdown.conf";
+
+/// Runs `f` and then puts the live system's shutdown ramfs list back as it
+/// was, whatever `f` returned.
+///
+/// pacstrap and arch-chroot bind the live system's `/run` into the new
+/// system, so a package's tmpfiles entry installed there (plymouth's
+/// `HOOKS+=(plymouth-shutdown)`) lands in the live system's list. The live
+/// ISO has no such hook, and its poweroff after the install then failed
+/// with "Hook 'plymouth-shutdown' cannot be found".
+fn keeping_live_shutdown_conf<E: Exec, T>(m: &Machine<E>, f: impl FnOnce() -> T) -> T {
+    let p = m.path(LIVE_SHUTDOWN_CONF);
+    let before = std::fs::read(&p).ok();
+    let r = f();
+    let changed = before
+        .as_deref()
+        .is_some_and(|b| std::fs::read(&p).ok().as_deref() != Some(b));
+    if let (true, Some(b)) = (changed, before) {
+        // Best effort: the install's own result is what the user needs.
+        let _ = std::fs::write(&p, b);
+    }
+    r
+}
+
 /// Run the whole install. `progress` gets each step's start and end.
 ///
 /// # Errors
 ///
 /// Stops at the first failing step and names it. The disk is then in no
 /// state to boot: run the install again (the first step erases it).
+pub fn install<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    c: &Confirmed,
+    progress: &mut dyn FnMut(Event),
+) -> Result<(), Error> {
+    keeping_live_shutdown_conf(m, || install_steps(m, env, c, progress))
+}
+
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "the install reads top to bottom, one step after another"
 )]
-pub fn install<E: Exec>(
+fn install_steps<E: Exec>(
     m: &Machine<E>,
     env: &Env,
     c: &Confirmed,
@@ -1203,6 +1237,44 @@ mod install_tests {
                 "BootOrder: 0001\nBoot0001* UEFI QEMU HARDDISK\n",
             )
             .lenient()
+    }
+
+    #[test]
+    fn the_live_shutdown_ramfs_list_is_put_back_after_the_install_whatever_its_result() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        let p = t.path().join("run/initramfs/mkinitcpio-shutdown.conf");
+        let Some(d) = p.parent() else { return };
+        assert!(std::fs::create_dir_all(d).is_ok());
+        assert!(std::fs::write(&p, "HOOKS=(sd-shutdown)\n").is_ok());
+        let append = || {
+            let _ = std::fs::write(&p, "HOOKS=(sd-shutdown)\nHOOKS+=(plymouth-shutdown)\n");
+        };
+        let ok: Result<(), ()> = keeping_live_shutdown_conf(&m, || {
+            append();
+            Ok(())
+        });
+        assert!(ok.is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&p).ok().as_deref(),
+            Some("HOOKS=(sd-shutdown)\n")
+        );
+        let err: Result<(), ()> = keeping_live_shutdown_conf(&m, || {
+            append();
+            Err(())
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&p).ok().as_deref(),
+            Some("HOOKS=(sd-shutdown)\n")
+        );
+        // No list before (not a live system): nothing is created.
+        assert!(std::fs::remove_file(&p).is_ok());
+        keeping_live_shutdown_conf(&m, || ());
+        assert!(!p.exists());
     }
 
     #[test]

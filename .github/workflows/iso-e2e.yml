@@ -82,7 +82,7 @@ jobs:
       - name: Arch's linux, the snapshot's release and the one before
         run: tests/e2e/fetch-kernels.sh /tmp/pool
       - name: Run the test
-        run: tests/e2e/iso-x86_64.sh iso-out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
+        run: bash tests/e2e/iso-x86_64.sh iso-out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -135,7 +135,7 @@ jobs:
           path: iso-out
       - run: python3 tests/e2e/make_packages.py --no-qs /tmp/pool
       - name: Run the test
-        run: tests/e2e/dualboot-x86_64.sh iso-out/simurvan-*.iso /usr/share/efi-shell-x64/shellx64.efi /tmp/dual-e2e /tmp/pool
+        run: bash tests/e2e/dualboot-x86_64.sh iso-out/simurvan-*.iso /usr/share/efi-shell-x64/shellx64.efi /tmp/dual-e2e /tmp/pool
       - if: always()
         uses: actions/upload-artifact@v4
         with:

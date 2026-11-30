@@ -5,11 +5,15 @@
 //! simurvan-installer --no-reboot     the same, back to the shell when done
 //! simurvan-installer --answers FILE  unattended, from KEY=VALUE lines
 //! simurvan-installer --plan FILE     show what the answers would do, change nothing
+//! simurvan-installer --medium-check  check the boot medium (the simurvan-medium-check service)
+//! simurvan-installer --medium-manifest DIR         print the manifest of DIR (iso/build.sh)
+//! simurvan-installer --medium-verify DIR KEYRING   check DIR as a medium (iso/build.sh)
 //! ```
 
 mod tui;
 
 use simurvan_install_core::answers::Answers;
+use simurvan_install_core::medium::{self, Verdict};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::steps::{self, Env, Event};
 use simurvan_install_core::{disks, preflight};
@@ -30,14 +34,17 @@ fn main() -> ExitCode {
         ["--answers", f] => unattended(f, true),
         ["--plan", f] => unattended(f, false),
         ["--render", dir] => tui::render_all(std::path::Path::new(dir)),
+        ["--medium-check"] => medium_check(),
+        ["--medium-manifest", dir] => medium::write_manifest(Path::new(dir)).map(|t| print!("{t}")),
+        ["--medium-verify", dir, keyring] => medium_verify(dir, keyring),
         ["-h" | "--help"] => {
             println!(
-                "simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR]"
+                "simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR | --medium-check]"
             );
             Ok(())
         }
         _ => Err(
-            "usage: simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR]"
+            "usage: simurvan-installer [--no-reboot | --answers FILE | --plan FILE | --render DIR | --medium-check]"
                 .to_owned(),
         ),
     };
@@ -68,6 +75,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
             .join("; "));
     }
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    if install {
+        wait_for_medium(&m)?;
+    }
     let a = Answers::parse(&text).map_err(|e| format!("{file}: {e}"))?;
     a.check(Path::new("/usr/share/zoneinfo"))
         .map_err(|e| format!("{file}: {e}"))?;
@@ -107,6 +117,70 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
         " ok Simurvan is installed. Remove the USB stick (in the VM: eject the ISO) and reboot."
     );
     Ok(())
+}
+
+/// The `simurvan-medium-check` service (ADR 0025): check the medium,
+/// keeping the verdict in [`medium::STATE`] as it goes. Fails (the unit
+/// shows red) when the medium is not good.
+fn medium_check() -> Result<(), String> {
+    let m = Machine::system();
+    medium::publish(&m, &Verdict::Checking { done: 0, total: 0 })?;
+    let mut publish_err = None;
+    let v = medium::check(&m, &mut |p| {
+        if let Err(e) = medium::publish(&m, p) {
+            publish_err.get_or_insert(e);
+        }
+    });
+    medium::publish(&m, &v)?;
+    if let Some(e) = publish_err {
+        return Err(e);
+    }
+    println!("{}", v.summary());
+    if v.allows_install() {
+        Ok(())
+    } else {
+        Err(v.summary())
+    }
+}
+
+/// `iso/build.sh`, after the ISO is written: its tree, read back, checked
+/// as the live system will check it.
+fn medium_verify(dir: &str, keyring: &str) -> Result<(), String> {
+    let m = Machine::system();
+    let v = medium::check_at(&m, Path::new(dir), Path::new(keyring), &mut |_| {});
+    match v {
+        Verdict::Good { .. } => {
+            println!("{}", v.summary());
+            Ok(())
+        }
+        _ => Err(v.summary()),
+    }
+}
+
+/// An unattended install waits for the medium's verdict and begins only on
+/// a good one (ADR 0025).
+fn wait_for_medium(m: &Machine<simurvan_system::System>) -> Result<(), String> {
+    let since = std::time::Instant::now();
+    let mut shown = None;
+    loop {
+        let v = medium::observed(m, since);
+        if v.is_final() {
+            println!("==> {}", v.summary());
+            return if v.allows_install() {
+                Ok(())
+            } else {
+                Err(v.summary())
+            };
+        }
+        if let Verdict::Checking { done, total } = v {
+            let tenth = (total > 0).then(|| done.saturating_mul(10) / total);
+            if tenth != shown {
+                shown = tenth;
+                println!("==> {}", v.summary());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 /// Unmount the new system, after a last sync.

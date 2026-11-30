@@ -44,6 +44,20 @@ else
     journalctl -b -k -o short-monotonic --no-pager 2>&1 | tail -n 80
     journalctl -b -u systemd-udevd -o short-monotonic --no-pager 2>&1 | tail -n 20
 fi
+# The medium proved itself before anything is installed (ADR 0025): every
+# file against the signed manifest, read in the background from boot.
+for _ in $(seq 1 900); do
+    grep -qxE 'state=(good|bad|off|unavailable)' /run/simurvan/medium 2>/dev/null && break
+    sleep 1
+done
+medium=$(tr '\n' ' ' </run/simurvan/medium 2>&1)
+if grep -qx 'state=good' /run/simurvan/medium 2>/dev/null &&
+    [[ $(systemctl show -P Result simurvan-medium-check.service) == success ]]; then
+    say "PASS the install medium proved itself: $medium"
+else
+    say "FAIL the install medium check: $medium"
+    journalctl -b -u simurvan-medium-check.service --no-pager -o short-monotonic 2>&1 | tail -n 20
+fi
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
 curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }

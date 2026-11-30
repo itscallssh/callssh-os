@@ -6,7 +6,14 @@
 #   sudo iso/build.sh --bin PATH       use a prebuilt x86_64 `simurvan` binary
 #   sudo iso/build.sh --out DIR        put the ISO in DIR (default: ./out)
 #
-# Needs: archiso, base-devel (makepkg), git, and either cargo or --bin.
+# The medium proves itself (ADR 0025): the ISO carries simurvan/medium.sha256,
+# the SHA-256 of every other file on it, signed by the key in
+# SIMURVAN_MEDIUM_KEY (an armored secret key file). Without it the build
+# makes a throwaway key that only this ISO trusts (development and CI);
+# the live system's check says which key signed.
+#
+# Needs: archiso, base-devel (makepkg), git, gnupg, libarchive (bsdtar), and
+# either cargo or --bin.
 # Uses ~6 GB in the work dir.
 
 set -Eeuo pipefail
@@ -82,6 +89,31 @@ if grep -h 'archisobasedir=' "${boot_cfgs[@]}" | grep -qvE '(^|[[:space:]])fbcon
     die "a boot entry is missing fbcon=nodefer"
 fi
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
+# The medium check runs from boot (simurvan-medium-check.service).
+mkdir -p "$P/airootfs/etc/systemd/system/multi-user.target.wants"
+ln -sf ../simurvan-medium-check.service \
+    "$P/airootfs/etc/systemd/system/multi-user.target.wants/simurvan-medium-check.service"
+
+# The key the medium's manifest is signed with; the live system trusts only
+# its public half, inside the root image the manifest covers.
+MGPG=$WORK/medium-gnupg
+install -d -m700 "$MGPG"
+if [[ -n ${SIMURVAN_MEDIUM_KEY:-} ]]; then
+    gpg --homedir "$MGPG" --batch --quiet --import "$SIMURVAN_MEDIUM_KEY" ||
+        die "cannot import SIMURVAN_MEDIUM_KEY"
+    say "signing the medium with the key in SIMURVAN_MEDIUM_KEY"
+else
+    gpg --homedir "$MGPG" --batch --quiet --passphrase '' \
+        --quick-generate-key 'Simurvan medium (throwaway, this ISO only)' ed25519 sign never ||
+        die "cannot make a throwaway key for the medium"
+    say "signing the medium with a throwaway key (no SIMURVAN_MEDIUM_KEY)"
+fi
+mapfile -t mfprs < <(gpg --homedir "$MGPG" --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+MFPR=${mfprs[0]:-}
+[[ $MFPR =~ ^[0-9A-F]{40,64}$ ]] || die "no usable secret key for the medium"
+install -d "$P/airootfs/usr/local/share/simurvan/medium"
+gpg --homedir "$MGPG" --batch --export "$MFPR" >"$P/airootfs/usr/local/share/simurvan/medium/key.gpg"
+[[ -s $P/airootfs/usr/local/share/simurvan/medium/key.gpg ]] || die "cannot export the medium's public key"
 
 S="$P/airootfs/usr/local/share/simurvan"
 install -d "$S/packages" "$S/pkgs" "$S/rootfs"
@@ -152,12 +184,48 @@ mapfile -t iso_pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$P/packages.x86_
 ((${#iso_pkgs[@]})) || die "$P/packages.x86_64 lists no packages"
 bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
 
-say "running mkarchiso (this takes a while)"
-mkdir -p -- "$OUT"
+# Two passes of mkarchiso, so the manifest can cover the root image it
+# makes. mkarchiso runs each stage once and marks it done in its work
+# directory: the first pass is told the image stage is done and builds
+# everything up to it; the manifest of the ISO's tree goes in; the second
+# pass finds every other stage done and only writes the image.
+say "running mkarchiso, pass 1: the ISO's files (this takes a while)"
+mkdir -p -- "$OUT" "$WORK/work"
+touch -- "$WORK/work/iso._build_iso_image"
+mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
+T=$WORK/work/iso
+[[ -s $T/arch/x86_64/airootfs.sfs && -e $WORK/work/base._prepare_airootfs_image ]] ||
+    die "mkarchiso's first pass did not leave the ISO's tree in $T (did archiso change its stages?)"
+if find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -newer "$WORK/work/iso._build_iso_image" | grep -q .; then
+    die "mkarchiso's first pass wrote an ISO; it must stop before the image"
+fi
+
+say "writing the medium's manifest"
+install -d "$T/simurvan"
+rm -f -- "$T/simurvan/medium.sha256" "$T/simurvan/medium.sha256.sig"
+"$INSTALLER" --medium-manifest "$T" >"$WORK/medium.sha256"
+install -m644 "$WORK/medium.sha256" "$T/simurvan/medium.sha256"
+gpg --homedir "$MGPG" --batch --quiet --local-user "$MFPR" --detach-sign \
+    --output "$T/simurvan/medium.sha256.sig" "$T/simurvan/medium.sha256" ||
+    die "cannot sign the medium's manifest"
+gpgconf --homedir "$MGPG" --kill all 2>/dev/null || true
+say "$(wc -l <"$T/simurvan/medium.sha256") files, signed by $MFPR"
+
+say "running mkarchiso, pass 2: the image"
+rm -f -- "$WORK/work/iso._build_iso_image" "$WORK/work/build._build_buildmode_iso"
 mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
 
-iso=$(find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
-[[ -n $iso ]] || die "mkarchiso finished but no ISO was found in $OUT"
+iso=$(find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -newer "$WORK/medium.sha256" -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
+[[ -n $iso ]] || die "mkarchiso finished but no new ISO was found in $OUT"
+
+# The ISO, read back, passes the check the live system will run on it.
+say "checking the ISO as the live system will"
+rm -rf -- "$WORK/readback"
+install -d "$WORK/readback"
+bsdtar -xf "$iso" -C "$WORK/readback"
+"$INSTALLER" --medium-verify "$WORK/readback" "$P/airootfs/usr/local/share/simurvan/medium/key.gpg" ||
+    die "the ISO does not pass its own medium check"
+rm -rf -- "$WORK/readback"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"
 cat "$iso.sha256"

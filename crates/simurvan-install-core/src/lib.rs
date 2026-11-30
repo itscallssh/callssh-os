@@ -5,6 +5,8 @@
 //! * [`disks`]: the disks, and which of them may be erased: never the one
 //!   the ISO runs from, never one with a mounted, swap or device-mapper
 //!   partition, never one under [`disks::MIN_SIZE`].
+//! * [`medium`]: the boot medium proves itself against its signed
+//!   manifest before any disk is touched (ADR 0025).
 //! * [`answers`]: what the user chose, checked; read from the interface or
 //!   from an `--answers` file.
 //! * [`plan`]: everything that will happen, in words, and the only way to a
@@ -18,6 +20,7 @@
 
 pub mod answers;
 pub mod disks;
+pub mod medium;
 pub mod plan;
 pub mod preflight;
 pub mod regions;

@@ -371,6 +371,9 @@ stage1() {
     [[ -z $(efivar LoaderEntryDefault) ]] && pass "no default override after the install" || fail "default after install" "$(efivar LoaderEntryDefault)"
     simurvan_slots_ok && pass "both fallback slots hold the installed kernel, verified" || fail "slots" "$(ls -la /boot/simurvan/slot-* 2>&1)"
     [[ -f /var/lib/simurvan/installed ]] && pass "the installer verified the system before the reboot" || fail "installer marker"
+    # ADR 0025: what the system was installed from, and that it was good.
+    head -n1 /var/log/simurvan/medium.txt 2>/dev/null | grep -qx 'state=good' &&
+        pass "the install medium's good verdict went with the system" || fail "medium record" "$(cat /var/log/simurvan/medium.txt 2>&1)"
     doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&

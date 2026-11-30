@@ -411,16 +411,20 @@ fn collect<'a>(devs: &'a [Dev], out: &mut Vec<&'a Dev>) {
 }
 
 /// The whole disk the live ISO was started from: the parent of the device
-/// mounted at archiso's boot mount, if any (an ISO copied to RAM has none).
+/// mounted at archiso's boot mount, or, once archiso copied the ISO to RAM
+/// and unmounted it, the device its kernel command line names.
 pub fn boot_disk<E: Exec>(m: &Machine<E>) -> Option<String> {
-    let src = m
+    let mounted = m
         .exec
         .output("findmnt", &["-n", "-o", "SOURCE", "/run/archiso/bootmnt"])
-        .ok()?;
-    let src = src.trim();
-    if src.is_empty() {
-        return None;
-    }
+        .unwrap_or_default();
+    // After `copytoram` archiso unmounts the medium: it is still the disk
+    // the ISO runs from, found the way archiso found it (ADR 0025).
+    let src = match mounted.trim() {
+        "" => crate::medium::device(m)?.to_string_lossy().into_owned(),
+        s => s.to_owned(),
+    };
+    let src = src.as_str();
     let pk = m
         .exec
         .output("lsblk", &["-n", "-d", "-o", "PKNAME", src])
@@ -504,6 +508,41 @@ pub(crate) mod tests {
                     .as_deref()
                     .is_some_and(|r| r.contains("mounted at /run/archiso/bootmnt"))
         }));
+    }
+
+    #[test]
+    fn the_boot_disk_is_known_after_archiso_copied_the_iso_to_ram() {
+        use crate::fake::Script;
+        let Ok(t) = tempfile::tempdir() else { return };
+        let r = t.path();
+        assert!(std::fs::create_dir_all(r.join("dev/disk/by-uuid")).is_ok());
+        assert!(std::fs::create_dir_all(r.join("proc")).is_ok());
+        assert!(std::fs::write(r.join("dev/sda1"), "").is_ok());
+        assert!(std::os::unix::fs::symlink("../../sda1", r.join("dev/disk/by-uuid/U")).is_ok());
+        assert!(std::fs::write(r.join("proc/cmdline"), "archisosearchuuid=U\n").is_ok());
+        // Unmounted: findmnt finds nothing and fails.
+        let m = Machine {
+            root: r.to_path_buf(),
+            exec: Script::default()
+                .fail("findmnt -n -o SOURCE /run/archiso/bootmnt", "")
+                .ok("lsblk -n -d -o PKNAME /dev/sda1", "sda\n"),
+        };
+        assert_eq!(boot_disk(&m).as_deref(), Some("/dev/sda"));
+        // Mounted: the mount says which.
+        let m = Machine {
+            root: r.to_path_buf(),
+            exec: Script::default()
+                .ok("findmnt -n -o SOURCE /run/archiso/bootmnt", "/dev/sr0\n")
+                .ok("lsblk -n -d -o PKNAME /dev/sr0", "\n"),
+        };
+        assert_eq!(boot_disk(&m).as_deref(), Some("/dev/sr0"));
+        // Neither: no boot disk, nothing guessed.
+        assert!(std::fs::write(r.join("proc/cmdline"), "quiet\n").is_ok());
+        let m = Machine {
+            root: r.to_path_buf(),
+            exec: Script::default().fail("findmnt", ""),
+        };
+        assert_eq!(boot_disk(&m), None);
     }
 
     #[test]

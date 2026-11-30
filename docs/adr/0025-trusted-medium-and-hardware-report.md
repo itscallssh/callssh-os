@@ -1,6 +1,6 @@
 # 0025. A medium that proves itself, and a hardware report before the disk
 
-- Status: proposed
+- Status: accepted (2026-11-30, Saman)
 - Date: 2026-11-30
 - Amends: [0022](0022-native-installer.md) (the installer's first screen and
   its preflight)
@@ -41,6 +41,13 @@ What exists today:
    A *bad* verdict names the file and says "write the ISO to the stick
    again"; nothing is written to any disk. The verdict is kept in `/run`
    for the session and copied to the installed system's install log.
+   One file is not on the ISO byte for byte as built: xorriso writes an
+   El Torito boot information table (bytes 8 to 63) into the BIOS boot
+   image, `boot/syslinux/isolinux.bin`. Its manifest line is the SHA-256
+   of the file with those bytes zeroed, and the check proves the table
+   xorriso wrote: sector 16 for the primary volume descriptor, the file's
+   length, the checksum of every word after the table, and zeros where it
+   must have zeros. Only the image's own sector is taken as written.
 2. **Signed ISO releases.** Every ISO on a GitHub release has
    `<iso>.sha256` and a detached `<iso>.sig` by the same release key, and
    `docs/INSTALL.md` says how to check both. The publish step refuses an

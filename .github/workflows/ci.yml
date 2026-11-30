@@ -58,10 +58,13 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git lua python
+      - run: pacman -Syu --noconfirm --needed base-devel rust git lua python libisoburn syslinux libarchive gnupg
       - uses: actions/checkout@v4
       - run: cargo test --all --locked
-      - run: cargo build --locked -p simurvan-cli
+      - run: cargo build --locked -p simurvan-cli -p simurvan-installer
+      # The medium check (ADR 0025) on a real ISO made by xorriso as
+      # mkarchiso makes it, read back as iso/build.sh does.
+      - run: bash tests/medium_iso_test.sh
       # The Hyprland config against the 0.57.2 Lua API stubs, with every
       # theme rendered by the binary just built.
       - run: python3 tests/hypr_lua_check.py target/debug/simurvan

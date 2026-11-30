@@ -26,6 +26,17 @@ if [[ -z $failed ]]; then
 else
     say "FAIL units failed on the live ISO: $(tr '\n' ' ' <<<"$failed")"
     systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40
+    # Everything each failed unit and its children wrote (a helper's own
+    # error, such as loadkeys's, is not in the status lines), with the
+    # kernel's lines around it, on one monotonic clock.
+    while read -r unit _; do
+        [[ -n $unit ]] || continue
+        echo "--- journal of $unit"
+        journalctl -b -u "$unit" -o short-monotonic --no-pager 2>&1 | tail -n 60
+    done <<<"$failed"
+    echo "--- kernel and udev, last 80 lines"
+    journalctl -b -k -o short-monotonic --no-pager 2>&1 | tail -n 80
+    journalctl -b -u systemd-udevd -o short-monotonic --no-pager 2>&1 | tail -n 20
 fi
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers

@@ -56,7 +56,7 @@ pub enum Event {
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
-pub const BASE: [&str; 21] = [
+pub const BASE: [&str; 22] = [
     "base",
     "linux",
     "linux-firmware",
@@ -79,6 +79,8 @@ pub const BASE: [&str; 21] = [
     "sudo",
     "zram-generator",
     "pipewire",
+    // Real-time scheduling for PipeWire (no crackling under load).
+    "rtkit",
     "pipewire-alsa",
     "pipewire-pulse",
     "wireplumber",

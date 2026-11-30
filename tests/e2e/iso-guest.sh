@@ -292,6 +292,12 @@ login_screen() {
     fi
     { journalctl -b -u greetd --no-pager; journalctl -b -t simurvan-session --no-pager; } >>"$STATE/log" 2>&1
     pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
+    local gw
+    gw=$(journalctl -b "_UID=$(id -u greeter)" -p warning --no-pager -q 2>&1 | grep -E 'xdg-desktop-portal|wireplumber|pipewire' || true)
+    [[ -z $gw ]] && pass "the login screen started no portal and no sound server (nothing logged)" || fail "greeter services" "$gw"
+    for _ in $(seq 1 20); do pgrep -u saman -x wireplumber >/dev/null && break; sleep 1; done
+    pgrep -u saman -x wireplumber >/dev/null && pgrep -u saman -x pipewire >/dev/null &&
+        pass "saman's session has its sound server (PipeWire, WirePlumber)" || fail "sound server" "$(pgrep -a -u saman)"
 }
 
 # The first boot after the install, as the person sees it: nothing failed,
@@ -308,7 +314,11 @@ clean_boot() {
     failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
     [[ -z $failed ]] && pass "no unit failed on the installed system's first boot" ||
         fail "failed units" "$failed $(systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40)"
-    kerr=$(journalctl -b -k -p err --no-pager -q -o short-monotonic 2>&1)
+    # Known and harmless, kept out with the reason: the kernel says at error
+    # level that the CPU offers no Intel TDX (a host feature for confidential
+    # VMs) on every machine without it, this VM included.
+    kerr=$(journalctl -b -k -p err --no-pager -q -o short-monotonic 2>&1 |
+        grep -v -e 'virt/tdx: TDX not supported by the host platform' || true)
     [[ -z $kerr ]] && pass "the kernel logged no error (drivers, firmware, file systems)" ||
         fail "kernel errors" "$kerr"
     errs=$(journalctl -b -p err --no-pager -q -o short-monotonic _TRANSPORT=syslog + _TRANSPORT=journal + _TRANSPORT=stdout 2>&1 |

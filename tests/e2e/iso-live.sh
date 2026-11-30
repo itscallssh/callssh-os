@@ -18,6 +18,15 @@ if [[ $li == systemd-boot* && -n $sel ]]; then
 else
     say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
 fi
+# Nothing on the live system may fail to start (a red FAILED at boot).
+timeout 120 systemctl is-system-running --wait >/dev/null 2>&1
+failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
+if [[ -z $failed ]]; then
+    say "PASS no unit failed on the live ISO"
+else
+    say "FAIL units failed on the live ISO: $(tr '\n' ' ' <<<"$failed")"
+    systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40
+fi
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
 curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }

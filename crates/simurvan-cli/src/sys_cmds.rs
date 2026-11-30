@@ -251,6 +251,23 @@ pub fn boot_backup() -> ExitCode {
     }
 }
 
+pub fn limine_update() -> ExitCode {
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    match simurvan_system::limine::update_binary(&m) {
+        Ok(true) => {
+            println!(
+                "The new Limine is on the EFI partition; its removable copy follows after the next boot."
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(false) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
 pub fn boot_check() -> ExitCode {
     use simurvan_system::limine::{self, Check};
     let m = Machine::system();

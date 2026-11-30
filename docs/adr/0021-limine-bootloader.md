@@ -155,6 +155,16 @@ What Limine offers, from its own documentation (v12.x `CONFIG.md`,
   not remounted read-only after a FAT error, and enough free space for the
   next update's slot copy.
 
+## Amendment (2026-11-30): a corrupted kernel image never reaches a trial
+Limine 12.11.1 given a kernel image without the Linux boot signature
+stops at "PANIC: linux: Invalid kernel signature … Press a key to return
+to menu" and waits; no timeout brings it back (Limine probe). So a trial
+boot cannot be what catches a corrupted `vmlinuz`. The update's health
+check requires every kernel a Limine entry starts to carry the x86 boot
+protocol's `HdrS` at offset 0x202, and undoes the update otherwise, before
+any reboot (ISO E2E, check S). The one-shot is still consumed: a power
+cycle at that screen boots the default.
+
 ## Rollback
 Until migration ships, nothing changes on installed systems. After it, a
 machine can be moved back by reinstalling systemd-boot (`bootctl install`)

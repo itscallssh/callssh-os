@@ -112,6 +112,8 @@ case $step in
     1) setvar "$V/LoaderEntryOneShot-$BLI" probe-c yes ;;
     2) setvar "$V/LoaderEntryOneShot-$BLI" probe-broken yes ;;
     3) delvar "$V/LoaderEntryDefault-$BLI" ;;
+    4) setvar "$V/LoaderEntryDefault-$BLI" probe-b yes
+       setvar "$V/LoaderEntryOneShot-$BLI" probe-badkernel yes ;;
 esac
 setvar "$ST" $((step + 1)) no
 sync
@@ -121,6 +123,8 @@ INIT
 chmod 755 "$ir/init"
 (cd "$ir" && find . | cpio -o -H newc --quiet) | gzip -9 >"$W/initramfs.img"
 head -c 4096 /dev/urandom >"$W/broken.img"
+# A kernel image that is not one (a corrupted or half-written vmlinuz).
+head -c $((2 * 1024 * 1024)) /dev/urandom >"$W/badkernel"
 
 # The ESP: Limine at the removable path, the config in /limine (ADR 0021
 # decision 2: no limine.conf beside the binary), kernel and initramfs.
@@ -145,6 +149,12 @@ timeout: 0
     module_path: boot():/initramfs.img
     cmdline: console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=10 probe.entry=probe-c
 
+/probe-badkernel
+    protocol: linux
+    path: boot():/badkernel
+    module_path: boot():/initramfs.img
+    cmdline: console=ttyS0 probe.entry=probe-badkernel
+
 /probe-broken
     protocol: linux
     path: boot():/vmlinuz-linux
@@ -160,6 +170,7 @@ mcopy -i "$esp" "$W/limine.conf" ::/limine/limine.conf
 mcopy -i "$esp" "$vmlinuz" ::/vmlinuz-linux
 mcopy -i "$esp" "$W/initramfs.img" ::/initramfs.img
 mcopy -i "$esp" "$W/broken.img" ::/broken.img
+mcopy -i "$esp" "$W/badkernel" ::/badkernel
 disk=$W/disk.img
 rm -f "$disk"
 truncate -s 100M "$disk"
@@ -255,8 +266,39 @@ check "3: the one-shot was consumed by the failed trial" [ "$(field 3 oneshot)" 
 boot 4
 check "4: default deleted, entry 1 again" [ "$(field 4 entry)" = probe-a ]
 
+# A one-shot entry whose kernel is not a kernel: what Limine does with it
+# decides whether a trial of a corrupted vmlinuz comes back by itself.
+# Its outcome is recorded, never retried; the next boot must be the
+# default either way (the one-shot was consumed).
+say "badkernel: one-shot probe-badkernel, default probe-b"
+rm -f "$W/qmp.sock"
+t0=$SECONDS rc=0
+timeout 90 qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
+    -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
+    -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
+    -drive if=none,id=d0,file="$disk",format=raw -device ide-hd,drive=d0,bootindex=1 \
+    -display none -serial file:"$W/boot-badkernel.log" -monitor none -net none \
+    -qmp unix:"$W/qmp.sock",server=on,wait=off &
+qpid=$!
+for _ in $(seq 1 80); do kill -0 "$qpid" 2>/dev/null || break; sleep 1; done
+if kill -0 "$qpid" 2>/dev/null; then
+    python3 "$ROOT/tests/limine/qmp_screen.py" "$W/qmp.sock" "$W/boot-badkernel.ppm" || true
+fi
+wait "$qpid" || rc=$?
+tr -d '\r' <"$W/boot-badkernel.log" >"$W/boot-badkernel.txt"
+if ((rc == 124)); then
+    echo "OBSERVED badkernel: Limine did not go on by itself; still waiting after 90 s (screen saved)"
+else
+    echo "OBSERVED badkernel: QEMU ended by itself after $((SECONDS - t0)) s (exit $rc)"
+fi
+grep -avE '^\s*$' "$W/boot-badkernel.txt" | tail -n 15 | cut -c1-200
+check "badkernel: no kernel ran" bash -c "! grep -q '^PROBE step=' '$W/boot-badkernel.txt'"
+boot 5
+check "5: after the bad kernel's one-shot the default boots" [ "$(field 5 entry)" = probe-b ]
+check "5: the one-shot was consumed" [ "$(field 5 oneshot)" = none ]
+
 echo "hung boots retried: $HANGS"
-steps_in_order() { local n; for n in 0 1 2 3 4; do [ "$(field "$n" step)" = "$n" ] || return 1; done; }
+steps_in_order() { local n; for n in 0 1 2 3 4 5; do [ "$(field "$n" step)" = "$n" ] || return 1; done; }
 check "each boot ran its own step (no boot lost or repeated)" steps_in_order
 for f in "$W"/boot-[0-9t]*.txt; do [[ $f == *-qmp-* || $f == *-hang-* ]] && continue; echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5 || true; done
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

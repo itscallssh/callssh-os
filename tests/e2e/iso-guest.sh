@@ -476,6 +476,17 @@ stage5() {
         pass "N simurvan-boot-check confirmed the new initramfs: the normal entry is the default" || fail "N boot check" "$(journalctl -b -u simurvan-boot-check.service --no-pager | tail -n3)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.m") ]] && pass "N running the updated initramfs" || fail "N initramfs"
     refusals
+    # S. A corrupted kernel image (zeros, not empty): Limine would stop at
+    # "Invalid kernel signature" and wait for a key, so the health check
+    # must catch it and the update be undone before any reboot.
+    local ksha
+    ksha=$(sha /boot/vmlinuz-linux)
+    publish 9
+    o=$(out_of simurvan update -y)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q 'is not a Linux kernel image' <<<"$o" && [[ $(canary) == 6-1 ]] &&
+        [[ $(sha /boot/vmlinuz-linux) == "$ksha" && -z $(efivar LoaderEntryOneShot) ]] &&
+        pass "S a corrupted kernel image was caught and undone, /boot restored, no trial armed" || fail "S corrupted kernel" "$o"
     # Q. An update whose initramfs cannot boot, though the health check sees
     # a non-empty file: its trial boot panics (panic=10), and the firmware's
     # next boot must be the previous kernel's slot, with nobody's help.

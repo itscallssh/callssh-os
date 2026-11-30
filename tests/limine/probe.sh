@@ -174,15 +174,36 @@ file "$esp" || true
 
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
+# A boot that neither reached the probe nor panicked hit the time limit:
+# the VM hung (seen once on a CI runner: Limine said "Loading kernel" and
+# the serial line stayed silent for two minutes). That is the runner, not
+# Limine, so the boot runs again from the NVRAM it started with, and the
+# checks never read a boot shifted by one. Three hangs in a row fail.
+limit=60
+[[ $accel = tcg ]] && limit=300
+HANGS=0
 boot() { # boot N -> $W/boot-N.log
-    timeout 120 qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
-        -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
-        -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
-        -drive if=none,id=d0,file="$disk",format=raw -device ide-hd,drive=d0,bootindex=1 \
-        -display none -serial file:"$W/boot-$1.log" -monitor none -net none || true
-    tr -d '\r' <"$W/boot-$1.log" >"$W/boot-$1.txt"
+    local try rc
+    cp "$W/vars.fd" "$W/vars.pre"
+    for try in 1 2 3; do
+        rc=0
+        timeout "$limit" qemu-system-x86_64 -machine q35,accel=$accel -m 768 -smp 2 -no-reboot \
+            -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" \
+            -drive if=pflash,format=raw,unit=1,file="$W/vars.fd" \
+            -drive if=none,id=d0,file="$disk",format=raw -device ide-hd,drive=d0,bootindex=1 \
+            -display none -serial file:"$W/boot-$1.log" -monitor none -net none || rc=$?
+        tr -d '\r' <"$W/boot-$1.log" >"$W/boot-$1.txt"
+        if ((rc == 124)) && ! grep -aqE '^PROBE-DONE|Kernel panic' "$W/boot-$1.txt"; then
+            HANGS=$((HANGS + 1))
+            echo "--- boot $1 hung after ${limit}s (try $try); again from the same NVRAM"
+            grep -avE '^\s*$' "$W/boot-$1.txt" | tail -n 5 | cut -c1-200
+            cp "$W/vars.pre" "$W/vars.fd"
+            continue
+        fi
+        break
+    done
     # What the firmware, Limine and the kernel said, for the CI log.
-    echo "--- boot $1: $(wc -l <"$W/boot-$1.txt") lines"
+    echo "--- boot $1: $(wc -l <"$W/boot-$1.txt") lines, qemu exit $rc"
     grep -avE '^\s*$' "$W/boot-$1.txt" | tail -n 25 | cut -c1-200
 }
 line() { grep -m1 '^PROBE step=' "$W/boot-$1.txt" || true; }
@@ -206,6 +227,9 @@ check "3: the one-shot was consumed by the failed trial" [ "$(field 3 oneshot)" 
 boot 4
 check "4: default deleted, entry 1 again" [ "$(field 4 entry)" = probe-a ]
 
+echo "hung boots retried: $HANGS"
+steps_in_order() { local n; for n in 0 1 2 3 4; do [ "$(field "$n" step)" = "$n" ] || return 1; done; }
+check "each boot ran its own step (no boot lost or repeated)" steps_in_order
 for f in "$W"/boot-*.txt; do echo "--- $(basename "$f")"; grep -E '^PROBE|Kernel panic|limine|Limine' "$f" | head -5; done
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

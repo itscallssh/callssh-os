@@ -3,11 +3,17 @@
 
     python3 packaging/art/make-boot-art.py LIBRON_TTF OUT_DIR
 
+    python3 packaging/art/make-boot-art.py LIBRON_TTF OUT_DIR PLYMOUTH_DIR
+
 Writes OUT_DIR/limine.png: Limine's wallpaper, shown centered on the milk
 glaze backdrop (`backdrop: F6F3EC`). The menu's text sits in the upper part
-of the screen, so the name sits below the middle. The PNG is committed under
-system/usr/share/simurvan/boot/; run this again (with the Libron release
-iso/fetch-fonts.sh pins) only to change the art. Needs Pillow.
+of the screen, so the name sits below the middle. With PLYMOUTH_DIR, also
+the boot screen's images (ADR 0023 decision 5): the name in light ink, the
+turquoise light that moves through it, the thread under it, the passphrase
+prompt and its dots. Text is drawn here, not by Plymouth, so the boot
+screen needs no font in the initramfs. The PNGs are committed under
+system/; run this again (with the Libron release iso/fetch-fonts.sh pins)
+only to change the art. Needs Pillow.
 """
 import sys
 from pathlib import Path
@@ -55,10 +61,50 @@ def wallpaper(font_path: str) -> Image.Image:
     return img
 
 
+NIGHT_TEXT = (0xEE, 0xF1, 0xF8)
+NIGHT_SUB = (0xB6, 0xC0, 0xDC)
+NIGHT_FIRUZE = (0x4F, 0xD1, 0xC5)
+
+
+def text_image(font_path: str, size: int, text: str, colour) -> Image.Image:
+    font = ImageFont.truetype(font_path, size)
+    box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+    w, h = box[2] - box[0] + 8, box[3] - box[1] + 8
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((4 - box[0], 4 - box[1]), text, font=font, fill=colour + (255,))
+    return img
+
+
+def plymouth(font_path: str, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    text_image(font_path, 88, "Simurvan", NIGHT_TEXT).save(out / "wordmark.png", optimize=True)
+    # A soft turquoise light, brightest in the middle, gone at the edges.
+    glow = Image.new("RGBA", (220, 150), NIGHT_FIRUZE + (0,))
+    mask = Image.new("L", glow.size, 0)
+    ImageDraw.Draw(mask).ellipse((40, 30, 180, 120), fill=120)
+    glow.putalpha(mask.filter(ImageFilter.GaussianBlur(26)))
+    glow.save(out / "light.png", optimize=True)
+    thread = Image.new("RGBA", (420, 3), NIGHT_FIRUZE + (0,))
+    a = Image.new("L", thread.size, 0)
+    for x in range(420):
+        t = x / 419
+        v = int(255 * min(1.0, 4 * t, 4 * (1 - t)))
+        for y in range(3):
+            a.putpixel((x, y), v)
+    thread.putalpha(a)
+    thread.save(out / "thread.png", optimize=True)
+    text_image(font_path, 26, "Passphrase", NIGHT_SUB).save(out / "prompt.png", optimize=True)
+    dot = Image.new("RGBA", (14, 14), (0, 0, 0, 0))
+    ImageDraw.Draw(dot).ellipse((2, 2, 11, 11), fill=NIGHT_TEXT + (255,))
+    dot.save(out / "bullet.png", optimize=True)
+
+
 def main() -> None:
     font, out = sys.argv[1], Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     wallpaper(font).save(out / "limine.png", optimize=True)
+    if len(sys.argv) > 3:
+        plymouth(font, Path(sys.argv[3]))
 
 
 if __name__ == "__main__":

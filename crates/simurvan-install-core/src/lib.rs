@@ -9,6 +9,8 @@
 //!   from an `--answers` file.
 //! * [`plan`]: everything that will happen, in words, and the only way to a
 //!   [`plan::Confirmed`] plan: typing the disk's path back.
+//! * [`regions`]: time zones by country and console keymaps, as lists
+//!   with search (ADR 0024).
 //! * [`steps`]: the install itself, step by step through
 //!   [`simurvan_system::Exec`], so every step is tested against a script of
 //!   expected commands. Limine goes in through [`simurvan_system::limine`],
@@ -18,6 +20,7 @@ pub mod answers;
 pub mod disks;
 pub mod plan;
 pub mod preflight;
+pub mod regions;
 pub mod steps;
 
 #[cfg(test)]

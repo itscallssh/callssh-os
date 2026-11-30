@@ -17,6 +17,40 @@ pub struct Part {
     pub mountpoints: Vec<String>,
 }
 
+/// Unpartitioned space on a GPT disk, in sectors, aligned to 1 MiB
+/// (ADR 0023 decision 1). `end` is the last sector, inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    pub start: u64,
+    pub end: u64,
+    pub sector: u64,
+}
+
+impl Gap {
+    pub fn bytes(&self) -> u64 {
+        (self.end + 1 - self.start) * self.sector
+    }
+}
+
+/// A disk's partition table, as `sfdisk --json` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Table {
+    /// `gpt` or `dos`.
+    pub label: String,
+    pub sector: u64,
+    /// Free gaps, largest first, counting [`Table::reclaim`] as free.
+    pub gaps: Vec<Gap>,
+    /// Partition numbers in use (a new partition takes one that is not).
+    pub numbers: Vec<u32>,
+    /// Partitions an earlier, unfinished free-space install of Simurvan
+    /// made (named [`ESP_NAME`] or [`ROOT_NAME`]): reused, never others.
+    pub reclaim: Vec<u32>,
+}
+
+/// GPT names of the two partitions Simurvan makes.
+pub const ESP_NAME: &str = "Simurvan EFI";
+pub const ROOT_NAME: &str = "Simurvan";
+
 /// A whole disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
@@ -30,11 +64,48 @@ pub struct Disk {
     pub parts: Vec<Part>,
     /// Why it may not be installed to; `None` when it may.
     pub refused: Option<String>,
+    /// Its partition table, when it has one.
+    pub table: Option<Table>,
 }
 
 impl Disk {
     pub fn installable(&self) -> bool {
         self.refused.is_none()
+    }
+    /// The gap a free-space install would use, or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// Names why this disk cannot take a free-space install.
+    pub fn free_space(&self) -> Result<Gap, String> {
+        if let Some(r) = &self.refused {
+            return Err(r.clone());
+        }
+        let Some(t) = &self.table else {
+            return Err(if self.parts.is_empty() {
+                "the disk is empty, so all of it is used".into()
+            } else {
+                "its partition table could not be read".into()
+            });
+        };
+        if t.label != "gpt" {
+            return Err(format!(
+                "its partition table is {} (MBR); installing next to another system needs GPT",
+                t.label
+            ));
+        }
+        match t.gaps.first() {
+            Some(g) if g.bytes() >= MIN_SIZE => Ok(*g),
+            Some(g) => Err(format!(
+                "the largest free space is {} ({} needed): make room with the other system's own tools first",
+                human(g.bytes()),
+                human(MIN_SIZE)
+            )),
+            None => Err(format!(
+                "no free space ({} needed): make room with the other system's own tools first",
+                human(MIN_SIZE)
+            )),
+        }
     }
     /// `path  size  model`, one line.
     pub fn summary(&self) -> String {
@@ -114,7 +185,14 @@ fn clean(s: Option<String>) -> Option<String> {
 /// Fails when lsblk cannot run or its output cannot be read.
 pub fn discover<E: Exec>(m: &Machine<E>, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
     let out = m.exec.output("lsblk", &LSBLK)?;
-    parse(&out, boot_disk)
+    let mut disks = parse(&out, boot_disk)?;
+    for d in disks.iter_mut().filter(|d| d.installable()) {
+        // An empty disk has no table: sfdisk says so and fails.
+        if let Ok(json) = m.exec.output("sfdisk", &["--json", &d.path]) {
+            d.table = parse_table(&json, &d.path).ok();
+        }
+    }
+    Ok(disks)
 }
 
 /// [`discover`] from lsblk's JSON.
@@ -214,9 +292,103 @@ pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
             read_only: d.ro,
             parts,
             refused,
+            table: None,
         });
     }
     Ok(disks)
+}
+
+/// A disk's table from `sfdisk --json DISK`: its free gaps (1 MiB aligned,
+/// largest first) between the first and last usable sectors, the partition
+/// numbers in use, and Simurvan's own partitions from an earlier free-space
+/// install, which count as free.
+///
+/// # Errors
+///
+/// Fails when the JSON is not sfdisk's.
+pub fn parse_table(json: &str, disk: &str) -> Result<Table, Error> {
+    let bad = |why: &str| Error::Disk(format!("cannot read sfdisk's output for {disk}: {why}"));
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| bad(&e.to_string()))?;
+    let t = v
+        .get("partitiontable")
+        .ok_or_else(|| bad("no partitiontable"))?;
+    let num = |o: &serde_json::Value, k: &str| o.get(k).and_then(serde_json::Value::as_u64);
+    let label = t
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let sector = num(t, "sectorsize").unwrap_or(512).max(512);
+    let first = num(t, "firstlba").unwrap_or(2048);
+    let last = num(t, "lastlba").unwrap_or(0);
+    let mut used: Vec<(u64, u64)> = Vec::new();
+    let mut numbers = Vec::new();
+    let mut reclaim = Vec::new();
+    for p in t
+        .get("partitions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(start), Some(size)) = (num(p, "start"), num(p, "size")) else {
+            return Err(bad("a partition without start or size"));
+        };
+        let node = p
+            .get("node")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let n: u32 = node
+            .strip_prefix(disk)
+            .map(|r| r.trim_start_matches('p'))
+            .and_then(|r| r.parse().ok())
+            .ok_or_else(|| bad(&format!("cannot tell the number of {node}")))?;
+        numbers.push(n);
+        let name = p
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if label == "gpt" && (name == ESP_NAME || name == ROOT_NAME) {
+            reclaim.push(n);
+        } else {
+            used.push((start, start + size.saturating_sub(1)));
+        }
+    }
+    used.sort_unstable();
+    let align = (1u64 << 20) / sector;
+    let up = |x: u64| x.div_ceil(align) * align;
+    let mut gaps = Vec::new();
+    let mut cursor = first;
+    let mut push = |from: u64, to: u64| {
+        let s = up(from);
+        // The last sector of the last whole MiB before `to`.
+        let e = ((to + 1) / align * align).saturating_sub(1);
+        if e > s && e - s + 1 >= align {
+            gaps.push(Gap {
+                start: s,
+                end: e,
+                sector,
+            });
+        }
+    };
+    for (s, e) in &used {
+        if *s > cursor {
+            push(cursor, s - 1);
+        }
+        cursor = cursor.max(e + 1);
+    }
+    if last >= cursor {
+        push(cursor, last);
+    }
+    gaps.sort_by_key(|g| std::cmp::Reverse(g.bytes()));
+    numbers.sort_unstable();
+    reclaim.sort_unstable();
+    Ok(Table {
+        label,
+        sector,
+        gaps,
+        numbers,
+        reclaim,
+    })
 }
 
 fn find_named<'a>(devs: &'a mut [Dev], name: &str) -> Option<&'a mut Dev> {
@@ -262,7 +434,7 @@ pub fn boot_disk<E: Exec>(m: &Machine<E>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const JSON: &str = r#"{"blockdevices":[
@@ -357,5 +529,78 @@ mod tests {
                 .is_some_and(|r| r.contains("/dev/vda2 is mounted at /mnt")),
             "{d:?}"
         );
+    }
+
+    /// A Windows laptop: ESP, MSR, Windows, recovery at the end, 40 GiB
+    /// free after Windows was shrunk.
+    pub(crate) const WINDOWS_TABLE: &str = r#"{"partitiontable":{"label":"gpt","id":"X","device":"/dev/nvme0n1","unit":"sectors","firstlba":34,"lastlba":1000215182,"sectorsize":512,
+      "partitions":[
+        {"node":"/dev/nvme0n1p1","start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"0F6A1D7C-2B3E-4C5D-8E9F-0A1B2C3D4E5F","name":"EFI system partition"},
+        {"node":"/dev/nvme0n1p2","start":206848,"size":32768,"type":"E3C9E316-0B5C-4DB8-817D-F92DF00215AE","name":"Microsoft reserved partition"},
+        {"node":"/dev/nvme0n1p3","start":239616,"size":914284544,"type":"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7","name":"Basic data partition"},
+        {"node":"/dev/nvme0n1p4","start":998166528,"size":2048000,"type":"DE94BBA4-06D1-4D40-A16A-BFD50179D6AC","name":"Recovery"}
+      ]}}"#;
+
+    #[test]
+    fn free_gaps_are_found_aligned_and_largest_first() {
+        let t = parse_table(WINDOWS_TABLE, "/dev/nvme0n1");
+        assert!(t.is_ok(), "{t:?}");
+        let Ok(t) = t else { return };
+        assert_eq!(t.label, "gpt");
+        assert_eq!(t.numbers, [1, 2, 3, 4]);
+        assert_eq!(t.reclaim, [0u32; 0]);
+        let g = t.gaps[0];
+        // Between Windows (ends at 914524159) and recovery (998166528).
+        assert_eq!(g.start, 914_524_160);
+        assert_eq!(g.end, 998_166_527);
+        assert_eq!(g.start % 2048, 0);
+        assert_eq!((g.end + 1) % 2048, 0);
+        assert_eq!(human(g.bytes()), "39.9 GiB");
+        // The space after the recovery partition is under 1 MiB: no gap.
+        assert!(
+            t.gaps
+                .iter()
+                .all(|x| x.start < 998_166_528 || x.bytes() >= 1 << 20)
+        );
+    }
+
+    #[test]
+    fn an_unfinished_free_space_install_is_counted_as_free_again() {
+        let json = WINDOWS_TABLE.replace(
+            r#"{"node":"/dev/nvme0n1p4""#,
+            r#"{"node":"/dev/nvme0n1p5","start":914524160,"size":2097152,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","name":"Simurvan EFI"},
+        {"node":"/dev/nvme0n1p6","start":916621312,"size":81545216,"type":"4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709","name":"Simurvan"},
+        {"node":"/dev/nvme0n1p4""#,
+        );
+        let t = parse_table(&json, "/dev/nvme0n1").unwrap_or_default();
+        assert_eq!(t.reclaim, [5, 6]);
+        assert_eq!(
+            t.gaps.first().map(|g| (g.start, g.end)),
+            Some((914_524_160, 998_166_527))
+        );
+    }
+
+    #[test]
+    fn free_space_says_why_a_disk_cannot_take_it() {
+        let mut d = parse(JSON, Some("/dev/sda")).unwrap_or_default().remove(1);
+        assert!(
+            d.free_space()
+                .is_err_and(|e| e.contains("could not be read"))
+        );
+        d.table = parse_table(WINDOWS_TABLE, "/dev/nvme0n1").ok();
+        assert!(d.free_space().is_ok_and(|g| g.bytes() > MIN_SIZE));
+        let small = WINDOWS_TABLE.replace("914284544", "960000000");
+        d.table = parse_table(&small, "/dev/nvme0n1").ok();
+        assert!(
+            d.free_space()
+                .is_err_and(|e| e.contains("largest free space")),
+            "{:?}",
+            d.free_space()
+        );
+        if let Some(t) = d.table.as_mut() {
+            t.label = "dos".into();
+        }
+        assert!(d.free_space().is_err_and(|e| e.contains("MBR")));
+        assert!(parse_table("{}", "/dev/x").is_err());
     }
 }

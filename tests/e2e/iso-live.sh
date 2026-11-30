@@ -21,14 +21,24 @@ TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer &
 tui "E2E-SHOT installer-1-simurvan" 6
 tui "E2E-KEYS {ret}"
 tui "E2E-SHOT installer-2-where"
+# How: the one way for an empty disk, then encryption yes and a passphrase
+# (ADR 0023, 0024; every choice a list).
+tui "E2E-KEYS {ret}{ret}{down}{ret}"
+tui "E2E-KEYS walkthrough{ret}walkthrough"
+tui "E2E-SHOT installer-3-how" 3
 tui "E2E-KEYS {ret}"
-tui "E2E-KEYS saman{ret}pw{ret}pw{ret}"
-tui "E2E-SHOT installer-3-you" 3
-tui "E2E-KEYS {ret}{ret}{ret}"
+# You: the name suggests the user name.
+tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}pw{ret}"
+tui "E2E-SHOT installer-4-you" 3
+tui "E2E-KEYS {ret}"
+# Region: typing iran finds Tehran.
+tui "E2E-KEYS iran"
+tui "E2E-SHOT installer-5-region" 3
+tui "E2E-KEYS {ret}{ret}"
 tui "E2E-KEYS /dev/vd"
-tui "E2E-SHOT installer-4-look-again" 3
+tui "E2E-SHOT installer-6-look-again" 3
 # Back out: nothing may have been written (the disk still has no table).
-tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}" 2
+tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}" 2
 sleep 3
 pkill -f '^/usr/local/bin/simurvan-installer' 2>/dev/null || true
 chvt 1
@@ -61,24 +71,30 @@ host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
 t0=$(date +%s)
 TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer --no-reboot &
 tui "E2E-KEYS {ret}" 6
-tui "E2E-KEYS {ret}"
-tui "E2E-KEYS saman{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}{ret}{ret}"
+# The disk of the cut-off run: its Simurvan partitions count as free space,
+# offered first; the whole disk ({down}) is what this run installs on. No
+# encryption here (the dual-boot run encrypts).
+tui "E2E-KEYS {ret}{down}{ret}{ret}"
+tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
+tui "E2E-KEYS utc{ret}{ret}" 3
 tui "E2E-KEYS /dev/vda" 3
-tui "E2E-SHOT installer-4b-look-again-confirmed" 2
+tui "E2E-SHOT installer-7-look-again-confirmed" 2
 tui "E2E-KEYS {ret}"
-tui "E2E-SHOT installer-5-installing" 25
+tui "E2E-SHOT installer-8-installing" 25
 for _ in $(seq 1 2400); do
     [[ -e /mnt/var/lib/simurvan/installed ]] && break
     pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break
     sleep 1
 done
 sleep 3
-tui "E2E-SHOT installer-6-done" 1
+tui "E2E-SHOT installer-9-done" 4
 if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
-    tui "E2E-SHOT installer-6-stopped" 1
-    say "FAIL install through the interface (screen: installer-6-stopped.png)"
+    tui "E2E-SHOT installer-9-stopped" 1
+    say "FAIL install through the interface (screen: installer-9-stopped.png)"
     poweroff
 fi
+# The name's animation (any key skips it), then Enter to finish.
+tui "E2E-KEYS {ret}" 2
 tui "E2E-KEYS {ret}" 2
 for _ in $(seq 1 60); do pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break; sleep 1; done
 chvt 1

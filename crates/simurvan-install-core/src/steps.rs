@@ -3,7 +3,8 @@
 //! against a script. Each step can be run again from the start on the same
 //! disk: the first one erases it.
 
-use crate::plan::{Confirmed, SUBVOLUMES};
+use crate::disks::{ESP_NAME, ROOT_NAME};
+use crate::plan::{Confirmed, SUBVOLUMES, Target};
 use crate::{Error, step_err};
 use simurvan_system::limine::{self, KernelFiles};
 use simurvan_system::{Exec, Machine};
@@ -33,7 +34,7 @@ impl Default for Env {
 /// The steps, in order, as the interface lists them.
 pub const STEPS: [&str; 12] = [
     "Use Simurvan's snapshot of Arch",
-    "Erase the disk",
+    "Prepare the disk",
     "Partition",
     "Make the file systems",
     "Btrfs subvolumes",
@@ -55,7 +56,7 @@ pub enum Event {
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
-pub const BASE: [&str; 17] = [
+pub const BASE: [&str; 19] = [
     "base",
     "linux",
     "linux-firmware",
@@ -63,6 +64,8 @@ pub const BASE: [&str; 17] = [
     "amd-ucode",
     "btrfs-progs",
     "dosfstools",
+    "cryptsetup",
+    "plymouth",
     "limine",
     "efibootmgr",
     "networkmanager",
@@ -76,8 +79,33 @@ pub const BASE: [&str; 17] = [
 ];
 
 /// Kernel options beyond the root: a quiet boot to the login screen (ADR 0014).
-pub const QUIET: &str =
-    "quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0";
+pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0";
+
+/// The name the encrypted root is opened as (ADR 0024).
+pub const MAPPER: &str = "simurvan";
+
+/// The initramfs (ADR 0023 decision 5, ADR 0024 decision 4): mkinitcpio's
+/// systemd-based default with Plymouth, and `sd-encrypt` for an encrypted
+/// root. Written as a drop-in, so the package's own mkinitcpio.conf stays.
+pub fn hooks(encrypt: bool) -> String {
+    format!(
+        "# Written by simurvan-installer (ADR 0023, 0024).\nHOOKS=(base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block{} filesystems fsck)\n",
+        if encrypt { " sd-encrypt" } else { "" }
+    )
+}
+
+/// The kernel command line: the root by file system UUID, or the LUKS
+/// container opened by `sd-encrypt` (ADR 0024), asking again after a
+/// mistyped passphrase for as long as it takes (`tries=0`) instead of
+/// dropping to an emergency shell after three.
+pub fn cmdline(root_uuid: &str, luks_uuid: Option<&str>) -> String {
+    match luks_uuid {
+        Some(l) => format!(
+            "rd.luks.name={l}={MAPPER} rd.luks.options=tries=0 root=/dev/mapper/{MAPPER} rw rootflags=subvol=@ {QUIET}"
+        ),
+        None => format!("root=UUID={root_uuid} rw rootflags=subvol=@ {QUIET}"),
+    }
+}
 
 fn run<E: Exec>(
     m: &Machine<E>,
@@ -201,6 +229,37 @@ fn partitions<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(String, String), E
     }
 }
 
+/// The two partitions a free-space install made, by their GPT names: one
+/// of each, or the install stops before formatting anything.
+fn named_partitions<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(String, String), Error> {
+    let out = run(
+        m,
+        STEPS[2],
+        "lsblk",
+        &["-n", "-l", "-p", "-o", "PATH,TYPE,PARTLABEL", disk],
+    )?;
+    let find = |name: &str| -> Vec<String> {
+        out.lines()
+            .filter_map(|l| {
+                let mut w = l.splitn(3, char::is_whitespace);
+                let (p, t, label) = (w.next()?, w.next()?, w.next().unwrap_or("").trim());
+                (t == "part" && label == name).then(|| p.to_owned())
+            })
+            .collect()
+    };
+    match (find(ESP_NAME).as_slice(), find(ROOT_NAME).as_slice()) {
+        ([esp], [root]) => Ok((esp.clone(), root.clone())),
+        (e, r) => Err(Error::Step {
+            step: STEPS[2],
+            message: format!(
+                "{disk} should have one partition named `{ESP_NAME}` and one `{ROOT_NAME}`, it has {} and {}",
+                e.len(),
+                r.len()
+            ),
+        }),
+    }
+}
+
 /// Let go of what an earlier, interrupted run of the installer left in its
 /// own mount point: the gpg-agent pacstrap started for the new keyring, and
 /// the mounts under [`Env::mnt`] (lazily when a process still holds one).
@@ -218,6 +277,10 @@ pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
     if m.exec.output("umount", &["-R", mnt]).is_err() {
         let _ = m.exec.output("umount", &["-R", "-l", mnt]);
     }
+    // The encrypted root an interrupted run opened (ADR 0024).
+    if m.path(&format!("/dev/mapper/{MAPPER}")).exists() {
+        let _ = m.exec.output("cryptsetup", &["close", MAPPER]);
+    }
 }
 
 /// Run the whole install. `progress` gets each step's start and end.
@@ -228,6 +291,7 @@ pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
 /// state to boot: run the install again (the first step erases it).
 #[allow(
     clippy::too_many_lines,
+    clippy::many_single_char_names,
     reason = "the install reads top to bottom, one step after another"
 )]
 pub fn install<E: Exec>(
@@ -284,7 +348,9 @@ pub fn install<E: Exec>(
     );
     run(m, STEPS[0], "pacman", &["-Syy", "--noconfirm"])?;
 
-    // 1. Erase: nothing of the disk may be mounted (ours from an earlier run).
+    // 1. Nothing of the disk may be mounted (ours from an earlier run);
+    // the whole disk is erased, or only Simurvan's own partitions of an
+    // unfinished free-space install are removed (ADR 0023 decision 1).
     begin(1, progress);
     release_previous(m, env);
     let held = m
@@ -300,36 +366,82 @@ pub fn install<E: Exec>(
             ),
         });
     }
-    run(m, STEPS[1], "wipefs", &["-a", "-f", disk])?;
-    run(m, STEPS[1], "sgdisk", &["--zap-all", disk])?;
+    match &plan.target {
+        Target::Disk => {
+            run(m, STEPS[1], "wipefs", &["-a", "-f", disk])?;
+            run(m, STEPS[1], "sgdisk", &["--zap-all", disk])?;
+        }
+        Target::Free { reclaim, .. } => {
+            for n in reclaim {
+                run(m, STEPS[1], "sgdisk", &["-d", &n.to_string(), disk])?;
+            }
+        }
+    }
 
-    // 2. GPT: the EFI system partition, then btrfs on the rest.
+    // 2. GPT: the EFI system partition, then Simurvan's partition.
     begin(2, progress);
-    run(
-        m,
-        STEPS[2],
-        "sgdisk",
-        &[
-            "-n",
-            "1:1MiB:+1GiB",
-            "-t",
-            "1:ef00",
-            "-c",
-            "1:Simurvan EFI",
-            "-n",
-            "2:0:0",
-            "-t",
-            "2:8304",
-            "-c",
-            "2:Simurvan",
-            disk,
-        ],
-    )?;
-    run(m, STEPS[2], "partprobe", &[disk])?;
-    run(m, STEPS[2], "udevadm", &["settle"])?;
-    let (esp, root) = partitions(m, disk)?;
+    let (esp, root) = match &plan.target {
+        Target::Disk => {
+            run(
+                m,
+                STEPS[2],
+                "sgdisk",
+                &[
+                    "-n",
+                    "1:1MiB:+1GiB",
+                    "-t",
+                    "1:ef00",
+                    "-c",
+                    &format!("1:{ESP_NAME}"),
+                    "-n",
+                    "2:0:0",
+                    "-t",
+                    "2:8304",
+                    "-c",
+                    &format!("2:{ROOT_NAME}"),
+                    disk,
+                ],
+            )?;
+            run(m, STEPS[2], "partprobe", &[disk])?;
+            run(m, STEPS[2], "udevadm", &["settle"])?;
+            partitions(m, disk)?
+        }
+        Target::Free { gap, esp, root, .. } => {
+            let esp_end = gap.start + crate::plan::ESP_SIZE / gap.sector - 1;
+            if esp_end >= gap.end {
+                return Err(Error::Step {
+                    step: STEPS[2],
+                    message: "the free space is smaller than planned".into(),
+                });
+            }
+            run(
+                m,
+                STEPS[2],
+                "sgdisk",
+                &[
+                    "-n",
+                    &format!("{esp}:{}:{esp_end}", gap.start),
+                    "-t",
+                    &format!("{esp}:ef00"),
+                    "-c",
+                    &format!("{esp}:{ESP_NAME}"),
+                    "-n",
+                    &format!("{root}:{}:{}", esp_end + 1, gap.end),
+                    "-t",
+                    &format!("{root}:8304"),
+                    "-c",
+                    &format!("{root}:{ROOT_NAME}"),
+                    disk,
+                ],
+            )?;
+            run(m, STEPS[2], "partprobe", &[disk])?;
+            run(m, STEPS[2], "udevadm", &["settle"])?;
+            named_partitions(m, disk)?
+        }
+    };
 
-    // 3.
+    // 3. File systems; Simurvan's partition encrypted first when chosen
+    // (ADR 0024): the passphrase from a file in RAM, never a command line.
     begin(3, progress);
     run(
         m,
@@ -337,7 +449,51 @@ pub fn install<E: Exec>(
         "mkfs.fat",
         &["-F", "32", "-n", "SIMURVAN", &esp],
     )?;
-    run(m, STEPS[3], "mkfs.btrfs", &["-f", "-L", "simurvan", &root])?;
+    let root_part = root.clone();
+    let fs_dev = if a.encrypt {
+        let key = work.join("luks-key");
+        write_secret(&key, &a.passphrase).map_err(|e| Error::Step {
+            step: STEPS[3],
+            message: e,
+        })?;
+        let k = key.to_string_lossy().into_owned();
+        let r = run(
+            m,
+            STEPS[3],
+            "cryptsetup",
+            &[
+                "luksFormat",
+                "--type",
+                "luks2",
+                "--batch-mode",
+                "--label",
+                ROOT_NAME,
+                "--key-file",
+                &k,
+                &root,
+            ],
+        )
+        .and_then(|_| {
+            run(
+                m,
+                STEPS[3],
+                "cryptsetup",
+                &["open", "--key-file", &k, &root, MAPPER],
+            )
+        });
+        let _ = std::fs::remove_file(&key);
+        r?;
+        format!("/dev/mapper/{MAPPER}")
+    } else {
+        root.clone()
+    };
+    run(
+        m,
+        STEPS[3],
+        "mkfs.btrfs",
+        &["-f", "-L", "simurvan", &fs_dev],
+    )?;
+    let root = fs_dev;
 
     // 4. Subvolumes, mounted by name (a rolled-back @ is a new subvolume).
     begin(4, progress);
@@ -499,7 +655,22 @@ pub fn install<E: Exec>(
             "systemd-timesyncd.service",
         ],
     )?;
-    chroot(m, env, STEPS[7], &["mkinitcpio", "-P"])?;
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/mkinitcpio.conf.d/simurvan.conf",
+        &hooks(a.encrypt),
+    )?;
+    // Simurvan's boot screen (ADR 0023 decision 5): its theme comes with
+    // the simurvan package (step 9), so the initramfs is built after it.
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/plymouth/plymouthd.conf",
+        "[Daemon]\nTheme=simurvan\nShowDelay=0\n",
+    )?;
 
     // 8. The password is hashed from a file in RAM, never on the target.
     begin(8, progress);
@@ -530,6 +701,8 @@ pub fn install<E: Exec>(
             "wheel",
             "-s",
             "/bin/bash",
+            "-c",
+            a.fullname.trim(),
             &a.username,
         ],
     )?;
@@ -691,6 +864,9 @@ pub fn install<E: Exec>(
             "/usr/lib/simurvan/setup-user",
         ],
     )?;
+    // The initramfs, with the keymap, Plymouth and Simurvan's boot screen
+    // and, for an encrypted root, sd-encrypt (ADR 0023, 0024).
+    chroot(m, env, STEPS[9], &["mkinitcpio", "-P"])?;
 
     // 10. Limine (ADR 0021), through the same module update and doctor use.
     begin(10, progress);
@@ -707,7 +883,26 @@ pub fn install<E: Exec>(
             message: format!("no file system UUID on {root}"),
         });
     }
-    let cmdline = format!("root=UUID={uuid} rw rootflags=subvol=@ {QUIET}");
+    let luks = if a.encrypt {
+        let l = run(
+            m,
+            STEPS[10],
+            "blkid",
+            &["-s", "UUID", "-o", "value", &root_part],
+        )?
+        .trim()
+        .to_owned();
+        if l.is_empty() {
+            return Err(Error::Step {
+                step: STEPS[10],
+                message: format!("no LUKS UUID on {root_part}"),
+            });
+        }
+        Some(l)
+    } else {
+        None
+    };
+    let cmdline = cmdline(&uuid, luks.as_deref());
     // Other systems on the machine go into Limine's menu (ADR 0023); one
     // that cannot be looked into is left out, never a reason to stop.
     let own = m
@@ -724,7 +919,11 @@ pub fn install<E: Exec>(
             o.comment
         )));
     }
-    install_limine(&target, disk, "1", others, &cmdline).map_err(step_err(STEPS[10]))?;
+    let part = match &plan.target {
+        Target::Disk => "1".to_owned(),
+        Target::Free { esp, .. } => esp.to_string(),
+    };
+    install_limine(&target, disk, &part, others, &cmdline).map_err(step_err(STEPS[10]))?;
     // The first copy of the kernel files in @; the pacman hook keeps it current.
     chroot(m, env, STEPS[10], &["simurvan", "boot", "backup"])?;
 
@@ -1071,6 +1270,165 @@ mod install_tests {
         );
         assert_eq!(events.last(), Some(&Event::Done(11)));
         assert!(t.path().join("mnt/var/lib/simurvan/installed").exists());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one install, checked end to end")]
+    fn a_free_space_encrypted_install_writes_only_inside_the_gap() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let mut disks = crate::disks::parse(
+            r#"{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":512110190592,"model":"NVMe","serial":"S","tran":"nvme","rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],
+              "children":[{"path":"/dev/nvme0n1p1","type":"part","size":104857600,"fstype":"vfat","label":null,"mountpoints":[null]},
+                          {"path":"/dev/nvme0n1p3","type":"part","size":468113686528,"fstype":"ntfs","label":"Windows","mountpoints":[null]}]}]}"#,
+            None,
+        )
+        .unwrap_or_default();
+        disks[0].table =
+            crate::disks::parse_table(crate::disks::tests::WINDOWS_TABLE, "/dev/nvme0n1").ok();
+        let a = Answers {
+            disk: "/dev/nvme0n1".into(),
+            install: crate::answers::Install::Free,
+            encrypt: true,
+            passphrase: "correct horse battery".into(),
+            fullname: "Saman Shirdel".into(),
+            username: "saman".into(),
+            password: "secret".into(),
+            ..Answers::default()
+        };
+        let c = Plan::new(&disks, a).and_then(|p| p.confirm("/dev/nvme0n1"));
+        assert!(c.is_ok(), "{c:?}");
+        let Ok(c) = c else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default()
+                .ok(
+                    "bsdtar -xOf",
+                    "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
+                )
+                .ok(
+                    "lsblk -n -l -p -o PATH,TYPE,PARTLABEL /dev/nvme0n1",
+                    "/dev/nvme0n1 disk \n/dev/nvme0n1p1 part EFI system partition\n/dev/nvme0n1p2 part Microsoft reserved partition\n/dev/nvme0n1p3 part Basic data partition\n/dev/nvme0n1p4 part Recovery\n/dev/nvme0n1p5 part Simurvan EFI\n/dev/nvme0n1p6 part Simurvan\n",
+                )
+                .ok("genfstab", FSTAB)
+                .ok("openssl passwd -6", "$6$salt$hash\n")
+                .ok("blkid -s PARTUUID", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+                .ok("blkid -s UUID -o value /dev/mapper/simurvan", "fs-uuid\n")
+                .ok("blkid -s UUID -o value /dev/nvme0n1p6", "luks-uuid\n")
+                .ok("efibootmgr", "BootOrder: 0000\nBoot0000* Windows Boot Manager\n")
+                .lenient(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        let seen = m.exec.seen();
+        // Nothing erased; the two partitions inside the gap, numbers 5 and 6.
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.starts_with("wipefs") || c.contains("--zap-all")),
+            "{seen:?}"
+        );
+        assert!(seen.iter().any(|c| c
+            == "sgdisk -n 5:914524160:916621311 -t 5:ef00 -c 5:Simurvan EFI -n 6:916621312:998166527 -t 6:8304 -c 6:Simurvan /dev/nvme0n1"), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|c| c == "mkfs.fat -F 32 -n SIMURVAN /dev/nvme0n1p5")
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.starts_with("mkfs") && (c.contains("p1") || c.contains("p3")))
+        );
+        // LUKS2 from a key file that is gone afterwards; btrfs inside.
+        assert!(
+            seen.iter().any(|c| c.starts_with(
+                "cryptsetup luksFormat --type luks2 --batch-mode --label Simurvan --key-file "
+            ) && c.ends_with("/tmp/simurvan-install/luks-key /dev/nvme0n1p6"))
+        );
+        assert!(
+            seen.iter()
+                .any(|c| c.starts_with("cryptsetup open --key-file ")
+                    && c.ends_with("/tmp/simurvan-install/luks-key /dev/nvme0n1p6 simurvan"))
+        );
+        assert!(
+            seen.iter()
+                .any(|c| c == "mkfs.btrfs -f -L simurvan /dev/mapper/simurvan")
+        );
+        assert!(!t.path().join("tmp/simurvan-install/luks-key").exists());
+        for secret in ["correct horse", "secret"] {
+            assert!(
+                !seen.iter().any(|c| c.contains(secret)),
+                "{secret} reached a command line"
+            );
+        }
+        // The initramfs opens it, Limine boots it, the firmware entry is ours.
+        let hooks =
+            std::fs::read_to_string(t.path().join("mnt/etc/mkinitcpio.conf.d/simurvan.conf"))
+                .unwrap_or_default();
+        assert!(
+            hooks.contains("block sd-encrypt filesystems") && hooks.contains("systemd plymouth")
+        );
+        let tm = Machine {
+            root: t.path().join("mnt"),
+            exec: &m.exec,
+        };
+        let cfg = simurvan_system::limine::read_config(&tm);
+        assert!(cfg.as_ref().is_ok_and(|c| c.entries.iter().all(|e| e.cmdline.starts_with(
+            "rd.luks.name=luks-uuid=simurvan rd.luks.options=tries=0 root=/dev/mapper/simurvan rw rootflags=subvol=@ quiet splash"
+        ))), "{cfg:?}");
+        assert!(seen.iter().any(|c| c.starts_with(
+            "efibootmgr --create --disk /dev/nvme0n1 --part 5 --loader \\EFI\\simurvan\\BOOTX64.EFI"
+        )));
+        assert!(
+            seen.iter()
+                .any(|c| c.contains("useradd -m -G wheel -s /bin/bash -c Saman Shirdel saman"))
+        );
+    }
+
+    #[test]
+    fn an_unfinished_free_space_install_is_removed_before_the_new_one() {
+        let json = crate::disks::tests::WINDOWS_TABLE.replace(
+            r#"{"node":"/dev/nvme0n1p4""#,
+            r#"{"node":"/dev/nvme0n1p5","start":914524160,"size":2097152,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","name":"Simurvan EFI"},
+        {"node":"/dev/nvme0n1p4""#,
+        );
+        let mut disks = crate::disks::parse(
+            r#"{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":512110190592,"model":"NVMe","serial":"S","tran":"nvme","rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null]}]}"#,
+            None,
+        )
+        .unwrap_or_default();
+        disks[0].table = crate::disks::parse_table(&json, "/dev/nvme0n1").ok();
+        let a = Answers {
+            disk: "/dev/nvme0n1".into(),
+            install: crate::answers::Install::Free,
+            username: "saman".into(),
+            password: "x".into(),
+            ..Answers::default()
+        };
+        let p = Plan::new(&disks, a);
+        assert!(
+            matches!(&p, Ok(p) if matches!(&p.target, Target::Free { reclaim, esp: 5, root: 6, .. } if reclaim == &[5])),
+            "{p:?}"
+        );
+        let Ok(c) = p.and_then(|p| p.confirm("/dev/nvme0n1")) else {
+            return;
+        };
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default()
+                .ok("bsdtar -xOf", "Server = https://x/$repo/os/$arch\n")
+                .fail("lsblk -n -l -p -o PATH,TYPE,PARTLABEL", "gone")
+                .lenient(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        let seen = m.exec.seen();
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        assert!(pos("sgdisk -d 5 /dev/nvme0n1") < pos("sgdisk -n 5:"));
+        // The new partitions could not be found: stop before formatting.
+        assert!(matches!(r, Err(Error::Step { step, .. }) if step == STEPS[2]));
+        assert!(!seen.iter().any(|c| c.starts_with("mkfs")));
     }
 
     #[test]

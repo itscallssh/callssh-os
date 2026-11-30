@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# End-to-end test of dual boot and disk encryption (ADR 0023, 0024) on
+# x86_64 UEFI (QEMU + OVMF). A disk is laid out like a Windows laptop after
+# Windows was shrunk: an EFI system partition holding "Windows Boot
+# Manager" (a stand-in: the UEFI shell, whose startup.nsh prints a marker
+# and powers off), the MSR, an NTFS partition, a recovery partition at the
+# end, and free space between. The ISO installs Simurvan into the free
+# space, encrypted (unattended, INSTALL=free ENCRYPT=yes); dual-guest.sh
+# then checks the installed system over two boots (the passphrase typed at
+# Simurvan's boot screen each time), and a third boot chainloads Windows
+# from Limine's menu. Windows' four partitions must be byte-identical
+# before and after.
+#
+#   tests/e2e/dualboot-x86_64.sh ISO WINDOWS_STANDIN_EFI WORK_DIR
+#
+# Needs qemu-system-x86 ovmf libarchive-tools gdisk dosfstools ntfs-3g
+# python3, sudo (loop devices) and /dev/kvm for a run of minutes. Never
+# touches a real disk: the VM's disk is a file in WORK_DIR.
+
+set -Eeuo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ISO=$(realpath -- "${1:?ISO}")
+STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
+WORK=${3:?work dir}
+TIMEOUT=${DUAL_E2E_TIMEOUT:-3600}
+mkdir -p -- "$WORK"
+WORK=$(realpath -- "$WORK")
+# The passphrase, also the user's password: typed at the boot screen every
+# 15 s from 40 s on (Limine's 5 s menu is long gone by then, so no key
+# reaches its editor) until the guest's first line reaches the serial log.
+SECRET=simurvan-e2e
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+code=''
+for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd; do
+    [[ -f $c ]] && { code=$c; break; }
+done
+[[ -n $code ]] || die "no OVMF firmware found (install ovmf)"
+vars=${code/CODE/VARS}
+label=$(blkid -o value -s LABEL -- "$ISO")
+[[ -n $label ]] || die "cannot read the ISO label"
+
+# --- The Windows-like disk -------------------------------------------------
+disk=$WORK/disk.raw
+rm -f -- "$disk"
+truncate -s 40G "$disk"
+sgdisk -o \
+    -n 1:2048:+100M -t 1:ef00 -c 1:"EFI system partition" \
+    -n 2:0:+16M -t 2:0c01 -c 2:"Microsoft reserved partition" \
+    -n 3:0:+8G -t 3:0700 -c 3:"Basic data partition" \
+    -n 4:-600M:0 -t 4:2700 -c 4:"Recovery" "$disk" >/dev/null
+sgdisk -p "$disk"
+loop=$(sudo losetup -f --show -P "$disk")
+release() { sudo umount "$WORK/esp" 2>/dev/null || true; sudo losetup -d "$loop" 2>/dev/null || true; }
+trap release EXIT
+sudo mkfs.fat -F 32 -n SYSTEM "${loop}p1" >/dev/null
+sudo mkfs.ntfs -Q -q -L Windows "${loop}p3"
+sudo mkfs.ntfs -Q -q -L Recovery "${loop}p4"
+mkdir -p "$WORK/esp"
+sudo mount "${loop}p1" "$WORK/esp"
+sudo install -D -m644 "$STANDIN" "$WORK/esp/EFI/Microsoft/Boot/bootmgfw.efi"
+# The UEFI shell runs startup.nsh from its own directory first, then from
+# its search path: one copy beside it, one at the partition's root.
+for nsh in "$WORK/esp/EFI/Microsoft/Boot/startup.nsh" "$WORK/esp/startup.nsh"; do
+    printf 'echo WINDOWS-STANDIN-BOOTED\r\nreset -s\r\n' | sudo tee "$nsh" >/dev/null
+done
+sudo umount "$WORK/esp"
+windows_sums() { sudo sha256sum "${loop}p1" "${loop}p2" "${loop}p3" "${loop}p4" | awk '{print $1}'; }
+windows_sums >"$WORK/windows-before.sha256"
+sudo losetup -d "$loop"
+trap - EXIT
+say "Windows-like disk ready: ESP, MSR, NTFS, recovery; free space between"
+
+# --- Served to the live ISO ------------------------------------------------
+rm -rf -- "$WORK/www" "$WORK/iso"
+mkdir -p -- "$WORK/www" "$WORK/iso"
+bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
+install -m755 "$HERE/dual-live.sh" "$WORK/www/live.sh"
+install -m755 "$HERE/dual-guest.sh" "$WORK/www/dual-guest.sh"
+install -m644 "$HERE/dual-e2e.service" "$WORK/www/dual-e2e.service"
+cat >"$WORK/www/dual-answers" <<ANS
+DISK=/dev/vda
+INSTALL=free
+ENCRYPT=yes
+PASSPHRASE=$SECRET
+FULLNAME=Saman Shirdel
+USERNAME=saman
+PASSWORD=$SECRET
+HOSTNAME=simurvan-dual
+TIMEZONE=Asia/Tehran
+ERASE=/dev/vda
+ANS
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
+http_pid=$!
+trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+cp -- "$vars" "$WORK/vars.fd"
+
+accel=(-accel tcg -cpu max)
+if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+mkdir -p -- "$WORK/shots"
+vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
+    local name=$1 shooter
+    local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
+    shift
+    rm -f -- "$sock"
+    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-NEVER x &
+    shooter=$!
+    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+        -qmp "unix:$sock,server,nowait" \
+        -drive "if=pflash,format=raw,readonly=on,file=$code" \
+        -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
+        -drive "file=$disk,if=virtio,format=raw" \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+        -display none -serial "file:$log" -no-reboot "$@" || true
+    wait "$shooter" 2>/dev/null || true
+}
+
+say "installing into the free space, encrypted (serial log: $WORK/install.log)"
+vm install -cdrom "$ISO" \
+    -kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux" \
+    -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
+    -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"
+grep -a 'DUAL-E2E' "$WORK/install.log" || true
+grep -aq 'DUAL-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
+! grep -aq 'DUAL-E2E: FAIL' "$WORK/install.log" || die "a check on the live ISO failed"
+
+for n in 1 2; do
+    say "boot $n from the disk: the passphrase at Simurvan's boot screen (serial log: $WORK/boot$n.log)"
+    QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
+    grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
+done
+
+# Windows' partitions, untouched by the install, two boots and a rollback.
+loop=$(sudo losetup -f --show -P -r "$disk")
+windows_sums >"$WORK/windows-after.sha256"
+sudo losetup -d "$loop"
+if cmp -s "$WORK/windows-before.sha256" "$WORK/windows-after.sha256"; then
+    echo "E2E: PASS Windows' four partitions are byte-identical after the install and two boots" | tee -a "$WORK/host.log"
+else
+    echo "E2E: FAIL Windows' partitions changed" | tee -a "$WORK/host.log"
+    diff "$WORK/windows-before.sha256" "$WORK/windows-after.sha256" || true
+fi
+
+say "boot 3: Limine boots Windows once (serial log: $WORK/boot3.log)"
+vm boot3
+if grep -aq 'WINDOWS-STANDIN-BOOTED' "$WORK/boot3.log"; then
+    echo "E2E: PASS Limine chainloaded Windows Boot Manager from Windows' own partition" | tee -a "$WORK/host.log"
+else
+    echo "E2E: FAIL Windows did not boot from Limine's menu" | tee -a "$WORK/host.log"
+fi
+
+grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log "$WORK/host.log" | sed 's/^.*E2E: /E2E: /' || true
+if ! grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log || grep -aq 'E2E: FAIL' "$WORK/host.log"; then
+    for f in "$WORK"/install.log "$WORK"/boot*.log; do
+        [[ -f $f ]] || continue
+        printf '\n----- last lines of %s -----\n' "$f"
+        tail -n 100 -- "$f" | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'
+    done
+    exit 1
+fi
+say "dual boot and encryption: PASS"

@@ -194,13 +194,21 @@ next_boot() { # end this boot's stage; the runner boots the next one
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
 login_screen() {
     local gid i
-    grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet loglevel=3' /boot/limine/limine.conf &&
+    grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet splash loglevel=3' /boot/limine/limine.conf &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
     # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
     # partition, and the config written again unchanged (no other system).
     grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
         cmp -s /boot/limine/simurvan.png /usr/share/simurvan/boot/limine.png &&
         pass "Limine carries Simurvan's look and wallpaper" || fail "Limine look" "$(head -n 20 /boot/limine/limine.conf; ls -la /boot/limine)"
+    # ADR 0023 decision 5: Simurvan's boot screen is in the initramfs and
+    # asked for on the command line; decision 6: the person's name.
+    lsinitcpio /boot/initramfs-linux.img | grep -q 'usr/share/plymouth/themes/simurvan/simurvan.script' &&
+        grep -qw splash /proc/cmdline && grep -qx 'Theme=simurvan' /etc/plymouth/plymouthd.conf &&
+        pass "the boot screen is Simurvan's (Plymouth theme in the initramfs, splash)" ||
+        fail "boot screen" "$(lsinitcpio /boot/initramfs-linux.img | grep -c plymouth) $(cat /proc/cmdline)"
+    [[ $(getent passwd saman | cut -d: -f5) == "Saman Shirdel" ]] &&
+        pass "the user carries the person's name" || fail "full name" "$(getent passwd saman)"
     out=$(simurvan boot config 2>&1) && grep -q 'Unchanged: Limine.s menu: Simurvan only' <<<"$out" &&
         pass "simurvan boot config: Simurvan only, unchanged" || fail "simurvan boot config" "$out"
     fc-list ':family=Libron H' family | grep -q 'Libron H' &&

@@ -64,6 +64,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let a = Answers::parse(&text).map_err(|e| format!("{file}: {e}"))?;
     a.check(Path::new("/usr/share/zoneinfo"))
         .map_err(|e| format!("{file}: {e}"))?;
+    if install {
+        steps::release_previous(&m, &Env::default());
+    }
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let erase = a.erase.clone();

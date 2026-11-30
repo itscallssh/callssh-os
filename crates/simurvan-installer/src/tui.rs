@@ -597,6 +597,7 @@ fn set_palette(on: bool) {
 pub fn run() -> Result<(), String> {
     let m = Machine::system();
     let checks = preflight::checks(&m);
+    steps::release_previous(&m, &Env::default());
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let mut app = App::new(checks, found);

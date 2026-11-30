@@ -66,6 +66,21 @@ pub fn checks<E: Exec>(m: &Machine<E>) -> Vec<Check> {
                 })
                 .map(|k| k * 1024)
         });
+    // TLS to the download servers fails on a wrong clock, and file times
+    // in the new system come from it.
+    let sync = m
+        .exec
+        .output("timedatectl", &["show", "-p", "NTPSynchronized", "--value"])
+        .map(|s| s.trim() == "yes");
+    out.push(Check {
+        name: "clock",
+        ok: true,
+        detail: match sync {
+            Ok(true) => "set from the network (NTP)".into(),
+            Ok(false) => "not synchronised yet: if downloads fail with TLS errors, check the date (timedatectl)".into(),
+            Err(_) => "cannot ask timedatectl".into(),
+        },
+    });
     out.push(Check {
         name: "memory",
         ok: mem.is_some_and(|b| b >= MIN_MEMORY),

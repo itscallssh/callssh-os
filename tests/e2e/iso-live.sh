@@ -38,13 +38,28 @@ else
     say "FAIL the guided installer wrote to /dev/vda: $(lsblk -no PTTYPE /dev/vda)"
 fi
 
+# An install cut off half way (ADR 0022): stopped while pacstrap installs
+# the base system, mounts and pacstrap's gpg-agent left behind. The next
+# run must release them, offer the disk again and install from scratch.
+simurvan-install --answers /root/answers >/root/first.log 2>&1 &
+first=$!
+for _ in $(seq 1 900); do grep -q '\[7/12\] Install the base system' /root/first.log && break; sleep 1; done
+sleep 15
+pkill -KILL -x simurvan-installer; pkill -KILL -x pacstrap; pkill -KILL -x pacman
+wait "$first" 2>/dev/null
+if grep -q '\[7/12\] Install the base system' /root/first.log && ! grep -q 'Simurvan is installed' /root/first.log && findmnt /mnt >/dev/null; then
+    say "PASS a first install was cut off during the base system, its mounts left behind"
+else
+    say "FAIL cutting off the first install: $(tail -n 3 /root/first.log | tr '\n' ' ')"
+fi
+
 t0=$(date +%s)
 if ! simurvan-install --answers /root/answers; then
     say "FAIL install"
     poweroff
 fi
 secs=$(($(date +%s) - t0))
-say "PASS unattended install from the ISO in ${secs}s"
+say "PASS unattended install from the ISO in ${secs}s, after the cut-off one"
 
 if ! { mount -o subvol=@ /dev/vda2 /mnt && mount -o subvol=@log /dev/vda2 /mnt/var/log; }; then
     say "FAIL mount the installed system"

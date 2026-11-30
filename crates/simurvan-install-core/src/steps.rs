@@ -201,6 +201,25 @@ fn partitions<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(String, String), E
     }
 }
 
+/// Let go of what an earlier, interrupted run of the installer left in its
+/// own mount point: the gpg-agent pacstrap started for the new keyring, and
+/// the mounts under [`Env::mnt`] (lazily when a process still holds one).
+/// Run before the disks are read, so the disk of that run is offered again.
+/// Touches nothing outside the installer's mount point.
+pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
+    let mnt = env.mnt.as_str();
+    let _ = m.exec.output(
+        "pkill",
+        &[
+            "-f",
+            &format!("gpg-agent.*--homedir {mnt}/etc/pacman.d/gnupg"),
+        ],
+    );
+    if m.exec.output("umount", &["-R", mnt]).is_err() {
+        let _ = m.exec.output("umount", &["-R", "-l", mnt]);
+    }
+}
+
 /// Run the whole install. `progress` gets each step's start and end.
 ///
 /// # Errors
@@ -267,7 +286,20 @@ pub fn install<E: Exec>(
 
     // 1. Erase: nothing of the disk may be mounted (ours from an earlier run).
     begin(1, progress);
-    let _ = m.exec.output("umount", &["-R", mnt]);
+    release_previous(m, env);
+    let held = m
+        .exec
+        .output("lsblk", &["-n", "-l", "-p", "-o", "PATH,MOUNTPOINTS", disk])
+        .unwrap_or_default();
+    if let Some(l) = held.lines().find(|l| l.split_whitespace().nth(1).is_some()) {
+        return Err(Error::Step {
+            step: STEPS[1],
+            message: format!(
+                "still mounted: {} (close what uses it, or restart the ISO)",
+                l.trim()
+            ),
+        });
+    }
     run(m, STEPS[1], "wipefs", &["-a", "-f", disk])?;
     run(m, STEPS[1], "sgdisk", &["--zap-all", disk])?;
 
@@ -1053,5 +1085,42 @@ mod install_tests {
         let r = install(&m, &Env::default(), &c, &mut |_| {});
         assert!(matches!(&r, Err(Error::Step { step, .. }) if *step == STEPS[2]));
         assert!(!m.exec.seen().iter().any(|c| c.starts_with("mkfs")));
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_run_are_released_and_a_held_disk_refused() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let s = Script::default()
+            .ok("bsdtar -xOf", "Server = https://a/$repo\n")
+            .fail("umount -R /mnt", "target is busy")
+            .ok(
+                "lsblk -n -l -p -o PATH,MOUNTPOINTS /dev/vda",
+                "/dev/vda\n/dev/vda2 /srv/data\n",
+            )
+            .lenient();
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: s,
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Step { step, message }) if *step == STEPS[1] && message.contains("/srv/data")),
+            "{r:?}"
+        );
+        let seen = m.exec.seen();
+        assert!(
+            seen.iter()
+                .any(|c| c.starts_with("pkill -f gpg-agent.*--homedir /mnt/etc/pacman.d/gnupg"))
+        );
+        assert!(
+            seen.iter().any(|c| c == "umount -R -l /mnt"),
+            "no lazy unmount after a busy one"
+        );
+        assert!(
+            !seen.iter().any(|c| c.starts_with("wipefs")),
+            "erased a disk that is in use"
+        );
     }
 }

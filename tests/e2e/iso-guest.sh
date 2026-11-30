@@ -777,6 +777,18 @@ stage10() {
     [[ -n $slot_old && -e /usr/lib/modules/$OLD_REL/.simurvan-kept ]] &&
         pass "V slot $slot_old starts $OLD_REL, whose modules stay kept" || fail "V slot of the previous kernel" "$(ls -la /boot/simurvan/slot-*)"
     echo "$slot_old" >"$STATE/slot-old"
+    # The slot's initramfs must be the one built for its kernel.
+    local ik
+    ik=$(lsinitcpio -a "/boot/simurvan/slot-$slot_old/initramfs-linux.img" 2>/dev/null | sed -n 's/^.*[Kk]ernel: *//p' | head -n1)
+    [[ -n $slot_old && $ik == "$OLD_REL" ]] && pass "V slot $slot_old's initramfs was built for $OLD_REL" ||
+        fail "V slot initramfs" "kernel ${ik:-unknown}, slot kernel $OLD_REL"
+    # Boot 11 also writes Limine's and the kernel's own messages to the
+    # serial port, so a boot that ends before userspace still says why.
+    # Test-only: boot 12 puts the config back before anything checks it.
+    cp /boot/limine/limine.conf "$STATE/limine.conf"
+    sed -i -e '0,/^timeout:/s//serial: yes\n&/' -e 's/^\(    cmdline: .*\)$/\1 console=ttyS0,115200 loglevel=6/' /boot/limine/limine.conf &&
+        sync -f /boot/limine/limine.conf && grep -qx 'serial: yes' /boot/limine/limine.conf ||
+        fail "V serial log for boot 11" "$(head -n4 /boot/limine/limine.conf)"
     efivar_set LoaderEntryOneShot "simurvan-previous-$slot_old" ||
         fail "V one-shot to the previous kernel's slot" "$(efivar LoaderEntryOneShot)"
     next_boot 11
@@ -808,6 +820,8 @@ stage11() {
 stage12() {
     say "boot 12: the normal entry again"
     kernels
+    cp "$STATE/limine.conf" /boot/limine/limine.conf && sync -f /boot/limine/limine.conf ||
+        fail "X restore Limine's config" "$(ls -la "$STATE/limine.conf" 2>&1)"
     local d
     [[ $(efivar LoaderEntrySelected) == simurvan && $(uname -r) == "$NEW_REL" ]] &&
         pass "X the normal entry starts the new kernel ($NEW_REL)" || fail "X normal entry" "$(efivar LoaderEntrySelected) $(uname -r)"

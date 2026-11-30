@@ -55,6 +55,8 @@ tui "E2E-KEYS {ret}{ret}"
 tui "E2E-KEYS /dev/vd"
 tui "E2E-SHOT installer-6-look-again" 3
 # Back out: nothing may have been written (the disk still has no table).
+# More Esc than screens: the extra ones wait on tty2 and must not reach
+# the next run (the installer discards keys typed before it starts).
 tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}" 2
 sleep 3
 pkill -f '^/usr/local/bin/simurvan-installer' 2>/dev/null || true

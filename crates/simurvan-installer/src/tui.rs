@@ -1145,6 +1145,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     }));
     set_palette(true);
     crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    discard_typed_ahead();
     let mut out = std::io::stdout();
     let _ = crossterm::execute!(
         out,
@@ -1163,6 +1164,14 @@ pub fn run(reboot: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Keys that waited on this terminal before the interface was up (pressed
+/// while the ISO booted, or left over from an earlier run on the same
+/// console) are thrown away: a stray Esc in them would leave the installer
+/// at its first screen before anyone saw it.
+fn discard_typed_ahead() {
+    let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
 }
 
 /// The console as it was before [`run`]: cooked, main screen, cursor shown,

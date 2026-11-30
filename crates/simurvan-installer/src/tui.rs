@@ -20,6 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use simurvan_install_core::answers::{self, Answers, Install};
 use simurvan_install_core::disks::{self, Disk};
+use simurvan_install_core::medium::{self, Verdict};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::preflight::{self, Check};
 use simurvan_install_core::regions::{self, Zone};
@@ -177,6 +178,11 @@ pub struct App {
     /// Enter on a finished *Done* restarts the machine (not with
     /// `--no-reboot`, which only returns to the shell).
     pub reboot: bool,
+    /// The boot medium's check (ADR 0025), as the service last wrote it.
+    pub medium: Verdict,
+    /// An install confirmed while the medium was still being checked: it
+    /// begins on a good verdict and is dropped on any other.
+    pub pending: Option<simurvan_install_core::plan::Confirmed>,
 }
 
 impl App {
@@ -217,6 +223,8 @@ impl App {
             tick: 0,
             quit: false,
             reboot: true,
+            medium: Verdict::Checking { done: 0, total: 0 },
+            pending: None,
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
         let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
@@ -299,6 +307,25 @@ impl App {
             0 => answers::check_passphrase(&self.pass[0]),
             _ if self.pass[1] != self.pass[0] => Err("the two passphrases differ".into()),
             _ => Ok(()),
+        }
+    }
+
+    /// The medium's verdict changed (or not). Returns the install to start
+    /// when one was waiting for it and the verdict is good; a waiting
+    /// install is dropped, with the reason, on any other final verdict.
+    pub fn set_medium(&mut self, v: Verdict) -> Option<simurvan_install_core::plan::Confirmed> {
+        self.medium = v;
+        if self.pending.is_none() || !self.medium.is_final() {
+            return None;
+        }
+        let c = self.pending.take();
+        if self.medium.allows_install() {
+            self.screen = Screen::Installing;
+            self.error = None;
+            c
+        } else {
+            self.error = Some(self.medium.summary());
+            None
         }
     }
 
@@ -453,6 +480,12 @@ impl App {
                 _ => {}
             },
             Screen::Region => self.region_key(k.code),
+            // Any key but Enter takes back an install waiting for the
+            // medium's verdict.
+            Screen::Look if self.pending.is_some() && k.code != KeyCode::Enter => {
+                self.pending = None;
+                self.error = None;
+            }
             Screen::Look => match k.code {
                 KeyCode::Char(c) => self.typed.push(c),
                 KeyCode::Backspace => {
@@ -466,11 +499,17 @@ impl App {
                 KeyCode::Enter => {
                     let plan = self.plan.clone()?;
                     match plan.confirm(&self.typed) {
-                        Ok(c) => {
+                        // ADR 0025: only from a medium that proved itself.
+                        Ok(c) if self.medium.allows_install() => {
                             self.screen = Screen::Installing;
                             self.error = None;
                             return Some(c);
                         }
+                        Ok(c) if !self.medium.is_final() => {
+                            self.pending = Some(c);
+                            self.error = None;
+                        }
+                        Ok(_) => self.error = Some(self.medium.summary()),
                         Err(e) => self.error = Some(e.to_string()),
                     }
                 }
@@ -785,6 +824,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     Span::styled(c.detail.clone(), Style::default().fg(SUB)),
                 ]));
             }
+            lines.push(medium_line(&app.medium));
             "Simurvan"
         }
         Screen::Where => {
@@ -976,6 +1016,20 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ));
                 }
                 lines.push(Line::raw(""));
+                if app.pending.is_some() {
+                    lines.push(Line::styled(
+                        format!(
+                            "Confirmed. The install begins as soon as the medium is checked: {}",
+                            app.medium.summary()
+                        ),
+                        Style::default().fg(FIRUZE).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(hint("Any key but Enter takes it back."));
+                    lines.push(Line::raw(""));
+                } else if !app.medium.allows_install() {
+                    lines.push(medium_line(&app.medium));
+                    lines.push(Line::raw(""));
+                }
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!("Type {} to begin: ", p.disk.path),
@@ -1110,6 +1164,21 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     );
 }
 
+/// The medium's check as one line of *Simurvan*'s checks.
+fn medium_line(v: &Verdict) -> Line<'static> {
+    let (mark, col, detail) = match v {
+        Verdict::Good { .. } => ("  ok  ", OK, v.summary()),
+        Verdict::Off => ("  --  ", WARN, v.summary()),
+        Verdict::Checking { .. } => ("  ..  ", ACCENT, v.summary()),
+        Verdict::Bad { .. } | Verdict::Unavailable { .. } => ("  no  ", DANGER, v.summary()),
+    };
+    Line::from(vec![
+        Span::styled(mark, Style::default().fg(col).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{:<10}", "medium"), Style::default().fg(TEXT)),
+        Span::styled(detail, Style::default().fg(SUB)),
+    ])
+}
+
 fn centre(r: Rect, width: u16) -> Rect {
     let w = width.min(r.width);
     Rect {
@@ -1198,7 +1267,12 @@ fn restore_terminal() {
 
 fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Result<Event, Result<(), String>>>();
+    let m = Machine::system();
+    let since = std::time::Instant::now();
     loop {
+        if let Some(confirmed) = app.set_medium(medium::observed(&m, since)) {
+            start_install(&tx, confirmed);
+        }
         term.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
         while let Ok(msg) = rx.try_recv() {
             match msg {
@@ -1222,15 +1296,7 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             if let Ev::Key(k) = event::read().map_err(|e| e.to_string())?
                 && let Some(confirmed) = app.key(k)
             {
-                let tx = tx.clone();
-                std::thread::spawn(move || {
-                    let m = Machine::system();
-                    let txe = tx.clone();
-                    let r = steps::install(&m, &Env::default(), &confirmed, &mut |e| {
-                        let _ = txe.send(Ok(e));
-                    });
-                    let _ = tx.send(Err(r.map_err(|e| e.to_string())));
-                });
+                start_install(&tx, confirmed);
             }
         } else {
             app.tick = app.tick.wrapping_add(1);
@@ -1239,6 +1305,21 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             }
         }
     }
+}
+
+type Progress = mpsc::Sender<Result<Event, Result<(), String>>>;
+
+/// The install, in its own thread, reporting to the event loop.
+fn start_install(tx: &Progress, confirmed: simurvan_install_core::plan::Confirmed) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let m = Machine::system();
+        let txe = tx.clone();
+        let r = steps::install(&m, &Env::default(), &confirmed, &mut |e| {
+            let _ = txe.send(Ok(e));
+        });
+        let _ = tx.send(Err(r.map_err(|e| e.to_string())));
+    });
 }
 
 /// Every screen with example data, as text, into `dir` (`--render DIR`):
@@ -1303,7 +1384,15 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
         std::fs::write(dir.join(format!("{name}.txt")), render_text(a, 100, 34))
             .map_err(|e| e.to_string())
     };
+    a.medium = Verdict::Checking {
+        done: 512 << 20,
+        total: 1_300 << 20,
+    };
     shot("1-simurvan", &a)?;
+    a.medium = Verdict::Good {
+        key: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
+        files: 31,
+    };
     a.screen = Screen::Where;
     shot("2-where", &a)?;
     a.enter_how();
@@ -1489,7 +1578,19 @@ mod tests {
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert!(a.error.is_some());
         typ(&mut a, "a");
-        let c = a.key(key(KeyCode::Enter));
+        // ADR 0025: the medium is still being checked, so the confirmed
+        // install waits for its verdict; a good one starts it.
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert!(a.pending.is_some() && a.screen == Screen::Look);
+        assert!(render_text(&a, 100, 40).contains("begins as soon as the medium is checked"));
+        assert!(
+            a.set_medium(Verdict::Checking { done: 1, total: 2 })
+                .is_none()
+        );
+        let c = a.set_medium(Verdict::Good {
+            key: "F".repeat(40),
+            files: 3,
+        });
         assert!(c.is_some(), "not confirmed");
         let Some(c) = c else { return };
         let ans = &c.plan().answers;
@@ -1504,6 +1605,90 @@ mod tests {
         );
         assert!(ans.encrypt && ans.passphrase == "short-enough");
         assert_eq!(a.screen, Screen::Installing);
+    }
+
+    /// The app on *Look again* with the disk's path typed back.
+    fn at_look(t: &Path) -> App {
+        let mut a = app(t);
+        a.set_regions(zones(), vec!["us".into()]);
+        a.you = [
+            "Saman".into(),
+            "saman".into(),
+            "pw".into(),
+            "pw".into(),
+            "simurvan".into(),
+        ];
+        a.disk = 1;
+        a.enter_how();
+        a.plan = Plan::new(&a.disks, a.answers()).ok();
+        a.screen = Screen::Look;
+        a.typed = "/dev/vda".into();
+        a
+    }
+
+    #[test]
+    fn a_medium_that_did_not_prove_itself_never_starts_the_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let bad = Verdict::Bad {
+            file: medium::ROOT_IMAGE.into(),
+            detail: "is not as built (its SHA-256 differs)".into(),
+        };
+        // Bad before Enter: refused, with the file named.
+        let mut a = at_look(t.path());
+        assert!(a.set_medium(bad.clone()).is_none());
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.screen, Screen::Look);
+        assert!(a.pending.is_none());
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("airootfs.sfs"))
+        );
+        assert!(render_text(&a, 100, 40).contains("Write the ISO to the stick again"));
+        // Bad after Enter: the waiting install is dropped.
+        let mut a = at_look(t.path());
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert!(a.pending.is_some());
+        assert!(a.set_medium(bad).is_none());
+        assert!(a.pending.is_none() && a.screen == Screen::Look);
+        assert!(a.error.is_some());
+        // Unavailable: the same.
+        let mut a = at_look(t.path());
+        let _ = a.set_medium(Verdict::Unavailable { detail: "x".into() });
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert!(a.pending.is_none() && a.screen == Screen::Look);
+        // A key other than Enter takes a waiting install back.
+        let mut a = at_look(t.path());
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        let _ = a.key(key(KeyCode::Esc));
+        assert!(a.pending.is_none() && a.screen == Screen::Look);
+        assert!(a.set_medium(Verdict::Off).is_none(), "nothing was waiting");
+        // Good, or off by the command line: Enter starts at once.
+        for v in [
+            Verdict::Off,
+            Verdict::Good {
+                key: "F".repeat(40),
+                files: 1,
+            },
+        ] {
+            let mut a = at_look(t.path());
+            let _ = a.set_medium(v);
+            assert!(a.key(key(KeyCode::Enter)).is_some());
+            assert_eq!(a.screen, Screen::Installing);
+        }
+    }
+
+    #[test]
+    fn the_first_screen_shows_the_medium_check() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = app(t.path());
+        let _ = a.set_medium(Verdict::Checking { done: 1, total: 4 });
+        assert!(render_text(&a, 100, 34).contains("checking the install medium: 25%"));
+        let _ = a.set_medium(Verdict::Good {
+            key: "AB".repeat(20),
+            files: 9,
+        });
+        assert!(render_text(&a, 100, 34).contains("as built: 9 files, signed by ABABABABABABABAB"));
     }
 
     #[test]

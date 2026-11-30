@@ -123,7 +123,6 @@ head -c 4096 /dev/urandom >"$W/broken.img"
 # decision 2: no limine.conf beside the binary), kernel and initramfs.
 cat >"$W/limine.conf" <<'CONF'
 timeout: 0
-serial: yes
 
 /probe-a
     protocol: linux
@@ -174,6 +173,10 @@ file "$esp" || true
 
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
+# No `serial: yes` in limine.conf: with it, boots hung in Limine's own
+# serial output ("linux: Loading k" and silence) 5 times in one CI run;
+# the product's config has no serial either. The kernel's console=ttyS0
+# carries everything the checks read.
 # A boot that neither reached the probe nor panicked hit the time limit:
 # the VM hung (seen once on a CI runner: Limine said "Loading kernel" and
 # the serial line stayed silent for two minutes). That is the runner, not

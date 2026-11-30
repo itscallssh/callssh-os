@@ -171,7 +171,10 @@ awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_arc
     { print }
     END { if (a64 && !done) printf "\n%s", block }
 ' "$CONF" >"$tmp"
-if cmp -s -- "$tmp" "$CONF"; then
+# Compared with sha256sum (coreutils, in base), not cmp (diffutils, which
+# a minimal system may not have: the aarch64 E2E root printed
+# "cmp: command not found" and rewrote an unchanged file).
+if [[ $(sha256sum <"$tmp") == "$(sha256sum <"$CONF")" ]]; then
     rm -f -- "$tmp"
     trap - EXIT
     printf 'pacman-repo: %s already up to date ([%s] %s, %s); unchanged\n' "$CONF" "$REPO_NAME" "$CHANNEL" "$(base_from)"

@@ -76,9 +76,15 @@ jobs:
           # aarch64-publish only publishes after the merge: nothing to sync
           # against yet (the aarch64 base job checked the copy itself).
           . packaging/repo.conf
-          tag=$(bash packaging/aarch64-snapshot.sh tag core)
-          if ! curl -fsSL -o /dev/null "$REPO_URL/$tag/simurvan-core.db"; then
-            echo "::notice::$tag is not published yet (aarch64-publish publishes it after the merge); after it, run E2E on main (Actions, Run workflow) to check the published databases"
+          missing=''
+          for part in core extra; do
+            tag=$(bash packaging/aarch64-snapshot.sh tag "$part")
+            curl -fsSL -o /dev/null "$REPO_URL/$tag/simurvan-$part.db" || missing="$missing $tag"
+          done
+          if [ -n "$missing" ]; then
+            # aarch64-publish uploads core first, then extra (tens of
+            # minutes): a run in between sees only half of the day's copy.
+            echo "::notice::not published (yet):$missing (aarch64-publish publishes the day's copy after the merge); after it, run E2E on main (Actions, Run workflow) to check the published databases"
             rm -f "$r"/var/lib/pacman/sync/*
             exit 0
           fi

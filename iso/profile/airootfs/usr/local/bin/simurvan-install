@@ -1,81 +1,31 @@
 #!/usr/bin/env bash
-# simurvan-install: install Simurvan from the live ISO (alpha).
+# simurvan-install: install Simurvan from the live ISO (ADR 0022).
 #
-#   simurvan-install            guided install; erases the disk you choose
-#   simurvan-install --dry-run  ask everything, write the archinstall config,
-#                              change nothing
-#   simurvan-install --answers FILE
-#                              unattended install from a file of KEY=VALUE
-#                              lines: DISK, USERNAME, PASSWORD, HOSTNAME,
-#                              TIMEZONE, and ERASE, which must repeat DISK
-#                              (the typed confirmation of the guided install)
+#   simurvan-install                  the guided install (terminal interface)
+#   simurvan-install --answers FILE   unattended, from KEY=VALUE lines: DISK,
+#                                     USERNAME, PASSWORD, HOSTNAME, TIMEZONE,
+#                                     KEYMAP, and ERASE, which must repeat DISK
+#   simurvan-install --plan FILE      show what FILE would do, change nothing
 #
-# Safety:
-#   * Refuses to run outside the live ISO, without UEFI, or without network.
-#   * Never touches the disk the ISO booted from.
-#   * Nothing is written to any disk until you type the disk path to confirm.
-#   * Partitioning, formatting and the bootloader are done by archinstall
-#     (the official Arch installer) from a config this script writes;
-#     simurvan then adds snapper, its files and the user setup.
+# This checks the network against the servers the install downloads from
+# (the snapshot's, /usr/local/lib/simurvan/netcheck), then hands over to
+# simurvan-installer, which does everything else: nothing is written to a
+# disk before its path is typed back (or ERASE repeats it).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
 
 readonly SHARE=${SIMURVAN_SHARE:-/usr/local/share/simurvan}
-readonly WORK=${SIMURVAN_WORK:-/tmp/simurvan-install}
-readonly MNT=/mnt
-DRY_RUN=0
-ANSWERS=''
-
-c_info=$'\e[38;2;29;68;194m' c_ok=$'\e[38;2;35;119;74m' c_err=$'\e[38;2;179;38;30m' c_off=$'\e[0m'
-[[ -t 1 ]] || c_info='' c_ok='' c_err='' c_off=''
+c_info=$'\e[38;2;29;68;194m' c_err=$'\e[38;2;179;38;30m' c_off=$'\e[0m'
+[[ -t 1 ]] || c_info='' c_err='' c_off=''
 say() { printf '%s==>%s %s\n' "$c_info" "$c_off" "$*"; }
-ok() { printf '%s ok%s %s\n' "$c_ok" "$c_off" "$*"; }
-warn() { printf '%s !!%s %s\n' "$c_info" "$c_off" "$*"; }
 die() { printf '%serror:%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
 
-trap 'die "unexpected failure on line $LINENO; nothing after this point ran"' ERR
-
-usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
-
-while (($#)); do
-    case $1 in
-        --dry-run) DRY_RUN=1 ;;
-        --answers)
-            (($# >= 2)) || { usage >&2; exit 2; }
-            ANSWERS=$2
-            shift
-            ;;
-        -h | --help) usage; exit 0 ;;
-        *) usage >&2; exit 2 ;;
-    esac
-    shift
-done
-
-# ---------------------------------------------------------------- checks ---
-preflight() {
-    ((EUID == 0)) || die "run as root (the live ISO logs you in as root)"
-    [[ -d /run/archiso ]] || die "this only runs from the Simurvan live ISO"
-    [[ -d /sys/firmware/efi ]] || die "boot the ISO in UEFI mode (in the VM: enable EFI firmware)"
-    ok "live ISO, UEFI"
-    # The network check asks the hosts the install really downloads from
-    # (the snapshot's servers), not a stand-in, and says which failed and
-    # why (/usr/local/lib/simurvan/netcheck).
-    local list report
-    list=$(mktemp)
-    snapshot_list >"$list"
-    say "Checking the download servers..."
-    if ! report=$(/usr/local/lib/simurvan/netcheck "$list"); then
-        printf '%s\n' "$report"
-        rm -f -- "$list"
-        net_hint
-        die "none of the Arch snapshot servers answers; see the reasons above, then try again"
-    fi
-    printf '%s\n' "$report"
-    rm -f -- "$list"
-    ok "network: the snapshot servers answer"
-    command -v archinstall >/dev/null || die "archinstall is missing from this ISO"
-}
+case ${1:-} in
+    -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+    --plan) exec /usr/local/bin/simurvan-installer "$@" ;;
+esac
+((EUID == 0)) || die "run as root (the live ISO logs you in as root)"
 
 # What to do when the download servers do not answer, for this machine:
 # Wi-Fi advice only where there is a Wi-Fi device (a VM has none).
@@ -92,357 +42,17 @@ net_hint() {
     echo "   DNS failing: check the network's DNS. TLS failing: check the clock (timedatectl)."
 }
 
-# The disk the ISO itself is on, so it is never offered.
-boot_disk() {
-    local src
-    src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null) || return 0
-    lsblk -no PKNAME "$src" 2>/dev/null | head -n1
-}
-
-# ------------------------------------------------------------- questions ---
-DISK='' USERNAME='' PASSWORD_HASH='' HOSTNAME_='simurvan' TIMEZONE='Asia/Tehran'
-
-# Disks that may be installed to, as "NAME SIZE MODEL" lines: every whole
-# disk except the one the ISO booted from.
-candidate_disks() {
-    local skip name size model
-    skip=$(boot_disk)
-    while read -r name size model; do
-        [[ $(basename "$name") == "$skip" ]] && continue
-        printf '%s %s %s\n' "$name" "$size" "${model:-}"
-    done < <(lsblk -dpno NAME,SIZE,MODEL -I 8,259,254,253,202 2>/dev/null)
-}
-
-choose_disk() {
-    local name size model i=0 choice
-    local -a disks=()
-    say "Disks:"
-    while read -r name size model; do
-        disks+=("$name")
-        i=$((i + 1))
-        printf '   %d) %s  %s  %s\n' "$i" "$name" "$size" "${model:-}"
-    done < <(candidate_disks)
-    ((${#disks[@]})) || die "no installable disk found (the VM needs a virtual disk of 20 GiB or more)"
-    while :; do
-        read -r -p "Install to which disk? [1-${#disks[@]}] " choice
-        if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#disks[@]})); then
-            DISK=${disks[choice - 1]}
-            break
-        fi
-    done
-}
-
-ask_user() {
-    local pw1 pw2
-    while :; do
-        read -r -p "Username: " USERNAME
-        [[ $USERNAME =~ ^[a-z_][a-z0-9_-]{0,31}$ && $USERNAME != root ]] && break
-        echo "   lowercase letters, digits, - and _; not root"
-    done
-    while :; do
-        read -r -s -p "Password: " pw1; echo
-        read -r -s -p "Password again: " pw2; echo
-        if [[ -z $pw1 ]]; then echo "   empty password is not allowed"; continue; fi
-        [[ $pw1 == "$pw2" ]] && break
-        echo "   passwords differ, try again"
-    done
-    PASSWORD_HASH=$(printf '%s' "$pw1" | openssl passwd -6 -stdin)
-    unset pw1 pw2
-}
-
-ask_host() {
-    local v
-    read -r -p "Hostname [$HOSTNAME_]: " v
-    v=${v:-$HOSTNAME_}
-    [[ $v =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "invalid hostname: $v"
-    HOSTNAME_=$v
-    read -r -p "Timezone [$TIMEZONE]: " v
-    v=${v:-$TIMEZONE}
-    [[ -f /usr/share/zoneinfo/$v ]] || die "unknown timezone: $v"
-    TIMEZONE=$v
-}
-
-# The unattended install: the same answers and checks as the questions,
-# from a file. Values are read literally, never evaluated.
-load_answers() {
-    [[ -f $ANSWERS && -r $ANSWERS ]] || die "cannot read the answers file $ANSWERS"
-    local k v disk='' user='' pw='' host=$HOSTNAME_ tz=$TIMEZONE erase=''
-    while IFS='=' read -r k v || [[ -n $k ]]; do
-        [[ -z $k || $k == \#* ]] && continue
-        case $k in
-            DISK) disk=$v ;;
-            USERNAME) user=$v ;;
-            PASSWORD) pw=$v ;;
-            HOSTNAME) host=$v ;;
-            TIMEZONE) tz=$v ;;
-            ERASE) erase=$v ;;
-            *) die "unknown key in $ANSWERS: $k" ;;
-        esac
-    done <"$ANSWERS"
-    [[ -n $disk ]] || die "$ANSWERS: DISK is missing"
-    candidate_disks | awk '{ print $1 }' | grep -qxF -- "$disk" ||
-        die "$ANSWERS: $disk is not an installable disk (or it is the disk the ISO booted from)"
-    [[ $erase == "$disk" ]] || die "$ANSWERS: ERASE must repeat DISK ($disk) to allow erasing it; nothing was changed"
-    [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root ]] || die "$ANSWERS: invalid USERNAME"
-    [[ -n $pw ]] || die "$ANSWERS: PASSWORD is empty"
-    [[ $host =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "$ANSWERS: invalid HOSTNAME: $host"
-    [[ -f /usr/share/zoneinfo/$tz ]] || die "$ANSWERS: unknown TIMEZONE: $tz"
-    DISK=$disk USERNAME=$user HOSTNAME_=$host TIMEZONE=$tz
-    PASSWORD_HASH=$(printf '%s' "$pw" | openssl passwd -6 -stdin)
-    unset pw
-    say "Unattended install from $ANSWERS"
-    printf '   disk      %s  (ALL DATA WILL BE ERASED)\n   user      %s (sudo)\n   hostname  %s\n   timezone  %s\n' \
-        "$DISK" "$USERNAME" "$HOSTNAME_" "$TIMEZONE"
-}
-
-confirm() {
-    echo
-    say "Summary"
-    printf '   disk      %s  (ALL DATA WILL BE ERASED)\n   user      %s (sudo)\n   hostname  %s\n   timezone  %s\n' \
-        "$DISK" "$USERNAME" "$HOSTNAME_" "$TIMEZONE"
-    printf '   layout    1 GiB EFI + btrfs (@ @home @log @pkg, zstd), snapper, zram\n\n'
-    ((DRY_RUN)) && return 0
-    local typed
-    read -r -p "Type the disk path ($DISK) to erase it and install: " typed
-    [[ $typed == "$DISK" ]] || die "confirmation did not match; nothing was changed"
-}
-
-# --------------------------------------------------------------- install ---
-write_config() {
-    rm -rf -- "$WORK"
-    install -d -m 700 -- "$WORK"
-    USERNAME=$USERNAME PASSWORD_HASH=$PASSWORD_HASH \
-        /usr/local/lib/simurvan/archinstall-config \
-        "$DISK" "$HOSTNAME_" "$TIMEZONE" "$SHARE/packages/base.txt" "$WORK"
-    ok "archinstall config written to $WORK/config.json"
-}
-
-# Install Arch as it was on the snapshot date (ADR 0012): the live system's
-# mirrorlist becomes the archive's servers for that day, taken from the
-# simurvan-snapshot package on this ISO, so the new system starts on the
-# same packages the tests ran. reflector must not rewrite it meanwhile.
-# The snapshot's server list, from the simurvan-snapshot package on this ISO.
-snapshot_list() {
-    local snap list
-    snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
-    [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
-    list=$(bsdtar -xOf "$snap" etc/pacman.d/simurvan-archive) ||
-        die "cannot read the snapshot server list from $snap"
-    grep -qE '^Server = https://' <<<"$list" || die "the snapshot server list names no server"
-    printf '%s\n' "$list"
-}
-
-use_snapshot() {
-    local list
-    list=$(snapshot_list) || exit 1
-    systemctl stop reflector.service reflector.timer 2>/dev/null || true
-    printf '%s\n' "$list" >/etc/pacman.d/mirrorlist
-    pacman -Syy >/dev/null || die "cannot reach the Arch snapshot ($(grep -m1 '^Server' <<<"$list"))"
-    ok "installing Arch as of $(sed -nE 's|^Server = .*/([0-9]{4}/[0-9]{2}/[0-9]{2})/.*|\1|p' <<<"$list" | head -n1)"
-}
-
-# ADR 0019: download the new system's packages before archinstall. pacman
-# takes a package's .sig only from the server the package came from, so a
-# live mirror that still has a package but no longer its signature would
-# fail archinstall half way; pacman-fetch downloads again from the archive
-# alone in that case. The download goes to the live system's cache (RAM),
-# resolved as for an empty system, and archinstall's pacstrap reads it
-# through a file:// cache server put first in the server list. With too
-# little RAM for that, archinstall downloads as before.
-prefetch() {
-    local root=$WORK/fetch-root cache=/var/cache/pacman/pkg bytes avail need list
-    local -a pkgs
-    mapfile -t pkgs < <(python3 -c '
-import json, sys
-c = json.load(open(sys.argv[1]))
-for p in c.get("packages", []) + c.get("kernels", []):
-    print(p)
-' "$WORK/config.json"; printf '%s\n' base linux-firmware btrfs-progs efibootmgr networkmanager)
-    mkdir -p "$root/var/lib/pacman/local"
-    cp -a /var/lib/pacman/sync "$root/var/lib/pacman/"
-    bytes=$(pacman --root "$root" -Sp --print-format '%s' "${pkgs[@]}" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
-    avail=$(awk '/^MemAvailable:/ { print $2 * 1024 }' /proc/meminfo)
-    need=$((bytes + 1024 ** 3))
-    if ((bytes == 0 || avail < need)); then
-        warn "not downloading ahead: $((bytes / 1024 ** 2)) MiB of packages, $((avail / 1024 ** 2)) MiB of memory free; archinstall downloads them itself"
-        return 0
-    fi
-    # The live system writes to a tmpfs of fixed size (archiso cow_spacesize).
-    mount -o remount,size=$(($(df -B1 --output=used /run/archiso/cowspace | tail -n1) + bytes + 512 * 1024 ** 2)) /run/archiso/cowspace ||
-        die "cannot make room for the download in /run/archiso/cowspace"
-    say "Downloading $((bytes / 1024 ** 2)) MiB of packages before the install..."
-    bash "$SHARE/packaging/pacman-fetch.sh" --root "$root" --cachedir "$cache" "${pkgs[@]}" ||
-        die "the packages could not be downloaded, from the package caches nor from the archive; nothing on the disk was changed"
-    list=$(cat /etc/pacman.d/mirrorlist)
-    printf 'CacheServer = file://%s\n%s\n' "$cache" "$list" >/etc/pacman.d/mirrorlist
-    rm -rf -- "$root"
-    ok "packages downloaded before the install ($((bytes / 1024 ** 2)) MiB)"
-}
-
-run_archinstall() {
-    say "Installing with archinstall (10-20 minutes, depends on mirrors)..."
-    archinstall --config "$WORK/config.json" --creds "$WORK/creds.json" \
-        --mountpoint "$MNT" --silent
-    shred -u -- "$WORK/creds.json" 2>/dev/null || rm -f -- "$WORK/creds.json"
-    [[ -f $MNT/etc/os-release ]] || die "archinstall did not leave a system at $MNT"
-    # archinstall copies the live server list; the live download cache it
-    # names is not the new system's.
-    [[ -f $MNT/etc/pacman.d/mirrorlist ]] && sed -i '\|^CacheServer = file:///var/cache/pacman/pkg$|d' -- "$MNT/etc/pacman.d/mirrorlist"
-    ok "base system installed"
-}
-
-# Install simurvan into the new system (its package: binary, system files,
-# recovery service) and set up the user. Every step here is safe to run
-# twice.
-post_install() {
-    say "Adding simurvan..."
-    local pkg kr snap qs
-    pkg=$(compgen -G "$SHARE/pkgs/simurvan-[0-9]*.pkg.tar.*" | head -n1)
-    [[ -n $pkg ]] || die "the simurvan package is missing from this ISO"
-    kr=$(compgen -G "$SHARE/pkgs/simurvan-keyring-*.pkg.tar.*" | head -n1)
-    [[ -n $kr ]] || die "the simurvan-keyring package is missing from this ISO"
-    snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | head -n1)
-    [[ -n $snap ]] || die "the simurvan-snapshot package is missing from this ISO"
-    # Simurvan's Quickshell, built against the snapshot's Qt (ADR 0015).
-    qs=$(compgen -G "$SHARE/pkgs/quickshell-*.pkg.tar.*" | head -n1)
-    [[ -n $qs ]] || die "the quickshell package is missing from this ISO"
-    local f files=()
-    for f in "$kr" "$snap" "$qs" "$pkg"; do
-        install -Dm644 -- "$f" "$MNT/var/tmp/$(basename -- "$f")"
-        files+=("/var/tmp/$(basename -- "$f")")
-    done
-    # The keyring makes pacman trust the key that signs the simurvan
-    # repository (its install script runs pacman-key --populate simurvan);
-    # the snapshot package names the day of Arch the system follows.
-    arch-chroot "$MNT" pacman -U --noconfirm --needed "${files[@]}"
-    for f in "${files[@]}"; do rm -f -- "$MNT$f"; done
-    local qkk p
-    for p in simurvan simurvan-keyring simurvan-snapshot quickshell; do
-        if ! qkk=$(arch-chroot "$MNT" pacman -Qkk "$p" 2>&1); then
-            printf '%s\n' "$qkk" >&2
-            die "the $p package did not install cleanly"
-        fi
-    done
-    # From now on the system gets simurvan from the signed repository
-    # (packaging/repo.conf), and Arch from the dated snapshot: the next
-    # `simurvan update` syncs both.
-    bash "$SHARE/packaging/pacman-repo.sh" "$MNT/etc/pacman.conf"
-    # Fonts that are not in the Arch repos (Vazirmatn; Libron for the login screen).
-    cp -rT -- "$SHARE/rootfs" "$MNT"
-    # Snapper. archinstall skips this when it reads the layout from a config
-    # file (4.5), so do it here; skip configs that exist.
-    setup_snapper_root
-    if [[ ! -f $MNT/etc/snapper/configs/home ]]; then
-        arch-chroot "$MNT" snapper --no-dbus -c home create-config /home
-    fi
-    unpin_subvolumes
-    # The first copy of the kernel files; the pacman hook keeps it current.
-    arch-chroot "$MNT" simurvan boot backup >/dev/null
-    arch-chroot "$MNT" systemctl enable snapper-timeline.timer snapper-cleanup.timer
-    arch-chroot "$MNT" fc-cache -f >/dev/null
-    arch-chroot "$MNT" systemctl enable simurvan-firstboot.service
-    arch-chroot "$MNT" systemctl is-enabled --quiet simurvan-update-recover.service ||
-        die "the recovery service is not enabled"
-    arch-chroot "$MNT" systemctl enable bluetooth.service power-profiles-daemon.service
-    login_screen
-    arch-chroot "$MNT" runuser -l "$USERNAME" -c /usr/lib/simurvan/setup-user
-    ok "simurvan installed for $USERNAME"
-}
-
-# snapper for / with its snapshots in the separate subvolume @snapshots, so
-# `simurvan rollback` can replace @ without losing them. This is the Arch
-# wiki's "Configuration of snapper and mount point": create-config makes a
-# nested .snapshots subvolume inside @, which is deleted and replaced by
-# @snapshots mounted at /.snapshots (archinstall already created it and
-# wrote its fstab line).
-setup_snapper_root() {
-    [[ -f $MNT/etc/snapper/configs/root ]] && return 0
-    local dev
-    dev=$(findmnt -nvo SOURCE -- "$MNT") || die "cannot find the device of $MNT"
-    if mountpoint -q -- "$MNT/.snapshots"; then
-        umount -- "$MNT/.snapshots"
-    fi
-    if [[ -d $MNT/.snapshots ]]; then
-        rmdir -- "$MNT/.snapshots" || die "$MNT/.snapshots is not empty"
-    fi
-    arch-chroot "$MNT" snapper --no-dbus -c root create-config /
-    btrfs subvolume delete -- "$MNT/.snapshots" >/dev/null
-    install -d -m 750 -- "$MNT/.snapshots"
-    mount -t btrfs -o subvol=@snapshots -- "$dev" "$MNT/.snapshots"
-    chmod 750 -- "$MNT/.snapshots"
-    ok "snapper: snapshots of / live in @snapshots"
-}
-
-# Mount btrfs subvolumes by name only. genfstab writes subvolid=N too, and a
-# root restored by `simurvan rollback` is a new subvolume with a new id, so a
-# pinned id would stop it from mounting. Same for the boot entries.
-unpin_subvolumes() {
-    sed -i -E '/[[:space:]]btrfs[[:space:]]/ { s/,subvolid=[0-9]+//g; s/subvolid=[0-9]+,//g }' -- "$MNT/etc/fstab"
-    local e
-    for e in "$MNT"/boot/loader/entries/*.conf; do
-        [[ -f $e ]] || continue
-        sed -i -E 's/,subvolid=[0-9]+//g; s/subvolid=[0-9]+,//g' -- "$e"
-    done
-    if grep -E '[[:space:]]btrfs[[:space:]]' -- "$MNT/etc/fstab" | grep -q 'subvolid='; then
-        die "could not remove subvolid= from $MNT/etc/fstab"
-    fi
-    grep -q '[[:space:]]/\.snapshots[[:space:]]' -- "$MNT/etc/fstab" ||
-        die "$MNT/etc/fstab has no /.snapshots line; rollback would lose the snapshots"
-    ok "fstab and boot entries mount subvolumes by name"
-}
-
-# From the firmware logo straight to Simurvan's login screen (ADR 0014):
-# greetd with Simurvan's greeter on tty1, systemd-boot's menu only while
-# Space is held, and a boot that prints only errors.
-login_screen() {
-    arch-chroot "$MNT" systemctl enable greetd.service
-    arch-chroot "$MNT" systemctl is-enabled --quiet greetd.service || die "greetd is not enabled"
-    local conf=$MNT/boot/loader/loader.conf e
-    [[ -f $conf ]] || die "$conf is missing"
-    if grep -qE '^[[:space:]]*timeout[[:space:]]' -- "$conf"; then
-        sed -i -E 's/^[[:space:]]*timeout[[:space:]].*/timeout 0/' -- "$conf"
-    else
-        printf 'timeout 0\n' >>"$conf"
-    fi
-    for e in "$MNT"/boot/loader/entries/*.conf; do
-        [[ -f $e ]] || continue
-        grep -q '^options.* quiet' -- "$e" && continue
-        sed -i -E 's/^(options[[:space:]].*)$/\1 quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0/' -- "$e"
-    done
-    grep -qx 'timeout 0' -- "$conf" || die "could not set the boot menu timeout"
-    ok "boots straight to the Simurvan login screen"
-}
-
-finish() {
-    sync
-    umount -R "$MNT"
-    echo
-    ok "Done. Remove the ISO (in the VM: eject the CD) and run: reboot"
-    echo "    Simurvan starts at its login screen: log in as $USERNAME with the password you chose."
-}
-
-main() {
-    say "Simurvan installer (alpha)$( ((DRY_RUN)) && printf ' - dry run, nothing will change')"
-    preflight
-    if [[ -n $ANSWERS ]]; then
-        load_answers
-    else
-        choose_disk
-        ask_user
-        ask_host
-        confirm
-    fi
-    write_config
-    if ((DRY_RUN)); then
-        ok "dry run finished; review $WORK/config.json"
-        rm -f -- "$WORK/creds.json"
-        return 0
-    fi
-    use_snapshot
-    prefetch
-    run_archinstall
-    post_install
-    finish
-}
-
-main
+snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | grep -v '\.sig$' | head -n1) ||
+    die "the simurvan-snapshot package is missing from this ISO"
+list=$(mktemp)
+bsdtar -xOf "$snap" etc/pacman.d/simurvan-archive >"$list" || die "cannot read the snapshot server list from $snap"
+say "Checking the download servers..."
+if ! report=$(/usr/local/lib/simurvan/netcheck "$list"); then
+    printf '%s\n' "$report"
+    rm -f -- "$list"
+    net_hint
+    die "none of the Arch snapshot servers answers; see the reasons above, then try again"
+fi
+printf '%s\n' "$report"
+rm -f -- "$list"
+exec /usr/local/bin/simurvan-installer "$@"

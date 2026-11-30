@@ -1,6 +1,6 @@
 # 0010. Boot the kernel from before the update while an update runs
 
-- Status: accepted
+- Status: accepted; to be superseded by [0021](0021-limine-bootloader.md) (Limine) when ROADMAP phase 1A is done
 - Date: 2026-11-28
 
 ## Context

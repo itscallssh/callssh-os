@@ -5,6 +5,10 @@
 post_install() {
     systemctl enable --quiet simurvan-update-recover.service 2>/dev/null ||
         echo "simurvan: enable simurvan-update-recover.service by hand"
+    # Confirms a new kernel after its trial boot (Limine, ADR 0021); does
+    # nothing on a machine without a trial pending.
+    systemctl enable --quiet simurvan-boot-check.service 2>/dev/null ||
+        echo "simurvan: enable simurvan-boot-check.service by hand"
     repo_section
 }
 
@@ -24,5 +28,5 @@ post_upgrade() {
 }
 
 pre_remove() {
-    systemctl disable --quiet simurvan-update-recover.service 2>/dev/null || true
+    systemctl disable --quiet simurvan-update-recover.service simurvan-boot-check.service 2>/dev/null || true
 }

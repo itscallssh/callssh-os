@@ -160,17 +160,3 @@ jobs:
           cat qs.log
           ! grep -Ei 'failed to load|is not a type|not installed|ReferenceError|TypeError' qs.log
 
-  iso-config:
-    name: archinstall accepts the ISO config
-    runs-on: ubuntu-latest
-    container:
-      image: archlinux:latest
-      options: --privileged
-    steps:
-      - run: pacman -Syu --noconfirm --needed archinstall python util-linux
-      - uses: actions/checkout@v4
-      - run: |
-          truncate -s 40G /tmp/disk.img
-          dev=$(losetup -f --show /tmp/disk.img)
-          python3 tests/iso_config_check.py "$dev"
-          losetup -d "$dev"

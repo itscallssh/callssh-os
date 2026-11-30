@@ -251,6 +251,28 @@ pub fn boot_backup() -> ExitCode {
     }
 }
 
+pub fn boot_check() -> ExitCode {
+    use simurvan_system::limine::{self, Check};
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    match limine::boot_check(&m) {
+        Ok(Check::Nothing) => ExitCode::SUCCESS,
+        Ok(Check::Blessed) => {
+            println!("The new kernel booted: it is the default from now on.");
+            ExitCode::SUCCESS
+        }
+        Ok(Check::Failed { booted }) => {
+            println!(
+                "The new kernel did not boot (this boot is {booted}): the previous kernel stays the default. `simurvan doctor` shows it; `sudo simurvan rollback` can undo the update."
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::home_of;

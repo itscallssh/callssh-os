@@ -61,3 +61,14 @@ impl Exec for System {
         Ok(status.code().unwrap_or(-1))
     }
 }
+
+/// A borrowed runner runs the same programs (a [`crate::Machine`] for a
+/// mounted new system shares the installer's runner).
+impl<T: Exec + ?Sized> Exec for &T {
+    fn output(&self, program: &str, args: &[&str]) -> Result<String, Error> {
+        (**self).output(program, args)
+    }
+    fn live(&self, program: &str, args: &[&str]) -> Result<i32, Error> {
+        (**self).live(program, args)
+    }
+}

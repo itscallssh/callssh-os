@@ -8,6 +8,11 @@ changed (boot menu, kernel messages, consoles). Stops when the VM exits.
 With LOG MARKER TEXT it also types: once MARKER appears in the serial log
 LOG, TEXT and Enter are sent as key presses (the login screen test).
 
+With LOG it also follows two kinds of lines in it, each once, in order:
+"E2E-KEYS <keys>" types <keys> ({ret} {esc} {up} {down} {tab} {bksp} for
+those keys; any other character as itself), and "E2E-SHOT <name>" saves the
+screen as <name>.png (the installer's screens, iso-live.sh).
+
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
 """
 
@@ -21,7 +26,25 @@ import time
 MAX_FRAMES = 400
 # Characters TEXT may hold, as QEMU key codes.
 QCODES = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
-QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None})
+QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None, "/": "slash"})
+NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "bksp": "backspace"}
+
+
+def keys_of(spec: str) -> list:
+    """{ret}saman{tab} -> qcodes; unknown characters are skipped."""
+    out, i = [], 0
+    while i < len(spec):
+        if spec[i] == "{" and "}" in spec[i:]:
+            name = spec[i + 1 : spec.index("}", i)]
+            if name in NAMED:
+                out.append(NAMED[name])
+            i = spec.index("}", i) + 1
+            continue
+        q = QCODES.get(spec[i])
+        if q:
+            out.append(q)
+        i += 1
+    return out
 
 
 def connect(path: str, wait: float = 60.0) -> socket.socket:
@@ -71,7 +94,32 @@ def main() -> int:
         last, n, t0 = None, 0, time.time()
         tmp = os.path.join(out, f".{prefix}.tmp.png")
         typed = False
+        done_lines = 0
+        log_path = sys.argv[5] if len(sys.argv) >= 6 else None
         while True:
+            if log_path:
+                try:
+                    with open(log_path, "rb") as lf:
+                        lines = [l.decode(errors="replace").strip() for l in lf.read().split(b"\n")]
+                except OSError:
+                    lines = []
+                # A marker can share its serial line with other output: take
+                # it from wherever it starts.
+                cmds = []
+                for l in lines:
+                    for m in ("E2E-KEYS ", "E2E-SHOT "):
+                        if m in l:
+                            cmds.append(l[l.index(m) :])
+                            break
+                for l in cmds[done_lines:]:
+                    if l.startswith("E2E-KEYS "):
+                        for k in keys_of(l[len("E2E-KEYS ") :]):
+                            call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k}]}})
+                            time.sleep(0.08)
+                    else:
+                        name = "".join(c for c in l[len("E2E-SHOT ") :] if c.isalnum() or c in "-_")
+                        call({"execute": "screendump", "arguments": {"filename": os.path.join(out, name + ".png"), "format": "png"}})
+                    done_lines += 1
             if typing and not typed:
                 log, marker, text = typing
                 try:

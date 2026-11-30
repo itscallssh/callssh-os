@@ -1,0 +1,13 @@
+# fix for screen readers (archiso releng)
+if grep -Fqa 'accessibility=' /proc/cmdline &> /dev/null; then
+    setopt SINGLE_LINE_ZLE
+fi
+
+~/.automated_script.sh
+
+# Simurvan: the installer starts on the first console (ADR 0022), unless a
+# script= boot (the end-to-end test) drives this ISO. Leaving it drops to
+# this shell; `simurvan-install` starts it again.
+if [[ $(tty) == /dev/tty1 ]] && ! grep -q 'script=' /proc/cmdline; then
+    simurvan-install
+fi

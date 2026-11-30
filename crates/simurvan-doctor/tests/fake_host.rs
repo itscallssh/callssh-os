@@ -22,6 +22,8 @@ fn healthy() -> (tempfile::TempDir, Host) {
     let r = t.path();
     write(r, "etc/os-release", "NAME=\"Arch Linux\"\nID=arch\n");
     fs::create_dir_all(r.join("sys/firmware/efi")).expect("efi");
+    // A machine still on systemd-boot (ADR 0010): the boot check passes it.
+    fs::create_dir_all(r.join("boot/loader/entries")).expect("loader entries");
     write(
         r,
         "proc/self/mounts",

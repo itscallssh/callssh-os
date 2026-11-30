@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Runs inside the simurvan live ISO (archiso's script= boot parameter):
-# install unattended to /dev/vda, then leave the test for the installed
-# system to run at its first boot. See iso-x86_64.sh.
+# Runs inside the simurvan live ISO (archiso's script= boot parameter).
+# First the installer's terminal interface on tty2, driven by the runner
+# (qmp_shots.py types what the E2E-KEYS lines say and saves the screens the
+# E2E-SHOT lines name), up to its last screen and back out, nothing
+# written; then the unattended install to /dev/vda, and the test for the
+# installed system's first boot. See iso-x86_64.sh.
 set -uo pipefail
 exec > >(tee -a /dev/ttyS0) 2>&1  # and tty1, where this runs
 
@@ -9,6 +12,31 @@ say() { printf 'ISO-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
 curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
 curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }
+
+# The guided installer, on the screen (ADR 0022). Each line below reaches
+# the runner through the serial log; the pauses let it act and the
+# interface redraw.
+tui() { sleep "${2:-2}"; printf '%s\n' "$1"; }
+TERM=linux openvt -c 2 -s -- env TERM=linux /usr/local/bin/simurvan-installer &
+tui "E2E-SHOT installer-1-simurvan" 6
+tui "E2E-KEYS {ret}"
+tui "E2E-SHOT installer-2-where"
+tui "E2E-KEYS {ret}"
+tui "E2E-KEYS saman{ret}pw{ret}pw{ret}"
+tui "E2E-SHOT installer-3-you" 3
+tui "E2E-KEYS {ret}{ret}{ret}"
+tui "E2E-KEYS /dev/vd"
+tui "E2E-SHOT installer-4-look-again" 3
+# Back out: nothing may have been written (the disk still has no table).
+tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}" 2
+sleep 3
+pkill -x simurvan-installer 2>/dev/null || true
+chvt 1
+if [[ -z $(lsblk -no PTTYPE /dev/vda 2>/dev/null | tr -d '[:space:]') ]]; then
+    say "PASS the guided installer wrote nothing to /dev/vda before the typed confirmation"
+else
+    say "FAIL the guided installer wrote to /dev/vda: $(lsblk -no PTTYPE /dev/vda)"
+fi
 
 t0=$(date +%s)
 if ! simurvan-install --answers /root/answers; then

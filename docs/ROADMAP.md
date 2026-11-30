@@ -7,7 +7,7 @@ the current one is done. Dates are estimates for one part-time developer.
 | Phase | Weeks | Scope | Exit criterion | Release |
 |---|---|---|---|---|
 | 0 Foundation | 1–2 | repo, docs, ADRs, keybinding spec, CI, config + doctor | CI green; specs reviewed | 0.0.1 |
-| 1 Stable base | 3–8 | installer, snapper, Simurvan repo, `update`/`rollback` | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
+| 1 Stable base | 3–8 | installer, snapper, Simurvan repo, `update`/`rollback`, Limine (1A), own installer (1B) | 30 days daily use, zero breakage; VM install < 15 min in CI | 0.1 alpha |
 | 2 Core + config | 9–14 | `simurvand` (D-Bus), planner, `apply --dry-run`, `apply` | whole machine rebuilt from one file in a VM | 0.2 |
 | 3 Shell + palette | 15–22 | QML bar, notifications, OSD, palette + plugin API | palette < 50 ms; shell idle < 150 MB | 0.3 |
 | 4 Projects | 23–30 | project workspaces, session save/restore | exact restore after reboot | 0.5 public beta |
@@ -45,8 +45,52 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] Same test in CI on x86_64 from the ISO (iso-e2e.yml: unattended install in about 2 minutes, 4 boots, power cut)
 - [ ] `stable` channel, promoted from `testing` after CI and a week of use (ADR 0004)
 - [x] aarch64 packages in the repository (ADR 0016-0018: pinned base copy, `testing-aarch64`; preview, `stable-aarch64` with promotion later)
-- [ ] 30 days of daily use with zero breakage (exit criterion)
+- [x] Second host for the simurvan channels: codeberg.org/simurlabs/pkgs (ADR 0020)
+- [ ] 30 days of daily use with zero breakage (exit criterion), counted on a machine installed by the phase 1B installer and booting through Limine (1A)
 - [ ] Tag `v0.1.0`: the ISO attached to its GitHub release (ADR 0011)
+
+Phase 1 is done when the list above and phases 1A and 1B below are all
+ticked.
+
+### Phase 1A: Limine boot loader (ADR 0021)
+
+UEFI x86_64. Done when every item is ticked with its test green in CI; until
+then installed systems keep systemd-boot and ADR 0010.
+
+- [x] Architecture and ADR (0021; supersedes 0010 once this list is done)
+- [ ] Verify on OVMF that the pinned Limine consumes `LoaderEntryOneShot` once and honours `LoaderEntryDefault` with no `default_entry` (the trial boot rests on it)
+- [ ] Limine pinned through the snapshot (12.11.1-1 on 2026/11/28); doctor and the build refuse another version than the snapshot's
+- [ ] `simurvan-system::limine`: config writer and validator, ESP checks (mounted, FAT clean, free space), efivarfs Loader* variables, EFI binary install/update, unit tests with failure injection
+- [ ] ESP layout: `/EFI/simurvan/BOOTX64.EFI` + firmware entry, `/EFI/BOOT/BOOTX64.EFI`, `/limine/limine.conf`, slots `/simurvan/slot-a`, `slot-b`
+- [ ] Kernel and initramfs: previous kernel kept in a slot before every update; nothing the default entry boots is overwritten in place
+- [ ] Update and recovery on Limine: slot armed before pacman, trial boot of a new kernel (one-shot + `panic=10 rd.shell=0 rd.emergency=reboot`), `simurvan-boot-check` blesses it, a failed trial is recorded and reported
+- [ ] Limine binary updated in two steps (primary, then the removable copy after a blessed boot)
+- [ ] `layout.rs`, `update.rs` health check and `boot.rs` read Limine's config instead of `loader/entries`
+- [ ] Doctor: binary hashes, firmware entry, config parses and names existing files, slots complete, default names a real entry, ESP space, failed trial
+- [ ] Migration of an installed systemd-boot system to Limine, and the documented way back
+- [ ] ISO boots through Limine (UEFI; `iso/build.sh` adds Limine's EFI image)
+- [ ] UEFI end-to-end tests through the real chain (OVMF → Limine → kernel, never `-kernel`): fresh install boots; kernel update; previous-kernel fallback; update cut off by a power cut; missing and corrupted kernel or initramfs; invalid config refused before it is written; ESP full or not mounted refuses the update; failed trial (broken initramfs) comes back on the previous kernel by itself
+
+### Phase 1B: Simurvan's own installer (ADR 0022)
+
+The ISO, written to a USB stick, boots and starts the installer; the
+installed disk boots Simurvan through Limine. Clean install on a whole disk;
+no dual boot claimed. Depends on phase 1A's `simurvan-system::limine`.
+Until done, the ISO keeps `simurvan-install` with archinstall (ADR 0007).
+
+- [x] Architecture and ADR (0022; supersedes 0007 once this list is done)
+- [ ] `simurvan-install-core`: typed plan, steps through `Exec`, resumable journal, unit tests against fakes
+- [ ] Hardware preflight: UEFI, x86_64, memory, network (netcheck), clock
+- [ ] Disk discovery: whole disks only; the boot USB, mounted, swap and device-mapper devices never offered; path, model, serial, size, partitions shown
+- [ ] Partitioning: GPT, ESP 1 GiB FAT32, btrfs with `@`, `@home`, `@snapshots`, `@log`, `@pkg`, mounted by name; erasing only after the disk path is typed back
+- [ ] Base system: pacstrap from the snapshot, packages downloaded ahead (ADR 0019), mkinitcpio
+- [ ] Limine installed by `simurvan-system::limine` (ADR 0021)
+- [ ] System and user: hostname, locale, time zone, keyboard, user with sudo, greetd, simurvan repository, keyring and package, snapper, first snapshot
+- [ ] Post-install verification before the reboot is offered
+- [ ] Terminal interface of Simurvan's own (Libron, Chini, own wording and flow), started on tty1 of the ISO; `--answers` for unattended installs
+- [ ] Interrupted and failed installs: I/O error, full disk, lost mount, power cut mid-install; a re-run on the same disk succeeds
+- [ ] ISO integration: the installer replaces `simurvan-install` and archinstall
+- [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run
 
 ## Phase 0 checklist
 
@@ -59,7 +103,6 @@ the current one is done. Dates are estimates for one part-time developer.
 - [x] CI: fmt, clippy (pedantic, deny unwrap), tests, MSRV, shellcheck, Arch container
 - [x] Create the GitHub org (`simurlabs`, 2026-11-29) and move the repositories (`simurlabs/os`, `simurlabs/pkgs`); the OS is named Simurvan
 - [x] Package repository at `simurlabs/pkgs` (`REPO_URL` in `packaging/repo.conf`, the `PKGS_TOKEN` secret; ADR 0011)
-- [x] Second host for the simurvan channels: codeberg.org/simurlabs/pkgs (ADR 0020)
 - [x] First real run of `install.sh --dry-run` on an Arch VM (iso-e2e.yml, on the installed x86_64 system)
 - [x] Visual language (Chini) and two themes with contrast tests
 - [x] Installer ISO (alpha, pulled forward from phase 6 for VM testing)

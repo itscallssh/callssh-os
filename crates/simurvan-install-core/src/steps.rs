@@ -1,0 +1,1057 @@
+//! The install, step by step. Every command goes through [`Exec`], every
+//! file through the [`Machine`]'s root, so the whole sequence runs in tests
+//! against a script. Each step can be run again from the start on the same
+//! disk: the first one erases it.
+
+use crate::plan::{Confirmed, SUBVOLUMES};
+use crate::{Error, step_err};
+use simurvan_system::limine::{self, KernelFiles};
+use simurvan_system::{Exec, Machine};
+use std::path::{Path, PathBuf};
+
+/// Where things are on the live ISO.
+#[derive(Debug, Clone)]
+pub struct Env {
+    /// `/usr/local/share/simurvan`: packages, `packaging/`, `rootfs/`.
+    pub share: PathBuf,
+    /// Where the new system is mounted.
+    pub mnt: String,
+    /// Scratch space on the live system (RAM).
+    pub work: PathBuf,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Self {
+            share: PathBuf::from("/usr/local/share/simurvan"),
+            mnt: "/mnt".into(),
+            work: PathBuf::from("/tmp/simurvan-install"),
+        }
+    }
+}
+
+/// The steps, in order, as the interface lists them.
+pub const STEPS: [&str; 12] = [
+    "Use Simurvan's snapshot of Arch",
+    "Erase the disk",
+    "Partition",
+    "Make the file systems",
+    "Btrfs subvolumes",
+    "Download the packages",
+    "Install the base system",
+    "Configure the system",
+    "Create the user",
+    "Add Simurvan",
+    "Install Limine",
+    "Check the new system",
+];
+
+/// Progress the interface shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Start(usize, &'static str),
+    Done(usize),
+    Note(String),
+}
+
+/// Packages installed besides `installer/packages/base.txt`.
+pub const BASE: [&str; 17] = [
+    "base",
+    "linux",
+    "linux-firmware",
+    "intel-ucode",
+    "amd-ucode",
+    "btrfs-progs",
+    "dosfstools",
+    "limine",
+    "efibootmgr",
+    "networkmanager",
+    "sudo",
+    "zram-generator",
+    "pipewire",
+    "pipewire-alsa",
+    "pipewire-pulse",
+    "wireplumber",
+    "openssh",
+];
+
+/// Kernel options beyond the root: a quiet boot to the login screen (ADR 0014).
+pub const QUIET: &str =
+    "quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0";
+
+fn run<E: Exec>(
+    m: &Machine<E>,
+    step: &'static str,
+    program: &str,
+    args: &[&str],
+) -> Result<String, Error> {
+    m.exec.output(program, args).map_err(step_err(step))
+}
+
+fn chroot<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    step: &'static str,
+    args: &[&str],
+) -> Result<String, Error> {
+    let mut a = vec![env.mnt.as_str()];
+    a.extend_from_slice(args);
+    run(m, step, "arch-chroot", &a)
+}
+
+fn write(
+    m: &Machine<impl Exec>,
+    env: &Env,
+    step: &'static str,
+    abs: &str,
+    text: &str,
+) -> Result<(), Error> {
+    let p = m.path(&format!("{}{abs}", env.mnt));
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| Error::Step {
+            step,
+            message: format!("{}: {e}", d.display()),
+        })?;
+    }
+    std::fs::write(&p, text).map_err(|e| Error::Step {
+        step,
+        message: format!("{}: {e}", p.display()),
+    })
+}
+
+/// The package list: [`BASE`] and the lines of `packages/base.txt`.
+///
+/// # Errors
+///
+/// Fails when the list on the ISO is missing.
+pub fn packages<E: Exec>(m: &Machine<E>, env: &Env) -> Result<Vec<String>, Error> {
+    let p = m.path(&env.share.join("packages/base.txt").to_string_lossy());
+    let text = std::fs::read_to_string(&p).map_err(|e| Error::Step {
+        step: STEPS[6],
+        message: format!("{}: {e}", p.display()),
+    })?;
+    let mut out: Vec<String> = BASE.iter().map(|s| (*s).to_owned()).collect();
+    for l in text.lines() {
+        let l = l.split('#').next().unwrap_or("").trim();
+        if !l.is_empty() && !out.iter().any(|x| x == l) {
+            out.push(l.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// A package file shipped on the ISO, by name prefix (`simurvan-keyring-`).
+fn iso_pkg<E: Exec>(m: &Machine<E>, env: &Env, prefix: &str) -> Result<PathBuf, Error> {
+    let dir = m.path(&env.share.join("pkgs").to_string_lossy());
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| Error::Step {
+            step: STEPS[9],
+            message: format!("{}: {e}", dir.display()),
+        })?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            n.starts_with(prefix)
+                && n[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
+                && n.contains(".pkg.tar.")
+                && !std::path::Path::new(&n)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("sig"))
+        })
+        .collect();
+    found.sort();
+    found.pop().ok_or_else(|| Error::Step {
+        step: STEPS[9],
+        message: format!("the {prefix}… package is missing from this ISO"),
+    })
+}
+
+/// The two partitions of `disk`, in order, once the kernel has read the new
+/// table.
+fn partitions<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(String, String), Error> {
+    let out = run(
+        m,
+        STEPS[2],
+        "lsblk",
+        &["-n", "-l", "-p", "-o", "PATH,TYPE", disk],
+    )?;
+    let parts: Vec<String> = out
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            match (w.next(), w.next()) {
+                (Some(p), Some("part")) => Some(p.to_owned()),
+                _ => None,
+            }
+        })
+        .collect();
+    match parts.as_slice() {
+        [esp, root] => Ok((esp.clone(), root.clone())),
+        _ => Err(Error::Step {
+            step: STEPS[2],
+            message: format!(
+                "{disk} should have 2 partitions now, it has {}",
+                parts.len()
+            ),
+        }),
+    }
+}
+
+/// Run the whole install. `progress` gets each step's start and end.
+///
+/// # Errors
+///
+/// Stops at the first failing step and names it. The disk is then in no
+/// state to boot: run the install again (the first step erases it).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the install reads top to bottom, one step after another"
+)]
+pub fn install<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    c: &Confirmed,
+    progress: &mut dyn FnMut(Event),
+) -> Result<(), Error> {
+    let plan = c.plan();
+    let a = &plan.answers;
+    let disk = plan.disk.path.as_str();
+    let mnt = env.mnt.as_str();
+    let work = m.path(&env.work.to_string_lossy());
+    std::fs::create_dir_all(&work).map_err(|e| Error::Step {
+        step: STEPS[0],
+        message: e.to_string(),
+    })?;
+    let mut step = 0;
+    let mut begin = |i: usize, progress: &mut dyn FnMut(Event)| {
+        if i > 0 {
+            progress(Event::Done(i - 1));
+        }
+        progress(Event::Start(i, STEPS[i]));
+        step = i;
+    };
+
+    // 0. The snapshot's servers, from the simurvan-snapshot package on the ISO.
+    begin(0, progress);
+    let snap = iso_pkg(m, env, "simurvan-snapshot-")?;
+    let list = run(
+        m,
+        STEPS[0],
+        "bsdtar",
+        &[
+            "-xOf",
+            &snap.to_string_lossy(),
+            "etc/pacman.d/simurvan-archive",
+        ],
+    )?;
+    if !list.lines().any(|l| l.starts_with("Server = https://")) {
+        return Err(Error::Step {
+            step: STEPS[0],
+            message: "the snapshot server list names no server".into(),
+        });
+    }
+    let ml = m.path("/etc/pacman.d/mirrorlist");
+    std::fs::write(&ml, &list).map_err(|e| Error::Step {
+        step: STEPS[0],
+        message: format!("{}: {e}", ml.display()),
+    })?;
+    let _ = m.exec.output(
+        "systemctl",
+        &["stop", "reflector.service", "reflector.timer"],
+    );
+    run(m, STEPS[0], "pacman", &["-Syy", "--noconfirm"])?;
+
+    // 1. Erase: nothing of the disk may be mounted (ours from an earlier run).
+    begin(1, progress);
+    let _ = m.exec.output("umount", &["-R", mnt]);
+    run(m, STEPS[1], "wipefs", &["-a", "-f", disk])?;
+    run(m, STEPS[1], "sgdisk", &["--zap-all", disk])?;
+
+    // 2. GPT: the EFI system partition, then btrfs on the rest.
+    begin(2, progress);
+    run(
+        m,
+        STEPS[2],
+        "sgdisk",
+        &[
+            "-n",
+            "1:1MiB:+1GiB",
+            "-t",
+            "1:ef00",
+            "-c",
+            "1:Simurvan EFI",
+            "-n",
+            "2:0:0",
+            "-t",
+            "2:8304",
+            "-c",
+            "2:Simurvan",
+            disk,
+        ],
+    )?;
+    run(m, STEPS[2], "partprobe", &[disk])?;
+    run(m, STEPS[2], "udevadm", &["settle"])?;
+    let (esp, root) = partitions(m, disk)?;
+
+    // 3.
+    begin(3, progress);
+    run(
+        m,
+        STEPS[3],
+        "mkfs.fat",
+        &["-F", "32", "-n", "SIMURVAN", &esp],
+    )?;
+    run(m, STEPS[3], "mkfs.btrfs", &["-f", "-L", "simurvan", &root])?;
+
+    // 4. Subvolumes, mounted by name (a rolled-back @ is a new subvolume).
+    begin(4, progress);
+    run(m, STEPS[4], "mount", &["-t", "btrfs", &root, mnt])?;
+    for (sv, _) in SUBVOLUMES {
+        run(
+            m,
+            STEPS[4],
+            "btrfs",
+            &["subvolume", "create", &format!("{mnt}/{sv}")],
+        )?;
+    }
+    run(m, STEPS[4], "umount", &[mnt])?;
+    for (sv, at) in SUBVOLUMES {
+        let target = format!("{mnt}{}", if at == "/" { "" } else { at });
+        if at != "/" {
+            run(m, STEPS[4], "mkdir", &["-p", &target])?;
+        }
+        run(
+            m,
+            STEPS[4],
+            "mount",
+            &[
+                "-t",
+                "btrfs",
+                "-o",
+                &format!("subvol={sv},compress=zstd,noatime"),
+                &root,
+                &target,
+            ],
+        )?;
+    }
+    run(m, STEPS[4], "mkdir", &["-p", &format!("{mnt}/boot")])?;
+    run(
+        m,
+        STEPS[4],
+        "mount",
+        &[
+            "-t",
+            "vfat",
+            "-o",
+            "fmask=0077,dmask=0077",
+            &esp,
+            &format!("{mnt}/boot"),
+        ],
+    )?;
+
+    // 5. ADR 0019: every package into the new system's own cache first, the
+    // archive behind each mirror, before anything is installed.
+    begin(5, progress);
+    let pkgs = packages(m, env)?;
+    let fetch_root = work.join("fetch-root");
+    run(
+        m,
+        STEPS[5],
+        "mkdir",
+        &[
+            "-p",
+            &fetch_root.join("var/lib/pacman/local").to_string_lossy(),
+        ],
+    )?;
+    run(
+        m,
+        STEPS[5],
+        "cp",
+        &[
+            "-a",
+            "/var/lib/pacman/sync",
+            &fetch_root.join("var/lib/pacman/").to_string_lossy(),
+        ],
+    )?;
+    let fetch = env.share.join("packaging/pacman-fetch.sh");
+    let cache = format!("{mnt}/var/cache/pacman/pkg");
+    let fr = fetch_root.to_string_lossy().into_owned();
+    let mut args = vec![
+        fetch.to_str().unwrap_or_default(),
+        "--root",
+        &fr,
+        "--cachedir",
+        &cache,
+    ];
+    args.extend(pkgs.iter().map(String::as_str));
+    run(m, STEPS[5], "bash", &args)?;
+
+    // 6. pacstrap reads the new system's cache (its default without -c).
+    begin(6, progress);
+    let mut args = vec!["-K", mnt];
+    args.extend(pkgs.iter().map(String::as_str));
+    run(m, STEPS[6], "pacstrap", &args)?;
+    let fstab = run(m, STEPS[6], "genfstab", &["-U", mnt])?;
+    let fstab = unpin(&fstab);
+    if !fstab
+        .lines()
+        .any(|l| l.split_whitespace().nth(1) == Some("/.snapshots"))
+    {
+        return Err(Error::Step {
+            step: STEPS[6],
+            message: "the new fstab has no /.snapshots line".into(),
+        });
+    }
+    write(m, env, STEPS[6], "/etc/fstab", &fstab)?;
+
+    // 7.
+    begin(7, progress);
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/hostname",
+        &format!("{}\n", a.hostname),
+    )?;
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/hosts",
+        &format!(
+            "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 {0}.localdomain {0}\n",
+            a.hostname
+        ),
+    )?;
+    write(m, env, STEPS[7], "/etc/locale.gen", "en_US.UTF-8 UTF-8\n")?;
+    write(m, env, STEPS[7], "/etc/locale.conf", "LANG=en_US.UTF-8\n")?;
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/vconsole.conf",
+        &format!("KEYMAP={}\n", a.keymap),
+    )?;
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/systemd/zram-generator.conf",
+        "[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n",
+    )?;
+    chroot(m, env, STEPS[7], &["locale-gen"])?;
+    chroot(
+        m,
+        env,
+        STEPS[7],
+        &[
+            "ln",
+            "-sf",
+            &format!("/usr/share/zoneinfo/{}", a.timezone),
+            "/etc/localtime",
+        ],
+    )?;
+    chroot(m, env, STEPS[7], &["hwclock", "--systohc"])?;
+    chroot(
+        m,
+        env,
+        STEPS[7],
+        &[
+            "systemctl",
+            "enable",
+            "NetworkManager.service",
+            "systemd-timesyncd.service",
+        ],
+    )?;
+    chroot(m, env, STEPS[7], &["mkinitcpio", "-P"])?;
+
+    // 8. The password is hashed from a file in RAM, never on the target.
+    begin(8, progress);
+    let pw = work.join("pw");
+    write_secret(&pw, &a.password).map_err(|e| Error::Step {
+        step: STEPS[8],
+        message: e,
+    })?;
+    let hash = m
+        .exec
+        .output("openssl", &["passwd", "-6", "-in", &pw.to_string_lossy()]);
+    let _ = std::fs::remove_file(&pw);
+    let hash = hash.map_err(step_err(STEPS[8]))?.trim().to_owned();
+    if !hash.starts_with("$6$") {
+        return Err(Error::Step {
+            step: STEPS[8],
+            message: "openssl did not return a SHA-512 crypt hash".into(),
+        });
+    }
+    chroot(
+        m,
+        env,
+        STEPS[8],
+        &[
+            "useradd",
+            "-m",
+            "-G",
+            "wheel",
+            "-s",
+            "/bin/bash",
+            &a.username,
+        ],
+    )?;
+    chroot(m, env, STEPS[8], &["usermod", "-p", &hash, &a.username])?;
+    write(
+        m,
+        env,
+        STEPS[8],
+        "/etc/sudoers.d/10-wheel",
+        "%wheel ALL=(ALL:ALL) ALL\n",
+    )?;
+    chroot(
+        m,
+        env,
+        STEPS[8],
+        &["chmod", "0440", "/etc/sudoers.d/10-wheel"],
+    )?;
+    chroot(m, env, STEPS[8], &["visudo", "-c"])?;
+
+    // 9. Simurvan's packages from the ISO, its repository, snapper, login.
+    begin(9, progress);
+    let mut files = Vec::new();
+    for p in [
+        "simurvan-keyring-",
+        "simurvan-snapshot-",
+        "quickshell-",
+        "simurvan-",
+    ] {
+        let f = iso_pkg(m, env, p)?;
+        let name = f
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        run(
+            m,
+            STEPS[9],
+            "install",
+            &[
+                "-Dm644",
+                &f.to_string_lossy(),
+                &format!("{mnt}/var/tmp/{name}"),
+            ],
+        )?;
+        files.push(format!("/var/tmp/{name}"));
+    }
+    let mut args = vec!["pacman", "-U", "--noconfirm", "--needed"];
+    args.extend(files.iter().map(String::as_str));
+    chroot(m, env, STEPS[9], &args)?;
+    for f in &files {
+        let _ = std::fs::remove_file(m.path(&format!("{mnt}{f}")));
+    }
+    for p in [
+        "simurvan",
+        "simurvan-keyring",
+        "simurvan-snapshot",
+        "quickshell",
+    ] {
+        chroot(m, env, STEPS[9], &["pacman", "-Qkk", p])?;
+    }
+    run(
+        m,
+        STEPS[9],
+        "bash",
+        &[
+            &env.share.join("packaging/pacman-repo.sh").to_string_lossy(),
+            &format!("{mnt}/etc/pacman.conf"),
+        ],
+    )?;
+    run(
+        m,
+        STEPS[9],
+        "cp",
+        &["-rT", &env.share.join("rootfs").to_string_lossy(), mnt],
+    )?;
+    // snapper's .snapshots inside @ is replaced by @snapshots (Arch wiki).
+    run(m, STEPS[9], "umount", &[&format!("{mnt}/.snapshots")])?;
+    run(m, STEPS[9], "rmdir", &[&format!("{mnt}/.snapshots")])?;
+    chroot(
+        m,
+        env,
+        STEPS[9],
+        &["snapper", "--no-dbus", "-c", "root", "create-config", "/"],
+    )?;
+    run(
+        m,
+        STEPS[9],
+        "btrfs",
+        &["subvolume", "delete", &format!("{mnt}/.snapshots")],
+    )?;
+    run(
+        m,
+        STEPS[9],
+        "install",
+        &["-d", "-m", "750", &format!("{mnt}/.snapshots")],
+    )?;
+    run(
+        m,
+        STEPS[9],
+        "mount",
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            "subvol=@snapshots,compress=zstd,noatime",
+            &root,
+            &format!("{mnt}/.snapshots"),
+        ],
+    )?;
+    run(m, STEPS[9], "chmod", &["750", &format!("{mnt}/.snapshots")])?;
+    chroot(
+        m,
+        env,
+        STEPS[9],
+        &[
+            "snapper",
+            "--no-dbus",
+            "-c",
+            "home",
+            "create-config",
+            "/home",
+        ],
+    )?;
+    chroot(
+        m,
+        env,
+        STEPS[9],
+        &[
+            "systemctl",
+            "enable",
+            "snapper-timeline.timer",
+            "snapper-cleanup.timer",
+            "simurvan-firstboot.service",
+            "bluetooth.service",
+            "power-profiles-daemon.service",
+            "greetd.service",
+        ],
+    )?;
+    chroot(
+        m,
+        env,
+        STEPS[9],
+        &[
+            "systemctl",
+            "is-enabled",
+            "--quiet",
+            "simurvan-update-recover.service",
+        ],
+    )?;
+    chroot(m, env, STEPS[9], &["fc-cache", "-f"])?;
+    chroot(
+        m,
+        env,
+        STEPS[9],
+        &[
+            "runuser",
+            "-l",
+            &a.username,
+            "-c",
+            "/usr/lib/simurvan/setup-user",
+        ],
+    )?;
+
+    // 10. Limine (ADR 0021), through the same module update and doctor use.
+    begin(10, progress);
+    let target = Machine {
+        root: m.path(mnt),
+        exec: &m.exec,
+    };
+    let uuid = run(m, STEPS[10], "blkid", &["-s", "UUID", "-o", "value", &root])?
+        .trim()
+        .to_owned();
+    if uuid.is_empty() {
+        return Err(Error::Step {
+            step: STEPS[10],
+            message: format!("no file system UUID on {root}"),
+        });
+    }
+    let cmdline = format!("root=UUID={uuid} rw rootflags=subvol=@ {QUIET}");
+    install_limine(&target, disk, &cmdline).map_err(step_err(STEPS[10]))?;
+    // The first copy of the kernel files in @; the pacman hook keeps it current.
+    chroot(m, env, STEPS[10], &["simurvan", "boot", "backup"])?;
+
+    // 11.
+    begin(11, progress);
+    let problems = verify(&target, mnt);
+    if !problems.is_empty() {
+        return Err(Error::Step {
+            step: STEPS[11],
+            message: problems.join("; "),
+        });
+    }
+    write(
+        m,
+        env,
+        STEPS[11],
+        "/var/lib/simurvan/installed",
+        "verified by simurvan-installer\n",
+    )?;
+    run(m, STEPS[11], "sync", &[])?;
+    progress(Event::Done(11));
+    Ok(())
+}
+
+fn write_secret(p: &Path, s: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(p)
+        .map_err(|e| e.to_string())?;
+    f.write_all(s.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// `subvolid=` out of btrfs lines: a rolled-back `@` has a new id.
+pub fn unpin(fstab: &str) -> String {
+    let mut out = String::new();
+    for l in fstab.lines() {
+        let fields: Vec<&str> = l.split_whitespace().collect();
+        if fields.len() >= 4 && fields[2] == "btrfs" {
+            let opts: Vec<&str> = fields[3]
+                .split(',')
+                .filter(|o| !o.starts_with("subvolid="))
+                .collect();
+            let mut f = fields.clone();
+            let joined = opts.join(",");
+            f[3] = &joined;
+            out.push_str(&f.join("\t"));
+        } else {
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Limine on the new system's EFI partition (`target` is the new system's
+/// root): both slots filled with the installed kernel, the standard config,
+/// the EFI binary at Simurvan's path and the removable path, and a firmware
+/// boot entry.
+///
+/// # Errors
+///
+/// Fails when a file is missing, the config does not check out, or the
+/// firmware entry cannot be created.
+pub fn install_limine<E: Exec>(
+    target: &Machine<&E>,
+    disk: &str,
+    cmdline: &str,
+) -> Result<(), simurvan_system::Error> {
+    let esp = target.path(limine::ESP);
+    let mut files = KernelFiles::arch_linux(None);
+    if !esp.join("initramfs-linux-fallback.img").exists() {
+        files.fallback_initramfs = None;
+    }
+    for slot in [limine::SLOT_A, limine::SLOT_B] {
+        limine::fill_slot(&esp, slot, &esp, &files)?;
+    }
+    limine::write_config(target, &limine::standard(&files, cmdline))?;
+    let efi = target.path("/usr/share/limine/BOOTX64.EFI");
+    for dir in ["EFI/simurvan", "EFI/BOOT"] {
+        let d = esp.join(dir);
+        std::fs::create_dir_all(&d).map_err(|e| simurvan_system::Error::Io {
+            path: d.clone(),
+            source: e,
+        })?;
+        let to = d.join("BOOTX64.EFI");
+        std::fs::copy(&efi, &to).map_err(|e| simurvan_system::Error::Io {
+            path: to.clone(),
+            source: e,
+        })?;
+        std::fs::File::open(&to)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| simurvan_system::Error::Io {
+                path: to.clone(),
+                source: e,
+            })?;
+    }
+    let list = target.exec.output("efibootmgr", &[])?;
+    if !list.lines().any(|l| l.contains("Simurvan")) {
+        target.exec.output(
+            "efibootmgr",
+            &[
+                "--create",
+                "--disk",
+                disk,
+                "--part",
+                "1",
+                "--loader",
+                "\\EFI\\simurvan\\BOOTX64.EFI",
+                "--label",
+                "Simurvan",
+                "--unicode",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// What must hold before the reboot is offered.
+pub fn verify<E: Exec>(target: &Machine<&E>, mnt: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let esp = target.path(limine::ESP);
+    match limine::read_config(target) {
+        Ok(c) => out.extend(c.problems(&esp)),
+        Err(e) => out.push(format!("Limine config: {e}")),
+    }
+    for slot in [limine::SLOT_A, limine::SLOT_B] {
+        if let Err(e) = limine::slot_ok(&esp, slot) {
+            out.push(e);
+        }
+    }
+    for f in ["EFI/simurvan/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"] {
+        if !esp.join(f).is_file() {
+            out.push(format!("{f} is missing"));
+        }
+    }
+    let fstab = std::fs::read_to_string(target.path("/etc/fstab")).unwrap_or_default();
+    if fstab.contains("subvolid=") {
+        out.push("fstab still pins a subvolume id".into());
+    }
+    for (sv, at) in SUBVOLUMES {
+        if !fstab.lines().any(|l| {
+            l.split_whitespace().nth(1) == Some(at) && l.contains(&format!("subvol=/{sv}"))
+        }) && !fstab
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(at) && l.contains(&format!("subvol={sv}")))
+        {
+            out.push(format!("fstab does not mount {sv} at {at}"));
+        }
+    }
+    if !target.path("/etc/os-release").is_file() {
+        out.push(format!("{mnt}/etc/os-release is missing"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpins_subvolume_ids_only_on_btrfs_lines() {
+        let f = "UUID=a\t/\tbtrfs\trw,noatime,compress=zstd,subvolid=256,subvol=/@\t0 0\nUUID=b\t/boot\tvfat\trw,subvolid=1\t0 2\n";
+        let u = unpin(f);
+        assert!(u.contains("rw,noatime,compress=zstd,subvol=/@"));
+        assert!(!u.lines().next().unwrap_or("").contains("subvolid"));
+        assert!(u.contains("/boot\tvfat\trw,subvolid=1"));
+    }
+
+    #[test]
+    fn steps_are_named_in_order() {
+        assert_eq!(STEPS.len(), 12);
+        assert_eq!(STEPS[10], "Install Limine");
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "t, c, m, s, r as in the other tests"
+)]
+mod install_tests {
+    use super::*;
+    use crate::answers::Answers;
+    use crate::fake::Script;
+    use crate::plan::Plan;
+
+    fn setup(t: &Path) {
+        let w = |p: &str, b: &str| {
+            let p = t.join(p);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(t)).is_ok());
+            assert!(std::fs::write(p, b).is_ok());
+        };
+        w(
+            "usr/local/share/simurvan/packages/base.txt",
+            "snapper\n# c\ngreetd\nsudo\n",
+        );
+        for p in [
+            "simurvan-keyring-20261128-1-any",
+            "simurvan-snapshot-2026.11.29-1-any",
+            "quickshell-0.3.2-1.2-x86_64",
+            "simurvan-0.0.1.r1.gabc-1-x86_64",
+        ] {
+            w(&format!("usr/local/share/simurvan/pkgs/{p}.pkg.tar.zst"), p);
+            w(
+                &format!("usr/local/share/simurvan/pkgs/{p}.pkg.tar.zst.sig"),
+                "sig",
+            );
+        }
+        w("etc/pacman.d/mirrorlist", "old\n");
+        // What pacstrap and mkinitcpio leave in the new system.
+        w("mnt/boot/vmlinuz-linux", "kernel");
+        w("mnt/boot/initramfs-linux.img", "initramfs");
+        w("mnt/usr/share/limine/BOOTX64.EFI", "limine");
+        w("mnt/etc/os-release", "NAME=Arch\n");
+    }
+
+    fn confirmed() -> Option<Confirmed> {
+        let disks = crate::disks::parse(
+            r#"{"blockdevices":[{"path":"/dev/vda","type":"disk","size":42949672960,"model":"QEMU","serial":null,"tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null]}]}"#,
+            None,
+        )
+        .ok()?;
+        let a = Answers {
+            disk: "/dev/vda".into(),
+            username: "saman".into(),
+            password: "secret".into(),
+            erase: "/dev/vda".into(),
+            ..Answers::default()
+        };
+        Plan::new(&disks, a).ok()?.confirm("/dev/vda").ok()
+    }
+
+    const FSTAB: &str = "UUID=r\t/\tbtrfs\trw,subvolid=256,subvol=/@\t0 0\nUUID=r\t/home\tbtrfs\trw,subvolid=257,subvol=/@home\t0 0\nUUID=r\t/.snapshots\tbtrfs\trw,subvol=/@snapshots\t0 0\nUUID=r\t/var/log\tbtrfs\trw,subvol=/@log\t0 0\nUUID=r\t/var/cache/pacman/pkg\tbtrfs\trw,subvol=/@pkg\t0 0\nUUID=e\t/boot\tvfat\trw\t0 2\n";
+
+    fn script() -> Script {
+        Script::default()
+            .ok(
+                "bsdtar -xOf",
+                "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
+            )
+            .ok(
+                "lsblk -n -l -p -o PATH,TYPE /dev/vda",
+                "/dev/vda disk\n/dev/vda1 part\n/dev/vda2 part\n",
+            )
+            .ok("genfstab", FSTAB)
+            .ok("openssl passwd -6", "$6$salt$hash\n")
+            .ok("blkid", "1234-uuid\n")
+            .ok(
+                "efibootmgr",
+                "BootOrder: 0001\nBoot0001* UEFI QEMU HARDDISK\n",
+            )
+            .lenient()
+    }
+
+    #[test]
+    fn a_whole_install_runs_every_step_in_order_and_leaves_a_verified_limine_setup() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script(),
+        };
+        let mut events = Vec::new();
+        let r = install(&m, &Env::default(), &c, &mut |e| events.push(e));
+        assert!(r.is_ok(), "{r:?}");
+        let seen = m.exec.seen();
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        // Nothing touches the disk before the erase step, and the order holds.
+        assert!(pos("wipefs -a -f /dev/vda") < pos("sgdisk --zap-all"));
+        assert!(pos("sgdisk --zap-all") < pos("sgdisk -n 1:1MiB:+1GiB"));
+        assert!(pos("mkfs.fat -F 32 -n SIMURVAN /dev/vda1").is_some());
+        assert!(pos("mkfs.btrfs -f -L simurvan /dev/vda2").is_some());
+        assert!(
+            pos("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh")
+                < pos("pacstrap -K /mnt")
+        );
+        assert!(seen.iter().any(|c| c.starts_with(
+            "efibootmgr --create --disk /dev/vda --part 1 --loader \\EFI\\simurvan\\BOOTX64.EFI"
+        )));
+        assert!(
+            !seen.iter().any(|c| c.contains("secret")),
+            "the password reached a command line"
+        );
+        assert!(!t.path().join("tmp/simurvan-install/pw").exists());
+        // The new system: Limine config, two slots, fstab without ids.
+        let tm = Machine {
+            root: t.path().join("mnt"),
+            exec: &m.exec,
+        };
+        let cfg = simurvan_system::limine::read_config(&tm);
+        assert!(
+            cfg.as_ref().is_ok_and(|c| c.entries[0]
+                .cmdline
+                .starts_with("root=UUID=1234-uuid rw rootflags=subvol=@ quiet")),
+            "{cfg:?}"
+        );
+        assert!(verify(&tm, "/mnt").is_empty(), "{:?}", verify(&tm, "/mnt"));
+        let fstab = std::fs::read_to_string(t.path().join("mnt/etc/fstab")).unwrap_or_default();
+        assert!(!fstab.contains("subvolid"));
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("etc/pacman.d/mirrorlist"))
+                .unwrap_or_default()
+                .lines()
+                .next(),
+            Some("Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch")
+        );
+        assert_eq!(events.last(), Some(&Event::Done(11)));
+        assert!(t.path().join("mnt/var/lib/simurvan/installed").exists());
+    }
+
+    #[test]
+    fn a_failing_step_stops_the_install_and_names_the_step() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script().fail(
+                "pacstrap",
+                "error: failed to commit transaction (No space left on device)",
+            ),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Step { step, message }) if *step == STEPS[6] && message.contains("No space left")),
+            "{r:?}"
+        );
+        assert!(
+            !m.exec.seen().iter().any(|c| c.contains("useradd")),
+            "went on after the failure"
+        );
+        assert!(!t.path().join("mnt/var/lib/simurvan/installed").exists());
+    }
+
+    #[test]
+    fn a_download_failure_stops_before_anything_is_installed() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script().fail(
+                "bash /usr/local/share/simurvan/packaging/pacman-fetch.sh",
+                "404",
+            ),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(matches!(&r, Err(Error::Step { step, .. }) if *step == STEPS[5]));
+        assert!(!m.exec.seen().iter().any(|c| c.starts_with("pacstrap")));
+    }
+
+    #[test]
+    fn a_disk_that_does_not_show_two_partitions_stops_before_formatting() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let s = Script::default()
+            .ok("bsdtar -xOf", "Server = https://a/$repo\n")
+            .ok("lsblk -n -l -p -o PATH,TYPE /dev/vda", "/dev/vda disk\n")
+            .lenient();
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: s,
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(matches!(&r, Err(Error::Step { step, .. }) if *step == STEPS[2]));
+        assert!(!m.exec.seen().iter().any(|c| c.starts_with("mkfs")));
+    }
+}

@@ -46,6 +46,9 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0009](adr/0009-update-journal.md) An update journal, recovered at boot
 - [0010](adr/0010-fallback-boot-entry.md) Boot the kernel from before the update while an update runs
 - [0011](adr/0011-three-repositories.md) Three repositories: source with the ISO, packages, the user's config
+- [0012](adr/0012-dated-arch-snapshots.md) to [0020](adr/0020-second-repository-host.md): dated Arch snapshots, stable by promotion, graphical login, Quickshell, aarch64, package caches, a second repository host
+- [0021](adr/0021-limine-bootloader.md) Limine is the boot loader (phase 1A; supersedes 0010 when done)
+- [0022](adr/0022-native-installer.md) Simurvan's own installer on the ISO (phase 1B; supersedes 0007 when done)
 
 Visual language: [DESIGN.md](DESIGN.md).
 

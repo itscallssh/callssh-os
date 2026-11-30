@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod arch_snapshot;
+mod boot;
 mod repo_key;
 mod system_files;
 
@@ -132,6 +133,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         check_root_fs(host),
         check_rollback_layout(host),
         check_update(host),
+        boot::check(host),
         check_binary(
             host,
             "pacman",

@@ -26,7 +26,7 @@ WORK=${3:?work dir}
 TIMEOUT=${DUAL_E2E_TIMEOUT:-1200}  # the install, about 3 min with KVM
 # A boot from the disk takes about a minute: a stuck one ends here rather
 # than at the install's limit.
-BOOT_TIMEOUT=${DUAL_E2E_BOOT_TIMEOUT:-900}
+BOOT_TIMEOUT=${DUAL_E2E_BOOT_TIMEOUT:-600}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 # The passphrase, also the user's password: typed at the boot screen every

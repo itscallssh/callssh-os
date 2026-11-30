@@ -1,0 +1,44 @@
+name: Limine
+
+# ADR 0021: what the Limine boot design rests on, on real UEFI firmware
+# (QEMU + OVMF through Limine's own EFI binary; never QEMU -kernel).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tests/limine/**
+      - packaging/snapshot.conf
+      - crates/simurvan-system/src/limine*
+      - .github/workflows/limine.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: limine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Limine boot variables on OVMF (one-shot, default, failed trial)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            qemu-system-x86 ovmf libarchive-tools zstd cpio dosfstools mtools gdisk file
+      - name: Let QEMU use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: bash tests/limine/probe.sh /tmp/probe
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: limine-probe-logs
+          path: /tmp/probe/boot-*.txt
+          retention-days: 14

@@ -607,7 +607,7 @@ pub fn recover<E: Exec>(m: &Machine<E>) -> Result<Recovery, Error> {
     fallback::disarm(m)?;
     Ok(Recovery {
         action,
-        reboot: reboot_needed(m),
+        reboot: modules_missing(m),
     })
 }
 
@@ -1126,15 +1126,28 @@ fn config_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
     problems
 }
 
-/// The running kernel's modules are gone (it was upgraded): new modules
-/// cannot load until a reboot.
+/// After an update: the running kernel's package is gone (it was
+/// upgraded), so the next boot starts another kernel. Its modules may still
+/// load from a kept copy ([`crate::modules`]), so this asks for a reboot "when
+/// convenient", never forces one.
 fn reboot_needed<E: Exec>(m: &Machine<E>) -> bool {
-    std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease")).is_ok_and(|r| {
-        let r = r.trim();
-        // A kept copy (crate::modules) lets the running kernel load its
-        // modules, but its package is gone: the next boot starts another.
-        !m.path(crate::modules::MODULES).join(r).is_dir() || crate::modules::is_kept(m, r)
+    running_release(m).is_some_and(|r| {
+        !m.path(crate::modules::MODULES).join(&r).is_dir() || crate::modules::is_kept(m, &r)
     })
+}
+
+/// At boot, after recovery: the running kernel has no modules on disk at
+/// all, so the machine cannot load a driver until it reboots. A kept copy
+/// is not missing: it is how the previous kernel's slot runs (ADR 0021),
+/// and rebooting from it would leave the fallback the moment it is used.
+fn modules_missing<E: Exec>(m: &Machine<E>) -> bool {
+    running_release(m).is_some_and(|r| !m.path(crate::modules::MODULES).join(r).is_dir())
+}
+
+fn running_release<E: Exec>(m: &Machine<E>) -> Option<String> {
+    std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease"))
+        .ok()
+        .map(|r| r.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -1875,6 +1888,49 @@ mod tests {
         journal_at(r, "version=1\nphase=finished\nresult=ok\n");
         assert_eq!(recover(&m).ok().map(|r| r.action), Some(Recovered::Nothing));
         assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn recovery_on_the_previous_kernels_slot_does_not_reboot() {
+        // The previous kernel's slot runs on its kept modules: its package
+        // is gone, but rebooting would leave the fallback the moment it is
+        // needed (a failed new kernel would then boot again).
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(r, "proc/sys/kernel/osrelease", "6.16.0-arch1-1\n");
+        write(r, "usr/lib/modules/6.16.0-arch1-1/modules.dep", "");
+        write(
+            r,
+            &format!(
+                "usr/lib/modules/6.16.0-arch1-1/{}",
+                crate::modules::KEPT_MARK
+            ),
+            "",
+        );
+        let m = machine(r, Script::default());
+        let rec = recover(&m).ok();
+        assert_eq!(rec.as_ref().map(|r| &r.action), Some(&Recovered::Nothing));
+        assert_eq!(rec.map(|r| r.reboot), Some(false));
+        assert!(
+            reboot_needed(&m),
+            "an update still says: reboot when convenient"
+        );
+    }
+
+    #[test]
+    fn recovery_reboots_when_the_running_kernel_has_no_modules() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        write(r, "proc/sys/kernel/osrelease", "6.16.0-arch1-1\n");
+        let m = machine(r, Script::default());
+        assert_eq!(recover(&m).ok().map(|r| r.reboot), Some(true));
+    }
+
+    #[test]
+    fn recovery_on_the_installed_kernel_does_not_reboot() {
+        let Some(t) = setup() else { return };
+        let m = machine(t.path(), Script::default());
+        assert_eq!(recover(&m).ok().map(|r| r.reboot), Some(false));
     }
 
     #[test]

@@ -1018,8 +1018,12 @@ fn config_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
 /// The running kernel's modules are gone (it was upgraded): new modules
 /// cannot load until a reboot.
 fn reboot_needed<E: Exec>(m: &Machine<E>) -> bool {
-    std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease"))
-        .is_ok_and(|r| !m.path("/usr/lib/modules").join(r.trim()).is_dir())
+    std::fs::read_to_string(m.path("/proc/sys/kernel/osrelease")).is_ok_and(|r| {
+        let r = r.trim();
+        // A kept copy (crate::modules) lets the running kernel load its
+        // modules, but its package is gone: the next boot starts another.
+        !m.path(crate::modules::MODULES).join(r).is_dir() || crate::modules::is_kept(m, r)
+    })
 }
 
 #[cfg(test)]

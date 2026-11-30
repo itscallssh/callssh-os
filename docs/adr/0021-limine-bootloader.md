@@ -171,3 +171,38 @@ machine can be moved back by reinstalling systemd-boot (`bootctl install`)
 and restoring the snapshot's `/boot` copy, which still contains the
 systemd-boot entries from before the migration; a documented procedure is
 part of phase 1A.
+
+## Amendment (2026-11-30): the previous kernel stays whole, and a failed trial ends
+Found while writing the end-to-end test of a real `linux` package update.
+
+- **The previous kernel's modules are kept.** pacman removes
+  `/usr/lib/modules/<old>` with the old package, so the slot that starts
+  the previous kernel (a failed trial, a cut-off update, the menu) reached
+  the root on its initramfs and then had no modules: no network, no sound,
+  no GPU or USB storage driver. A `PreTransaction` hook on
+  `usr/lib/modules/*/vmlinuz` (`simurvan boot modules-save`, `AbortOnFail`)
+  copies every installed kernel's modules aside (a reflink on btrfs, so no
+  space until files differ); a `PostTransaction` hook
+  (`simurvan boot modules-restore`, before the boot copy) puts back the
+  directory of a kernel whose package went away, without `pkgbase` (it is
+  not an installed kernel: no initramfs is built for it, the health check
+  does not count it) and with `.simurvan-kept`. A kept directory is
+  removed once neither the running kernel nor any kernel image a Limine
+  entry starts is of its release (read from the image's setup header);
+  when an image cannot be read, nothing is removed. `reboot needed` counts
+  a running kernel whose directory is a kept copy.
+- **The fallback is a kernel that booted.** When `LoaderEntryDefault`
+  already names a complete slot (a trial pending, or failed), the next
+  update arms that slot again instead of copying the current entry's files
+  (an untried or failed kernel) into the other one.
+- **A failed trial is answered** by the next kernel that boots as a trial
+  (the boot check removes `trial-failed`), or by a rollback, which puts the
+  snapshot's kernel in `/boot` and clears `LoaderEntryDefault`,
+  `LoaderEntryOneShot`, the trial, the failed trial and the armed slot.
+  Before, doctor's advice (roll back) left the failure on record for good.
+- Tested end to end (ISO E2E, boots 7 to 12): the fix after a failed
+  trial keeps the slot that booted and answers the failure; Arch's own
+  `linux` package replaces the release before it, its first boot is a
+  trial and is confirmed, and the previous kernel's slot then runs with
+  its own modules (the network card's driver loads, `modprobe` works).
+  Removing kept modules once no entry starts their kernel is unit-tested.

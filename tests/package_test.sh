@@ -61,6 +61,8 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/share/libalpm/hooks/96-simurvan-limine.hook \
     /usr/lib/systemd/system/simurvan-firstboot.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
+    /usr/share/libalpm/hooks/00-simurvan-modules-save.hook \
+    /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook \
     /etc/snapper/filters/simurvan.txt \
     /usr/lib/simurvan/greeter /usr/lib/simurvan/session /usr/lib/simurvan/pacman-fetch \
     /usr/share/simurvan/greetd.toml /usr/share/simurvan/hypr/greeter.lua \
@@ -79,6 +81,7 @@ check "with its repo.conf" test -f /usr/lib/simurvan/repo.conf
 check "the recovery service is enabled" test -L /etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service
 check "the boot check is enabled (ADR 0021)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-boot-check.service
 check "the hook runs the packaged binary" grep -qx 'Exec = /usr/bin/simurvan boot backup' /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook
+check "the modules hooks run the packaged binary" bash -c 'grep -qx "Exec = /usr/bin/simurvan boot modules-save" /usr/share/libalpm/hooks/00-simurvan-modules-save.hook && grep -qx AbortOnFail /usr/share/libalpm/hooks/00-simurvan-modules-save.hook && grep -qx "Exec = /usr/bin/simurvan boot modules-restore" /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook'
 check "the sealed files match their manifest" bash -c 'cd /usr/share/simurvan && sha256sum -c --quiet MANIFEST.sha256'
 check "the manifest does not list itself" bash -c '! grep -q MANIFEST /usr/share/simurvan/MANIFEST.sha256'
 check "nothing under /usr/local" bash -c '! pacman -Qlq simurvan | grep -q "^/usr/local"'

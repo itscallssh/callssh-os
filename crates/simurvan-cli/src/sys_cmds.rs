@@ -299,6 +299,46 @@ pub fn boot_config() -> ExitCode {
     }
 }
 
+pub fn modules_save() -> ExitCode {
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    match simurvan_system::modules::save(&m) {
+        Ok(v) if v.is_empty() => ExitCode::SUCCESS,
+        Ok(v) => {
+            println!("Kept a copy of the modules of {}.", v.join(", "));
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn modules_restore() -> ExitCode {
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    match simurvan_system::modules::restore(&m) {
+        Ok(k) => {
+            if !k.restored.is_empty() {
+                println!(
+                    "Kept the modules of {} for the boot entry that can still start it.",
+                    k.restored.join(", ")
+                );
+            }
+            if !k.pruned.is_empty() {
+                println!(
+                    "Removed the kept modules of {}: no boot entry starts it any more.",
+                    k.pruned.join(", ")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
 pub fn boot_check() -> ExitCode {
     use simurvan_system::limine::{self, Check};
     let m = Machine::system();

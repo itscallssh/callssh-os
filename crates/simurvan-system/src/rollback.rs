@@ -128,7 +128,9 @@ fn swap_root<E: Exec>(m: &Machine<E>, number: u32, unix_now: u64) -> Result<Done
         if journal.exists() {
             std::fs::remove_file(&journal).map_err(crate::io_err(&journal))?;
         }
-        boot::restore_from(m, &boot::source_in(&root))
+        let names = boot::restore_from(m, &boot::source_in(&root))?;
+        crate::limine::after_rollback(m)?;
+        Ok(names)
     })();
     if let Err(e) = finish {
         // Back to the root we started from, with its own kernel files.

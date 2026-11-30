@@ -1428,19 +1428,35 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     let cfg = read_config(m)?;
     let files = current_files(&cfg)?;
     let vars = EfiVars::of(m);
-    let (slot, entry) = spare_slot(&vars);
-    let need = slot_need(&esp, slot, &esp, &files)?;
-    esp_check(m, need + ARM_HEADROOM)?;
-    fill_slot(&esp, slot, &esp, &files)?;
-    slot_ok(&esp, slot).map_err(Error::Invalid)?;
+    // A slot that is already the default is what boots this machine now:
+    // after a new kernel's trial failed, or while one waits for its trial.
+    // The files of the current entry are then that untried or failed
+    // kernel, so they never become the fallback: the update keeps the
+    // default slot as it is (ADR 0021, amendment of 2026-11-30).
+    let default_slot = match vars.get("LoaderEntryDefault").as_deref() {
+        Some(ENTRY_PREVIOUS_A) if slot_ok(&esp, SLOT_A).is_ok() => Some(ENTRY_PREVIOUS_A),
+        Some(ENTRY_PREVIOUS_B) if slot_ok(&esp, SLOT_B).is_ok() => Some(ENTRY_PREVIOUS_B),
+        _ => None,
+    };
+    let entry = if let Some(entry) = default_slot {
+        esp_check(m, ARM_HEADROOM)?;
+        entry
+    } else {
+        let (slot, entry) = spare_slot(&vars);
+        let need = slot_need(&esp, slot, &esp, &files)?;
+        esp_check(m, need + ARM_HEADROOM)?;
+        fill_slot(&esp, slot, &esp, &files)?;
+        slot_ok(&esp, slot).map_err(Error::Invalid)?;
+        entry
+    };
     if cfg.entry(entry).is_none() {
         return Err(Error::Invalid(format!("{CONFIG} has no `{entry}` entry")));
     }
     vars.set(&m.exec, "LoaderEntryDefault", entry)?;
     // A trial still pending from an earlier update is for the kernel this
-    // update is about to replace: the slot just filled holds that kernel,
-    // and booting it as a one-shot while pacman rewrites it could start a
-    // half-written one. The end of this update decides afresh.
+    // update is about to replace: booting it as a one-shot while pacman
+    // rewrites it could start a half-written one. The slot that was the
+    // default stays so; the end of this update decides afresh.
     vars.remove(&m.exec, "LoaderEntryOneShot")?;
     let trial = esp.join(TRIAL);
     if trial.exists() {
@@ -1448,6 +1464,31 @@ pub fn arm<E: Exec>(m: &Machine<E>) -> Result<bool, Error> {
     }
     crate::write_atomic(&esp.join(ARMED), format!("{entry}\n").as_bytes())?;
     Ok(true)
+}
+
+/// After a rollback put the snapshot's kernel files in `/boot`: the next
+/// boot is that system with its own kernel through the current entry, so
+/// no slot stays the default and no trial, or failed trial, is pending.
+/// Nothing on a machine that does not boot through Limine.
+///
+/// # Errors
+///
+/// Fails when a variable or marker cannot be removed.
+pub fn after_rollback<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    if !configured(m) {
+        return Ok(());
+    }
+    let esp = m.path(ESP);
+    let vars = EfiVars::of(m);
+    vars.remove(&m.exec, "LoaderEntryOneShot")?;
+    vars.remove(&m.exec, "LoaderEntryDefault")?;
+    for f in [TRIAL, TRIAL_FAILED, ARMED] {
+        let p = esp.join(f);
+        if p.exists() {
+            std::fs::remove_file(&p).map_err(io_err(&p))?;
+        }
+    }
+    crate::boot::sync_dir(&esp.join("simurvan"))
 }
 
 /// Whether a slot is the default for an update now.
@@ -1534,7 +1575,15 @@ pub fn boot_check<E: Exec>(m: &Machine<E>) -> Result<Check, Error> {
         vars.remove(&m.exec, "LoaderEntryDefault")?;
         vars.remove(&m.exec, "LoaderEntryOneShot")?;
         std::fs::remove_file(&trial).map_err(io_err(&trial))?;
+        // A trial that failed before this one is answered: a kernel booted.
+        let failed = esp.join(TRIAL_FAILED);
+        if failed.exists() {
+            std::fs::remove_file(&failed).map_err(io_err(&failed))?;
+        }
         crate::boot::sync_dir(&esp.join("simurvan"))?;
+        // The kept modules of a kernel no entry starts any more can go;
+        // failing that is not a reason to doubt the new kernel.
+        let _ = crate::modules::prune(m);
         return Ok(Check::Blessed);
     }
     let failed = esp.join(TRIAL_FAILED);
@@ -2446,20 +2495,102 @@ mod tests {
         assert!(disarm(&mm).is_ok());
         assert!(esp.join(TRIAL).exists());
         // Another update before any reboot: the trial of K2 is called off,
-        // K2 goes into the other slot and becomes the default.
+        // and K2, never booted, does not become the fallback: slot A (K1,
+        // which booted) stays the default and slot B is not written.
         assert_eq!(arm(&mm).ok(), Some(true));
         let v = EfiVars::of(&mm);
         assert_eq!(v.get("LoaderEntryOneShot"), None);
         assert!(!esp.join(TRIAL).exists());
         assert_eq!(
             v.get("LoaderEntryDefault").as_deref(),
-            Some(ENTRY_PREVIOUS_B)
+            Some(ENTRY_PREVIOUS_A)
         );
-        assert_eq!(slot_ok(&esp, SLOT_B), Ok(()));
-        assert!(crate::boot::same_file(
+        assert_eq!(slot_ok(&esp, SLOT_A), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(esp.join(SLOT_B).join("vmlinuz-linux"))
+                .ok()
+                .as_deref(),
+            Some("K1"),
+            "slot B not written"
+        );
+        assert_eq!(
+            std::fs::read_to_string(esp.join(ARMED)).ok().as_deref(),
+            Some("simurvan-previous-a\n")
+        );
+    }
+
+    #[test]
+    fn after_a_failed_trial_the_slot_that_boots_stays_the_fallback() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join("vmlinuz-linux"), "BAD").is_ok());
+        assert!(disarm(&mm).is_ok());
+        // The trial never came up: the firmware booted slot A.
+        let v = EfiVars::of(&mm);
+        assert!(
+            v.set(&mm.exec, "LoaderEntrySelected", ENTRY_PREVIOUS_A)
+                .is_ok()
+        );
+        assert!(matches!(boot_check(&mm), Ok(Check::Failed { .. })));
+        assert!(esp.join(TRIAL_FAILED).exists());
+        // The next update (the fixed kernel) keeps slot A, never the bad one.
+        let armed = arm(&mm);
+        assert!(armed.is_ok(), "{armed:?} {:?}", mm.exec.seen());
+        assert_eq!(
+            v.get("LoaderEntryDefault").as_deref(),
+            Some(ENTRY_PREVIOUS_A)
+        );
+        assert_eq!(
+            std::fs::read_to_string(esp.join(SLOT_B).join("vmlinuz-linux"))
+                .ok()
+                .as_deref(),
+            Some("K1")
+        );
+        assert!(!crate::boot::same_file(
             &esp.join("vmlinuz-linux"),
-            &esp.join(SLOT_B).join("vmlinuz-linux")
+            &esp.join(SLOT_A).join("vmlinuz-linux")
         ));
+        // Its kernel boots as the trial: the failure is answered.
+        assert!(std::fs::write(esp.join("vmlinuz-linux"), "GOOD").is_ok());
+        assert!(disarm(&mm).is_ok());
+        assert!(v.set(&mm.exec, "LoaderEntrySelected", ENTRY_TRIAL).is_ok());
+        assert_eq!(boot_check(&mm).ok(), Some(Check::Blessed));
+        assert!(!esp.join(TRIAL_FAILED).exists());
+        assert_eq!(v.get("LoaderEntryDefault"), None);
+    }
+
+    #[test]
+    fn a_rollback_leaves_no_slot_default_and_no_trial() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let s = Script::default()
+            .out(FIND, "/dev/vda1 vfat rw\n")
+            .out(DF, "Avail\n900000000\n")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "")
+            .any_out("chattr -i", "");
+        let mm = limine_machine(t.path(), s);
+        let esp = t.path().join("boot");
+        assert_eq!(arm(&mm).ok(), Some(true));
+        assert!(std::fs::write(esp.join(TRIAL_FAILED), "booted x\n").is_ok());
+        assert!(after_rollback(&mm).is_ok());
+        let v = EfiVars::of(&mm);
+        assert_eq!(v.get("LoaderEntryDefault"), None);
+        assert_eq!(v.get("LoaderEntryOneShot"), None);
+        for f in [TRIAL, TRIAL_FAILED, ARMED] {
+            assert!(!esp.join(f).exists(), "{f}");
+        }
     }
 
     #[test]

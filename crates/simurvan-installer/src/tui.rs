@@ -47,7 +47,6 @@ const ACCENT: Color = Color::Indexed(4);
 const SOFT: Color = Color::Indexed(5);
 const FIRUZE: Color = Color::Indexed(6);
 const TEXT: Color = Color::Indexed(7);
-const RAISED: Color = Color::Indexed(8);
 const BORDER: Color = Color::Indexed(9);
 const SUB: Color = Color::Indexed(10);
 const MUTED: Color = Color::Indexed(11);

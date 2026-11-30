@@ -94,6 +94,17 @@ open items below are what is still missing.
 - [x] ISO integration: the installer replaces `simurvan-install` and archinstall (PR #44; ISO E2E run 46327749170: install, 5 boots, PASS)
 - [ ] End-to-end in CI on disposable virtual disks: ISO booted through its EFI loader in OVMF, installer starts, disk found, plan shown, nothing written without the typed confirmation, install, verification, reboot from the virtual disk through Limine into Simurvan; interrupted install then re-run
 
+### Phase 1C: dual boot, free space, the boot look (ADR 0023)
+
+- [x] Architecture and ADR (0023; amends 0021 and 0022)
+- [ ] Free-space discovery (GPT gaps of 20 GiB or more) and the free-space plan: two partitions inside the gap, nothing else written
+- [ ] Other systems found on every ESP and listed in Limine's menu after Simurvan's entries (Windows, other EFI loaders); 5 s menu when present
+- [ ] Simurvan's look in Limine (branding, colours, wallpaper), checked by the validator
+- [ ] Plymouth theme `simurvan` from the initramfs to the login screen
+- [ ] *You*: the person's name, the user name suggested from it; *Where*: whole disk or free space; *Done*: the name's animation
+- [ ] Errors: one screen per failure saying what changed and what to do
+- [ ] End-to-end in CI: install into the free space next to a Windows-like layout, other partitions byte-identical, *Windows* in the menu and booted once
+
 ## Phase 0 checklist
 
 - [x] License, README, vision, architecture, ADRs 0001–0006

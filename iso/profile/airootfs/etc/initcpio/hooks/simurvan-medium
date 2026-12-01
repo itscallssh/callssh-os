@@ -74,13 +74,23 @@ _sm_scan() { # one pass over every partition: steps 2 and 3
     return 1
 }
 
+# What each pass saw, for the rescue shell (hooks/simurvan-shell shows it).
+_sm_log() {
+    mkdir -p /run/simurvan
+    printf '%s\n' "$*" >>/run/simurvan/medium.log
+}
+
 simurvan_medium_mount_handler() {
-    local wait end
+    local wait end pass=0
     wait=$(getarg simurvan.medium_wait 45)
     end=$(($(date +%s) + wait))
     msg ":: Simurvan: looking for the live medium"
+    _sm_log "looking for the medium with UUID $archisosearchuuid (file $archisosearchfilename), up to ${wait}s"
     while :; do
+        pass=$((pass + 1))
+        _sm_log "pass $pass: $(lsblk -npo PATH,TYPE,RM,FSTYPE,UUID 2>&1 | tr '\n' ';')"
         if _sm_by_uuid || _sm_scan; then
+            _sm_log "found: $archisodevice"
             archisosearchfilename=''
             archiso_mount_handler "$@"
             return

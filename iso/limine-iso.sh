@@ -46,7 +46,18 @@ term_palette_bright: 5D6785;8E1D17;1A6440;7A4800;15339A;5E2070;08585A;FFFDF8
 terse: yes'
 
 conf=$(mktemp)
-trap 'rm -f -- "$conf" "$conf.back"' EXIT
+grubcfg=$(mktemp)
+trap 'rm -f -- "$conf" "$conf.back" "$grubcfg"' EXIT
+# The same entries as a GRUB menu, read by tools that start an ISO through
+# their own GRUB instead of its firmware loader: Ventoy (its GRUB2 mode, and
+# its fallback when normal mode cannot chain-load Limine), and GRUB-based
+# multiboot sticks (loopback.cfg). Nothing on the ISO runs GRUB itself; the
+# live initramfs then finds the ISO file (hooks/simurvan-medium).
+{
+    printf '%s\n' '# Simurvan live ISO, written by iso/limine-iso.sh: the Limine entries for' \
+        '# GRUB-based USB tools (Ventoy, loopback.cfg). Limine boots the ISO itself.' \
+        'set default=0' 'set timeout=3'
+} >"$grubcfg"
 {
     printf '%s\n' '# Simurvan live ISO (ADR 0021, 0026), written by iso/build.sh from' \
         '# iso/profile/efiboot/loader/entries. Nothing shows; a key pressed in the' \
@@ -75,6 +86,13 @@ for e in "${entries[@]}"; do
         printf '    module_path: boot():/%s\n' "${i#/}" >>"$conf"
     done
     printf '    cmdline: %s\n' "$options" >>"$conf"
+    {
+        printf '\nmenuentry "%s" {\n' "$title"
+        printf '    linux /%s %s\n' "${linux#/}" "$options"
+        printf '    initrd'
+        for i in "${initrds[@]}"; do printf ' /%s' "${i#/}"; done
+        printf '\n}\n'
+    } >>"$grubcfg"
 done
 
 # Limine's binaries for every UEFI architecture the ISO carries. archiso
@@ -92,6 +110,8 @@ done
 for name in "${bins[@]}"; do install -m644 -- "$SHARE/${name^^}" "$TREE/EFI/BOOT/$name"; done
 install -m644 -- "$conf" "$TREE/EFI/BOOT/limine.conf"
 install -D -m644 -- "$WALL" "$TREE/limine/simurvan.png"
+install -D -m644 -- "$grubcfg" "$TREE/boot/grub/grub.cfg"
+install -D -m644 -- "$grubcfg" "$TREE/boot/grub/loopback.cfg"
 rm -rf -- "$TREE/loader"
 
 # The ESP image.

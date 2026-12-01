@@ -65,6 +65,16 @@ check "the speech entry: accessibility, no splash" bash -c "
     ! awk '/^\/Simurvan, with a screen reader\$/{f=1;next} /^\//{f=0} f' '$c' | grep -q splash"
 check "no placeholder left" bash -c "! grep -q '%' '$c'"
 check "nothing names Arch" bash -c "! grep -qiE 'arch ?linux' '$c'"
+# The same entries for GRUB-based USB tools (Ventoy's GRUB2 mode and its
+# fallback, loopback.cfg).
+g=$d/iso/boot/grub/grub.cfg
+check "grub.cfg is in the tree" test -s "$g"
+check "loopback.cfg is grub.cfg" cmp -s "$g" "$d/iso/boot/grub/loopback.cfg"
+check "grub.cfg: two entries, Simurvan first" test "$(sed -n 's/^menuentry "\(.*\)" {$/\1/p' "$g" | paste -sd'|')" = 'Simurvan|Simurvan, with a screen reader'
+check "grub.cfg: the main entry's kernel, options and initramfs" bash -c "
+    awk '/^menuentry \"Simurvan\" \{/{f=1;next} /^\}/{f=0} f' '$g' >'$tmp/gmain'
+    grep -qx '    linux /arch/boot/x86_64/vmlinuz-linux archisobasedir=arch archisosearchuuid=$uuid fbcon=nodefer quiet splash loglevel=3 udev.log_level=3' '$tmp/gmain' &&
+    grep -qx '    initrd /arch/boot/x86_64/initramfs-linux.img' '$tmp/gmain'"
 # The ESP image firmware starts holds the same.
 for f in EFI/BOOT/BOOTx64.EFI EFI/BOOT/BOOTIA32.EFI EFI/BOOT/limine.conf limine/simurvan.png; do
     check "ESP image: $f as in the tree" bash -c "mtype -i '$d/efiboot.img' '::/$f' | cmp -s - '$d/iso/$f'"

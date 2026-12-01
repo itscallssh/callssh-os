@@ -10,7 +10,8 @@
 #              mode (Enter, Enter), and Ventoy starts the ISO's own Limine.
 #   iso-file   a plain exFAT stick with the ISO as a file in a folder (other
 #              multiboot makers); the ISO's own kernel, initramfs and Limine
-#              options are started directly.
+#              options are started directly, with the console on serial too,
+#              so the initramfs's messages land in WORK/iso-file.log.
 #   files      the ISO's files copied onto a FAT32 stick (Rufus' ISO mode);
 #              the firmware starts the copied Limine.
 #   image      the ISO written as an image (dd, Etcher, Rufus DD mode).
@@ -30,7 +31,7 @@ ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
 SCENARIOS=("$@")
-((${#SCENARIOS[@]})) || SCENARIOS=(ventoy iso-file files image)
+((${#SCENARIOS[@]})) || SCENARIOS=(iso-file image files ventoy)
 TIMEOUT=${MEDIUM_E2E_TIMEOUT:-420}
 VENTOY_VERSION=1.1.18
 VENTOY_SHA256=d86ff9de63d94c8b8f1f6b14d23c55af4b88e8207bf2893890892a6a97b1ad54
@@ -133,7 +134,7 @@ boot() {
     if [[ $mode == direct ]]; then
         extra=(-kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux"
             -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img"
-            -append "$opts")
+            -append "$opts console=tty0 console=ttyS0,115200")
     fi
     : >"$WORK/$name.log"
     if [[ $name == ventoy ]]; then

@@ -151,6 +151,14 @@ fi
 python3 "$HERE/check_events.py" "$WORK/install-events.jsonl" ||
     die "the installer's events over virtio-serial are not the whole line of steps (ADR 0027)"
 say "PASS the installer's events over virtio-serial: every step in order, installed"
+# Nothing on the installer's screens past the card's right edge (x 1112 of
+# 1280 at 160 columns): text there was drawn by the console, not the
+# interface (a tool's tab, 2026-12-02). The last shot is the reboot.
+for shot in "$WORK"/shots/installer-*.png; do
+    [[ $shot == */installer-10-* ]] && continue
+    python3 "$HERE/check_shot_edge.py" "$shot" 1112 || die "text the interface never drew is on $(basename "$shot")"
+done
+say "PASS the installer's screens hold only what it drew (nothing past the card)"
 # ADR 0027: the base system came from the image on the medium.
 grep -aq 'ok \[6/12\] Get the base system' "$WORK/install.log" ||
     die "the installer did not get the base system"

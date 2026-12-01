@@ -1040,10 +1040,27 @@ fn fmt_secs(s: u64) -> String {
     }
 }
 
-/// A line cut to `room` characters, with an ellipsis when cut.
+/// A tool's text as the console can show it: a tab as a space, no other
+/// control character (see [`fit`]).
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// A line cut to `room` characters, with an ellipsis when cut. A tool's
+/// line can carry a tab (efibootmgr's) or an escape sequence: the console
+/// moves its cursor for those and the screen no longer matches what the
+/// interface thinks it drew (text left behind past the card's edge on
+/// Done), so a tab becomes a space and every other control character goes.
 fn fit(text: &str, room: usize) -> String {
+    let text = printable(text);
     if text.chars().count() <= room {
-        return text.to_owned();
+        return text;
     }
     let mut t: String = text.chars().take(room.saturating_sub(1)).collect();
     t.push('\u{2026}');
@@ -1208,7 +1225,7 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
     lines.push(Line::raw(""));
     for note in &app.notes {
         lines.push(Line::styled(
-            format!("  {note}"),
+            format!("  {}", printable(note)),
             Style::default().fg(FIRUZE),
         ));
     }
@@ -1218,7 +1235,7 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
                 "The install stopped.",
                 Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
             ));
-            lines.push(Line::styled(e.clone(), Style::default().fg(TEXT)));
+            lines.push(Line::styled(printable(e), Style::default().fg(TEXT)));
             lines.push(Line::styled(
                 app.what_changed().to_owned(),
                 Style::default().fg(SUB),
@@ -1609,7 +1626,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     };
     if let Some(e) = &app.error {
         lines.push(Line::raw(""));
-        lines.push(Line::styled(e.clone(), Style::default().fg(DANGER)));
+        lines.push(Line::styled(printable(e), Style::default().fg(DANGER)));
     }
     // The name, large, above the card whenever the screen has the room
     // (Done draws its own, moving).
@@ -2670,5 +2687,15 @@ mod tests {
         a.outcome = Some(Err("Install the base system: no space".into()));
         a.screen = Screen::Done;
         assert!(render_text(&a, 100, 37).contains("The install stopped."));
+    }
+
+    #[test]
+    fn a_tools_tab_or_escape_never_reaches_the_console() {
+        // efibootmgr: "Boot0001* Simurvan\tHD(1,GPT,...,0x800,0x100000)".
+        let shown = fit("Boot0001* Simurvan\tHD(1,GPT,0x800)\u{1b}[0m\r", 80);
+        assert_eq!(shown, "Boot0001* Simurvan HD(1,GPT,0x800)[0m");
+        assert!(!shown.chars().any(char::is_control));
+        let cut = fit("a\tb\tc\td", 4);
+        assert_eq!(cut, "a b\u{2026}");
     }
 }

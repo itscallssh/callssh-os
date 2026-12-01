@@ -158,5 +158,13 @@ else
     echo "skip: setup-user tests (no simurvan binary; set SIMURVAN_BIN)" >&2
 fi
 
+# mkinitcpio sources a hook at boot only when it defines run_hook: one
+# without it is left out of the image's HOOKS list and never runs (2026-12-01,
+# simurvan-shell's override never took effect for that reason).
+for h in iso/profile/airootfs/etc/initcpio/hooks/*; do
+    expect 0 "initcpio hook $(basename "$h") defines run_hook" grep -qE '^run_hook\(\)' "$h"
+    expect 0 "initcpio hook $(basename "$h") has its install file" test -f "iso/profile/airootfs/etc/initcpio/install/$(basename "$h")"
+done
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

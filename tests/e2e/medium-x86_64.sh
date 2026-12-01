@@ -78,11 +78,11 @@ make_ventoy() { # make_ventoy IMAGE
     fi
     echo "$VENTOY_SHA256  $tgz" | sha256sum -c --quiet - || die "Ventoy download does not match its pinned SHA-256"
     rm -rf -- "$WORK/ventoy" && mkdir -p -- "$WORK/ventoy"
-    tar -xzf "$tgz" -C "$WORK/ventoy" --strip-components=1
+    tar -xzf "$tgz" -C "$WORK/ventoy" --strip-components=2 # ./ventoy-X.Y.Z/
     truncate -s 4G "$1"
     attach "$1"
     (cd "$WORK/ventoy" && printf 'y\ny\n' | sudo sh Ventoy2Disk.sh -I -g "$loopdev") >"$WORK/ventoy-install.log" 2>&1 ||
-        { cat "$WORK/ventoy-install.log" >&2; die "Ventoy2Disk.sh failed"; }
+        { cat "$WORK/ventoy-install.log" >&2; say "FAIL ventoy: Ventoy2Disk.sh failed"; return 1; }
     sudo partprobe "$loopdev" 2>/dev/null || true
     sudo udevadm settle 2>/dev/null || true
     mkdir -p -- "$WORK/mnt"

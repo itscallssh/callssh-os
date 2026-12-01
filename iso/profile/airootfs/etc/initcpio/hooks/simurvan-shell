@@ -8,7 +8,7 @@
 # on the console.
 launch_interactive_shell() {
     if command -v plymouth >/dev/null 2>&1; then
-        plymouth quit >/dev/null 2>&1 || true
+        plymouth --wait quit >/dev/null 2>&1 || true
     fi
     {
         echo
@@ -20,4 +20,11 @@ launch_interactive_shell() {
         [ "$1" = "--exec" ] && exec sh -i
         sh -i
     } 0</dev/console 1>/dev/console 2>/dev/console
+}
+
+# mkinitcpio sources a hook at boot only when it has a run_hook (a hook
+# without one is left out of the image's HOOKS list); this one does nothing,
+# being here is the point.
+run_hook() {
+    :
 }

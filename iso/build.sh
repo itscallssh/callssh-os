@@ -105,13 +105,13 @@ grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x
 # installer's glyphs (check, cross, spinner) on every console of the live
 # system, as on the installed one.
 install -d "$P/airootfs/usr/share/kbd/consolefonts" "$P/airootfs/usr/lib/simurvan" \
-    "$P/airootfs/etc/systemd/system/sysinit.target.wants"
+    "$P/airootfs/etc/systemd/system/multi-user.target.wants"
 cp -- "$ROOT"/system/usr/share/kbd/consolefonts/simurvan-*.psf.gz "$P/airootfs/usr/share/kbd/consolefonts/"
 install -m755 -- "$ROOT/system/usr/lib/simurvan/console-font" "$P/airootfs/usr/lib/simurvan/console-font"
 install -m644 -- "$ROOT/system/usr/lib/systemd/system/simurvan-console-font.service" \
     "$P/airootfs/etc/systemd/system/simurvan-console-font.service"
 ln -sf ../simurvan-console-font.service \
-    "$P/airootfs/etc/systemd/system/sysinit.target.wants/simurvan-console-font.service"
+    "$P/airootfs/etc/systemd/system/multi-user.target.wants/simurvan-console-font.service"
 # The hardware report (ADR 0025 decision 3): device names (hwdata) and
 # each disk's own health verdict (smartmontools).
 # Limine (ADR 0021, amendment of 2026-12-01): the ISO's UEFI loader comes

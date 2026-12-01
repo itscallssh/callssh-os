@@ -139,7 +139,7 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
         Event::Done(i) => println!(" ok [{}/{n}] {}", i + 1, steps::STEPS[i]),
         Event::Note(s) => println!("    {s}"),
         // The guided install's details view; tens of thousands of lines here.
-        Event::Detail(_) => {}
+        Event::Detail(_) | Event::Progress(..) => {}
     })
     .map_err(|e| e.to_string())?;
     finish(&m)?;

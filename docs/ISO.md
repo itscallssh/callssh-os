@@ -133,6 +133,16 @@ checks the shipped files are its output and hold every character the
 installer uses. *Installing*
 shows a bar, each step with its state and how long it took, and under the
 running step the line it is on now (the file being written, with a count).
+The bar weighs each step by the time it takes on the reference machine
+(`PACE_IMAGE` and `PACE_ONLINE` in `tui.rs`; the base system is most of an
+install, so nine of twelve steps is not 75%), and inside a step that says
+how far it is (copying the shared files: bytes) by that. Once a tenth of the
+work and eight seconds are behind it, the machine's own pace so far gives
+the time left, in whole minutes ("about 3 minutes left", "under a minute
+left"); before that it shows none rather than a guess. A tool's tab or
+escape sequence never reaches the console (the cursor would move and leave
+text the interface never drew): a tab becomes a space, other control
+characters go.
 Enter opens the details: every command as it starts and every line it
 prints (each file of the image, each package downloaded); Enter closes them.
 A password's hash never shows there (`openssl`'s output is not shown, an

@@ -379,6 +379,11 @@ stage1() {
         grep -qP '^ok\tfirmware\tUEFI$' /var/log/simurvan/hardware.txt &&
         ! grep -q '^stop' /var/log/simurvan/hardware.txt &&
         pass "the hardware report went with the system (UEFI, no stop)" || fail "hardware record" "$(cat /var/log/simurvan/hardware.txt 2>&1)"
+    # ADR 0027 decision 2: the install's journal went with the system and
+    # ends with the install finished.
+    tail -n1 /var/log/simurvan/install.jsonl 2>/dev/null | grep -q '"event":"installed"' &&
+        ! grep -q '"event":"out-of-order"' /var/log/simurvan/install.jsonl &&
+        pass "the install journal went with the system and ends installed" || fail "install journal" "$(tail -n3 /var/log/simurvan/install.jsonl 2>&1)"
     doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&

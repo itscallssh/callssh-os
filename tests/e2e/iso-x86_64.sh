@@ -114,7 +114,11 @@ say "installing from the ISO (serial log: $WORK/install.log)"
 cp -- "$ISO" "$WORK/under-test.iso"
 esp_add_options "$WORK/under-test.iso" "script=http://10.0.2.2:8000/live.sh console=ttyS0,115200" ||
     die "cannot prepare the ISO's entry"
-vm install -cdrom "$WORK/under-test.iso" -boot d
+# ADR 0027 decision 2: the installer's events come out on a virtio-serial
+# port; the test decides on them (tests/e2e/check_events.py).
+vm install -cdrom "$WORK/under-test.iso" -boot d \
+    -device virtio-serial-pci -chardev "file,id=ev,path=$WORK/install-events.jsonl" \
+    -device virtserialport,chardev=ev,name=org.simurvan.install.0
 rm -f -- "$WORK/under-test.iso"
 # What the firmware, the loader and the live system's start printed (the
 # serial console shows lines the screen hides), before the test's first
@@ -140,6 +144,9 @@ if grep -aq 'ISO-E2E: FAIL' "$WORK/install.log"; then
     grep -a 'ISO-E2E: FAIL' "$WORK/install.log" | tr -d '\r'
     die "a check on the live ISO failed"
 fi
+python3 "$HERE/check_events.py" "$WORK/install-events.jsonl" ||
+    die "the installer's events over virtio-serial are not the whole line of steps (ADR 0027)"
+say "PASS the installer's events over virtio-serial: every step in order, installed"
 # ADR 0019: the installer downloads the new system's packages into its own
 # cache, through pacman-fetch, before pacstrap.
 grep -aq 'ok \[6/12\] Download the packages' "$WORK/install.log" ||

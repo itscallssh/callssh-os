@@ -4,6 +4,7 @@
 //! disk: the first one erases it.
 
 use crate::disks::{ESP_NAME, ROOT_NAME};
+use crate::events::{Journal, Record, State};
 use crate::plan::{Confirmed, SUBVOLUMES, Target};
 use crate::{Error, step_err};
 use simurvan_system::limine::{self, KernelFiles};
@@ -333,10 +334,15 @@ pub fn install<E: Exec>(
     c: &Confirmed,
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
+    // ADR 0027 decision 2: every event goes through the journal, which
+    // checks the order and writes it for the person, the new system and a
+    // test VM's virtio-serial port.
+    let mut journal = Journal::live(&m.root);
     // ADR 0025: nothing is written to a disk from a medium that has not
     // proved itself (checked here too, whatever the interface did).
     let medium = crate::medium::current(m);
     if !medium.allows_install() {
+        journal.record(&Record::Refused(medium.summary()));
         return Err(Error::Preflight(medium.summary()));
     }
     // ADR 0025 decision 3: a *stop* in the hardware report the interface
@@ -347,11 +353,47 @@ pub fn install<E: Exec>(
         .as_ref()
         .and_then(|r| r.stops_install_to(&c.plan().disk.path))
     {
+        journal.record(&Record::Refused(why.clone()));
         return Err(Error::Preflight(why));
     }
-    keeping_live_shutdown_conf(m, || {
-        install_steps(m, env, c, &medium, hardware.as_ref(), progress)
-    })
+    let result = keeping_live_shutdown_conf(m, || {
+        install_steps(m, env, c, &medium, hardware.as_ref(), &mut |event| {
+            journal.record(&Record::Step(event.clone()));
+            progress(event);
+        })
+    });
+    match &result {
+        Ok(()) => {
+            journal.record(&Record::Installed);
+            keep_journal(m, env, &journal);
+        }
+        Err(why) => {
+            let at = match journal.state() {
+                State::Running(i) => Some(i),
+                _ => None,
+            };
+            journal.record(&Record::Failed(at, why.to_string()));
+            // Kept when the new system's /var/log is there, so the
+            // installed (or half-installed) disk says how far it got.
+            keep_journal(m, env, &journal);
+        }
+    }
+    result
+}
+
+/// Copy the journal into the new system (ADR 0027 decision 2), when its
+/// `/var/log/simurvan` can be made: a failure here never fails the install.
+fn keep_journal<E: Exec>(m: &Machine<E>, env: &Env, journal: &Journal) {
+    let Some(from) = journal.file() else { return };
+    let to = m.path(&env.mnt).join(crate::events::TARGET_JOURNAL);
+    // Only into a mounted new system: /mnt/var must already exist.
+    if !m.path(&env.mnt).join("var").is_dir() {
+        return;
+    }
+    if let Some(d) = to.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::copy(from, &to);
 }
 
 #[allow(
@@ -1723,6 +1765,83 @@ mod install_tests {
             "went on after the failure"
         );
         assert!(!t.path().join("mnt/var/lib/simurvan/installed").exists());
+    }
+
+    /// ADR 0027 decision 2: the journal holds exactly the one line of
+    /// steps, then `installed`, and goes into the new system.
+    #[test]
+    fn the_journal_is_the_whole_line_of_steps_and_is_kept() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        let live = std::fs::read_to_string(t.path().join("run/simurvan/install.jsonl"))
+            .unwrap_or_default();
+        let kept = std::fs::read_to_string(t.path().join("mnt/var/log/simurvan/install.jsonl"))
+            .unwrap_or_default();
+        assert_eq!(live, kept);
+        let got: Vec<_> = crate::events::parse(&live)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(e, _)| e != "note")
+            .collect();
+        let mut want = Vec::new();
+        for i in 0..STEPS.len() {
+            want.push(("start".to_owned(), Some(i)));
+            want.push(("done".to_owned(), Some(i)));
+        }
+        want.push(("installed".to_owned(), None));
+        assert_eq!(got, want);
+    }
+
+    /// A failed step is the journal's last line, naming the step.
+    #[test]
+    fn a_failed_step_ends_the_journal() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script().fail("pacstrap", "No space left on device"),
+        };
+        assert!(install(&m, &Env::default(), &c, &mut |_| {}).is_err());
+        let live = std::fs::read_to_string(t.path().join("run/simurvan/install.jsonl"))
+            .unwrap_or_default();
+        let got = crate::events::parse(&live).unwrap_or_default();
+        assert_eq!(got.last(), Some(&("failed".to_owned(), Some(6))), "{live}");
+        assert!(!got.iter().any(|(e, _)| e == "out-of-order"), "{live}");
+        assert!(live.contains("No space left"), "{live}");
+    }
+
+    /// A refused medium is one `refused` line and nothing else.
+    #[test]
+    fn a_refused_install_is_one_line() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        assert!(
+            std::fs::write(
+                t.path().join("run/simurvan/medium"),
+                "state=bad\nfile=arch/x86_64/airootfs.sfs\ndetail=is not as built\n"
+            )
+            .is_ok()
+        );
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        assert!(install(&m, &Env::default(), &c, &mut |_| {}).is_err());
+        let live = std::fs::read_to_string(t.path().join("run/simurvan/install.jsonl"))
+            .unwrap_or_default();
+        assert_eq!(
+            crate::events::parse(&live).unwrap_or_default(),
+            vec![("refused".to_owned(), None)]
+        );
     }
 
     #[test]

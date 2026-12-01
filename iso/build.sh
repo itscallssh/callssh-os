@@ -326,19 +326,21 @@ R=$WORK/readback
 # tr, and the medium search ended before the stick appeared).
 # lsinitcpio is not on the build host, and bsdtar reads only the first
 # archive: archiso's microcode hook puts an uncompressed early cpio (CPU
-# microcode) in front of the main zstd one (run 46682624161 saw no sh).
-# Try the start, then every zstd frame start, and take the first listing
-# that holds busybox and init.
+# microcode) in front of the main one (run 46682624161 saw no sh), which
+# archiso compresses with xz (run 46686639887: no zstd frame found).
+# Try the start, then every place a newc, xz, zstd, gzip or lz4 stream
+# starts, and take the first listing that holds init and busybox.
 img=$R/arch/boot/x86_64/initramfs-linux.img
 ilist=
-for off in 0 $(LC_ALL=C grep -obUaP '\x28\xb5\x2f\xfd' -- "$img" | cut -d: -f1); do
+offs=$(LC_ALL=C grep -obUaP '070701|\xfd7zXZ\x00|\x28\xb5\x2f\xfd|\x1f\x8b\x08|\x02\x21\x4c\x18' -- "$img" | cut -d: -f1 | sort -nu)
+for off in 0 $offs; do
     l=$(tail -c +$((off + 1)) -- "$img" | bsdtar -tf - 2>/dev/null | sed 's|^\./||') || true
     if grep -qx 'init' <<<"$l" && grep -qE '^(usr/)?bin/busybox$' <<<"$l"; then
         ilist=$l
         break
     fi
 done
-[[ -n $ilist ]] || die "cannot find the main archive (init, busybox) in the live initramfs"
+[[ -n $ilist ]] || die "cannot find the main archive (init, busybox) in the live initramfs ($(wc -w <<<"$offs") stream starts tried; first archive: $(bsdtar -tf "$img" 2>&1 | head -3 | paste -sd" "); head: $(head -c 8 -- "$img" | od -An -tx1 | tr -d "\n"))"
 for c in sh mount umount mkdir sleep find losetup blkid lsblk mountpoint readlink modprobe dmesg tail cat; do
     grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" || die "the live initramfs has no $c, which hooks/simurvan-medium or simurvan-shell runs"
 done

@@ -25,6 +25,7 @@ use simurvan_install_core::medium::{self, Verdict};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::preflight::{self, Check};
 use simurvan_install_core::regions::{self, Zone};
+use simurvan_install_core::rescue;
 use simurvan_install_core::steps::{self, Env, Event};
 use simurvan_system::Machine;
 use std::collections::VecDeque;
@@ -75,6 +76,81 @@ pub enum Screen {
     Look,
     Installing,
     Done,
+    /// Repair an installed Simurvan (ADR 0027 D): from *Welcome*, R.
+    Rescue,
+}
+
+/// Where the repair is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RStage {
+    /// Which installed system (when there are several).
+    Pick,
+    /// Its passphrase or recovery key.
+    Unlock,
+    /// What to do with it.
+    Menu,
+    /// Which snapshot to go back to.
+    Snapshots,
+    /// What the last job printed.
+    Result,
+}
+
+/// What the event loop runs for the repair, between two frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RAction {
+    Find,
+    Open,
+    List,
+    Run(rescue::Job),
+    Close,
+}
+
+/// The menu of an opened system, in order.
+const RESCUE_MENU: [&str; 6] = [
+    "Back to the system as installed (your files in /home stay)",
+    "Back to an earlier snapshot",
+    "Repair the boot loader (Limine and its menu)",
+    "Check the system (simurvan doctor)",
+    "Open a shell, with the system mounted at /mnt",
+    "Close it and go back",
+];
+
+/// The repair's state.
+#[derive(Debug, Clone)]
+pub struct Rescue {
+    pub found: Vec<rescue::Found>,
+    pub sel: usize,
+    pub stage: RStage,
+    pub secret: String,
+    pub menu: usize,
+    pub snaps: Vec<(u32, String)>,
+    pub snap: usize,
+    pub out: Vec<String>,
+    /// A change asked for once: Enter again does it.
+    pub armed: Option<rescue::Job>,
+    pub pending: Option<RAction>,
+    /// The system is mounted at /mnt.
+    pub opened: bool,
+    pub shell: bool,
+}
+
+impl Rescue {
+    fn new() -> Self {
+        Self {
+            found: Vec::new(),
+            sel: 0,
+            stage: RStage::Pick,
+            secret: String::new(),
+            menu: 0,
+            snaps: Vec::new(),
+            snap: 0,
+            out: Vec::new(),
+            armed: None,
+            pending: Some(RAction::Find),
+            opened: false,
+            shell: false,
+        }
+    }
 }
 
 /// What is typed on *You* (ADR 0024 decision 1: typing only for these).
@@ -212,6 +288,8 @@ pub struct App {
     pub short_ok: Option<u64>,
     /// The encrypted install's recovery key, shown once on *Done*.
     pub recovery: Option<String>,
+    /// The repair of an installed system, while on *Rescue*.
+    pub rescue: Option<Rescue>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
@@ -304,6 +382,7 @@ impl App {
             host_suggested: "simurvan".into(),
             short_ok: None,
             recovery: None,
+            rescue: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
             loaded: None,
@@ -515,8 +594,14 @@ impl App {
                 }
                 KeyCode::Enter => self.error = Some("fix what is marked above first".into()),
                 KeyCode::Esc => self.quit = true,
+                KeyCode::Char('r' | 'R') => {
+                    self.screen = Screen::Rescue;
+                    self.rescue = Some(Rescue::new());
+                    self.error = None;
+                }
                 _ => {}
             },
+            Screen::Rescue => self.rescue_key(k.code),
             Screen::Machine => match k.code {
                 KeyCode::Enter => match self.hardware.blockers().first() {
                     None => {
@@ -733,6 +818,167 @@ impl App {
         None
     }
 
+    /// A key on *Rescue*.
+    fn rescue_key(&mut self, k: KeyCode) {
+        let Some(r) = self.rescue.as_mut() else {
+            self.screen = Screen::Welcome;
+            return;
+        };
+        if r.pending.is_some() {
+            return;
+        }
+        self.error = None;
+        match (r.stage, k) {
+            (RStage::Pick, KeyCode::Esc) => {
+                self.rescue = None;
+                self.screen = Screen::Welcome;
+            }
+            (RStage::Pick, KeyCode::Enter) if !r.found.is_empty() => {
+                if r.found.get(r.sel).is_some_and(|f| f.encrypted) {
+                    r.stage = RStage::Unlock;
+                    r.secret.clear();
+                } else {
+                    r.pending = Some(RAction::Open);
+                }
+            }
+            (RStage::Pick, k) => r.sel = step_choice(r.sel, r.found.len(), k),
+            (RStage::Unlock, KeyCode::Char(c)) => r.secret.push(c),
+            (RStage::Unlock, KeyCode::Backspace) => {
+                r.secret.pop();
+            }
+            (RStage::Unlock, KeyCode::Esc) => {
+                r.secret.clear();
+                r.stage = RStage::Pick;
+            }
+            (RStage::Unlock, KeyCode::Enter) if !r.secret.is_empty() => {
+                r.pending = Some(RAction::Open);
+            }
+            (RStage::Menu, KeyCode::Esc) => r.pending = Some(RAction::Close),
+            (RStage::Menu, KeyCode::Enter) => {
+                let job = match r.menu {
+                    0 => Some(rescue::Job::Factory),
+                    2 => Some(rescue::Job::Boot),
+                    3 => Some(rescue::Job::Doctor),
+                    _ => None,
+                };
+                match (r.menu, job) {
+                    (1, _) => r.pending = Some(RAction::List),
+                    (4, _) => {
+                        r.shell = true;
+                        self.quit = true;
+                    }
+                    (5, _) => r.pending = Some(RAction::Close),
+                    // Going back changes the system: asked once.
+                    (_, Some(j @ rescue::Job::Factory)) if r.armed.as_ref() != Some(&j) => {
+                        r.armed = Some(j);
+                    }
+                    (_, Some(j)) => {
+                        r.armed = None;
+                        r.pending = Some(RAction::Run(j));
+                    }
+                    _ => {}
+                }
+            }
+            (RStage::Menu, k) => {
+                r.menu = step_choice(r.menu, RESCUE_MENU.len(), k);
+                r.armed = None;
+            }
+            (RStage::Snapshots, KeyCode::Esc) => {
+                r.stage = RStage::Menu;
+                r.armed = None;
+            }
+            (RStage::Snapshots, KeyCode::Enter) => {
+                if let Some(&(n, _)) = r.snaps.get(r.snap) {
+                    let j = rescue::Job::Rollback(n);
+                    if r.armed.as_ref() == Some(&j) {
+                        r.armed = None;
+                        r.pending = Some(RAction::Run(j));
+                    } else {
+                        r.armed = Some(j);
+                    }
+                }
+            }
+            (RStage::Snapshots, k) => {
+                r.snap = step_choice(r.snap, r.snaps.len(), k);
+                r.armed = None;
+            }
+            (RStage::Result, KeyCode::Enter | KeyCode::Esc) => r.stage = RStage::Menu,
+            _ => {}
+        }
+    }
+
+    /// Runs what the repair waits for, through `m` (the event loop calls
+    /// it after drawing, so the screen says what is being done).
+    pub fn rescue_step<E: simurvan_system::Exec>(&mut self, m: &Machine<E>) {
+        let Some(r) = self.rescue.as_mut() else {
+            return;
+        };
+        let Some(action) = r.pending.take() else {
+            return;
+        };
+        match action {
+            RAction::Find => {
+                r.found = rescue::find(m);
+                r.sel = 0;
+            }
+            RAction::Open => {
+                let Some(f) = r.found.get(r.sel).cloned() else {
+                    return;
+                };
+                let secret = std::mem::take(&mut r.secret);
+                match rescue::open(m, &f, &secret) {
+                    Ok(()) => {
+                        r.opened = true;
+                        r.stage = RStage::Menu;
+                        r.menu = 0;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            RAction::List => {
+                r.snaps = rescue::snapshots(m);
+                r.snap = 0;
+                if r.snaps.is_empty() {
+                    self.error = Some("it has no snapshots".into());
+                } else {
+                    r.stage = RStage::Snapshots;
+                }
+            }
+            RAction::Run(j) => {
+                let (ok, out) = rescue::run(m, &j);
+                r.out = std::iter::once(format!(
+                    "{}: {}",
+                    j.label(),
+                    if ok { "done" } else { "failed" }
+                ))
+                .chain(
+                    out.lines()
+                        .map(|l| l.chars().filter(|c| !c.is_control()).collect()),
+                )
+                .collect();
+                r.stage = RStage::Result;
+                // Kept whole, like the install's own log.
+                let log = m.path(REPAIR_LOG);
+                if let Some(d) = log.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log)
+                    .and_then(|mut f| {
+                        use std::io::Write as _;
+                        writeln!(f, "{}", r.out.join("\n"))
+                    });
+            }
+            RAction::Close => {
+                rescue::close(m);
+                self.rescue = None;
+                self.screen = Screen::Welcome;
+            }
+        }
+    }
+
     /// A key on a list with search (*Keyboard*, or the time zone on
     /// *Region*): search, move, take, or go back.
     fn picker_key(&mut self, k: KeyCode, is_zone: bool) {
@@ -917,7 +1163,7 @@ const STEPPER: [&str; 9] = [
 /// Where the stepper is: the index of the current screen in [`STEPPER`].
 fn stepper_at(screen: Screen) -> usize {
     match screen {
-        Screen::Welcome => 0,
+        Screen::Welcome | Screen::Rescue => 0,
         Screen::Keyboard => 1,
         Screen::Machine => 2,
         Screen::Where => 3,
@@ -1584,7 +1830,15 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                 ]));
             }
             lines.push(medium_line(&app.medium));
+            lines.push(Line::raw(""));
+            lines.push(hint(
+                "Installed already? R repairs it: go back, fix booting, check it.",
+            ));
             "Simurvan"
+        }
+        Screen::Rescue => {
+            rescue_lines(app, &mut lines, list_h);
+            "Repair"
         }
         Screen::Machine => {
             lines.push(Line::styled(
@@ -2042,7 +2296,13 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         );
     }
     let keys = match (app.screen, app.how) {
-        (Screen::Welcome, ..) => "Enter continue    Esc leave",
+        (Screen::Welcome, ..) => "Enter continue    R repair an installed Simurvan    Esc leave",
+        (Screen::Rescue, ..) => match app.rescue.as_ref().map(|r| r.stage) {
+            Some(RStage::Unlock) => "type    Enter open it    Esc back",
+            Some(RStage::Menu) => "\u{2191}\u{2193} choose    Enter do it    Esc close it",
+            Some(RStage::Result) => "Enter back to the list",
+            _ => "\u{2191}\u{2193} choose    Enter this one    Esc back",
+        },
         (Screen::Machine, ..) => "Enter continue    Esc back",
         (Screen::Where, ..) => "\u{2191}\u{2193} choose    Enter this disk    Esc back",
         (Screen::How, HowStep::Passphrase) | (Screen::You, ..) => {
@@ -2070,6 +2330,118 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         .style(Style::default().bg(BASE)),
         foot,
     );
+}
+
+/// Every repair job's output, on the live system.
+pub const REPAIR_LOG: &str = "/run/simurvan/repair.log";
+
+/// What *Rescue* says while it works.
+fn busy_line(a: &RAction) -> String {
+    match a {
+        RAction::Find => "Looking for an installed Simurvan...".to_owned(),
+        RAction::Open => "Opening it...".to_owned(),
+        RAction::List => "Reading its snapshots...".to_owned(),
+        RAction::Run(j) => format!("{}...", j.label()),
+        RAction::Close => "Closing it...".to_owned(),
+    }
+}
+
+/// The lines of *Rescue*.
+fn rescue_lines(app: &App, lines: &mut Vec<Line<'static>>, list_h: usize) {
+    let Some(r) = &app.rescue else { return };
+    if let Some(what) = r.pending.as_ref().map(busy_line) {
+        lines.push(Line::styled(
+            what,
+            Style::default().fg(FIRUZE).add_modifier(Modifier::BOLD),
+        ));
+        return;
+    }
+    match r.stage {
+        RStage::Pick if r.found.is_empty() => {
+            lines.push(Line::styled(
+                "No installed Simurvan was found on this computer's disks.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(hint("Esc goes back; Enter on Welcome installs it."));
+        }
+        RStage::Pick => {
+            lines.push(Line::styled(
+                "Which installed Simurvan? Nothing is changed until you choose what to do.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            for (i, f) in r.found.iter().enumerate() {
+                let what = format!(
+                    "{}  on {}{}",
+                    f.root,
+                    f.disk,
+                    if f.encrypted { "  (encrypted)" } else { "" }
+                );
+                lines.push(choice(&what, i == r.sel, true));
+            }
+        }
+        RStage::Unlock => {
+            let f = r.found.get(r.sel);
+            lines.push(Line::styled(
+                format!(
+                    "{} is encrypted. Its passphrase, or its recovery key with the dashes:",
+                    f.map_or("", |f| f.root.as_str())
+                ),
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled("  Passphrase  ", Style::default().fg(SUB)),
+                Span::styled(
+                    format!(" {}\u{2581} ", "\u{2022}".repeat(r.secret.chars().count())),
+                    Style::default().fg(TEXT).bg(SOFT),
+                ),
+            ]));
+        }
+        RStage::Menu => {
+            lines.push(Line::styled(
+                "It is open at /mnt. What should be done? Each one is the system's own tool, and going back keeps the current system.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            for (i, t) in RESCUE_MENU.iter().enumerate() {
+                lines.push(choice(t, i == r.menu, true));
+            }
+            if r.armed == Some(rescue::Job::Factory) {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    "Enter again: from the next start, the system is as it was installed. The current one is kept and can be brought back.",
+                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+        RStage::Snapshots => {
+            lines.push(Line::styled(
+                "Which snapshot should the system be from the next start? Newest first.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            let start = r.snap.saturating_sub(list_h.saturating_sub(1));
+            for (i, (_, l)) in r.snaps.iter().enumerate().skip(start).take(list_h) {
+                lines.push(choice(l, i == r.snap, true));
+            }
+            if let Some(rescue::Job::Rollback(n)) = r.armed {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    format!("Enter again: snapshot {n} from the next start. The current system is kept and can be brought back."),
+                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+        RStage::Result => {
+            for (i, l) in r.out.iter().enumerate().take(list_h + 10) {
+                lines.push(Line::styled(
+                    l.clone(),
+                    Style::default().fg(if i == 0 { FIRUZE } else { SUB }),
+                ));
+            }
+        }
+    }
 }
 
 /// The medium's check as one line of *Simurvan*'s checks.
@@ -2153,6 +2525,18 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let r = event_loop(&mut term, &mut app);
     restore_terminal();
     r?;
+    if app.rescue.as_ref().is_some_and(|r| r.shell) {
+        println!("The installed system is mounted at /mnt.");
+        println!(
+            "  arch-chroot /mnt     work inside it (simurvan doctor, simurvan rollback --list, ...)"
+        );
+        println!("  umount -R /mnt       let it go when done; then reboot");
+        return Ok(());
+    }
+    if let Some(r) = app.rescue.as_ref().filter(|r| r.opened) {
+        let _ = r;
+        rescue::close(&m);
+    }
     // The disk was let go of before Done showed (start_install).
     if app.outcome == Some(Ok(())) && reboot {
         let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
@@ -2201,6 +2585,10 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             start_install(&tx, confirmed);
         }
         term.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
+        if app.rescue.as_ref().is_some_and(|r| r.pending.is_some()) {
+            app.rescue_step(&m);
+            continue;
+        }
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 Ok(e) => {
@@ -3409,5 +3797,117 @@ mod tests {
         assert!(render_text(&a, 160, 50).contains(&rows[5]));
         let short = render_text(&a, 160, 30);
         assert!(short.contains(k) && !short.contains(&rows[5]), "{short}");
+    }
+
+    /// Answers the repair's commands: one unencrypted Simurvan on /dev/vda.
+    struct Rx(std::cell::RefCell<Vec<String>>);
+    impl simurvan_system::Exec for Rx {
+        fn output(&self, program: &str, args: &[&str]) -> Result<String, simurvan_system::Error> {
+            let cmd = std::iter::once(program)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.0.borrow_mut().push(cmd.clone());
+            Ok(match cmd.as_str() {
+                c if c.starts_with("lsblk -J") => r#"{"blockdevices":[
+                  {"path":"/dev/vda","pkname":null,"partlabel":null,"fstype":null,"model":"QEMU","size":42949672960},
+                  {"path":"/dev/vda1","pkname":"/dev/vda","partlabel":"Simurvan EFI","fstype":"vfat","model":null,"size":1073741824},
+                  {"path":"/dev/vda2","pkname":"/dev/vda","partlabel":"Simurvan","fstype":"btrfs","model":null,"size":41000000000}
+                ]}"#
+                .into(),
+                "arch-chroot /mnt simurvan doctor" => "[ ok ] boot  Limine\n[ ok ] rollback\n".into(),
+                "arch-chroot /mnt simurvan rollback --list" => {
+                    "    #  date  type  description\n    1  2026-12-02 03:00:00  single  Simurvan as installed\n    4  2026-12-03 10:00:00  before  simurvan update\n".into()
+                }
+                _ => String::new(),
+            })
+        }
+        fn live(&self, _: &str, _: &[&str]) -> Result<i32, simurvan_system::Error> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn r_on_welcome_repairs_an_installed_system_and_asks_before_going_back() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Rx(std::cell::RefCell::new(Vec::new())),
+        };
+        assert!(render_text(&a, 120, 40).contains("R repairs it"));
+        let _ = a.key(key(KeyCode::Char('r')));
+        assert_eq!(a.screen, Screen::Rescue);
+        assert!(render_text(&a, 120, 40).contains("Looking for an installed Simurvan"));
+        a.rescue_step(&m);
+        assert!(render_text(&a, 120, 40).contains("/dev/vda2  on /dev/vda"));
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        assert!(a.error.is_none(), "{:?}", a.error);
+        let text = render_text(&a, 120, 40);
+        assert!(text.contains("It is open at /mnt"), "{text}");
+        // The doctor: its output on screen.
+        for _ in 0..3 {
+            let _ = a.key(key(KeyCode::Down));
+        }
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        let text = render_text(&a, 120, 40);
+        assert!(
+            text.contains("Check the system (simurvan doctor): done")
+                && text.contains("[ ok ] rollback"),
+            "{text}"
+        );
+        let _ = a.key(key(KeyCode::Enter));
+        // Back to as installed: asked once, done on the second Enter.
+        for _ in 0..5 {
+            let _ = a.key(key(KeyCode::Up));
+        }
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        assert!(render_text(&a, 120, 40).contains("Enter again"));
+        assert!(!m.exec.0.borrow().iter().any(|c| c.contains("--factory")));
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        assert!(
+            m.exec
+                .0
+                .borrow()
+                .iter()
+                .any(|c| c == "arch-chroot /mnt simurvan rollback --factory")
+        );
+        let log =
+            std::fs::read_to_string(t.path().join("run/simurvan/repair.log")).unwrap_or_default();
+        assert!(
+            log.contains("[ ok ] rollback") && log.contains("Back to the system as installed"),
+            "{log}"
+        );
+        let _ = a.key(key(KeyCode::Enter));
+        // An earlier snapshot, newest first, asked once.
+        let _ = a.key(key(KeyCode::Down));
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        let text = render_text(&a, 120, 40);
+        assert!(
+            text.find("simurvan update") < text.find("Simurvan as installed"),
+            "{text}"
+        );
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(render_text(&a, 120, 40).contains("Enter again: snapshot 4"));
+        let _ = a.key(key(KeyCode::Enter));
+        a.rescue_step(&m);
+        assert!(
+            m.exec
+                .0
+                .borrow()
+                .iter()
+                .any(|c| c == "arch-chroot /mnt simurvan rollback 4")
+        );
+        let _ = a.key(key(KeyCode::Enter));
+        // Esc closes it: unmounted, back on Welcome.
+        let _ = a.key(key(KeyCode::Esc));
+        a.rescue_step(&m);
+        assert_eq!(a.screen, Screen::Welcome);
+        assert!(m.exec.0.borrow().iter().any(|c| c == "umount -R /mnt"));
     }
 }

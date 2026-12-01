@@ -202,3 +202,25 @@ in the journal, or in the install log. *Done* shows it once with how to use
 it (typed at the passphrase prompt, dashes included); the unattended
 install prints it. The dual-boot E2E opens the root with it, checks two key
 slots and Argon2id, and checks no log holds it.
+
+## Repair (R on Welcome)
+
+R on *Welcome* repairs an installed Simurvan instead of installing one
+(ADR 0027 D). It finds every partition labelled `Simurvan` (btrfs or
+LUKS) with the `Simurvan EFI` partition of its disk, asks for the
+passphrase or recovery key when it is encrypted (passed to cryptsetup as a
+file, never on a command line), and mounts it at `/mnt` the way it boots
+(`@`, its other subvolumes, the EFI partition at `/boot`). Then, each one
+the installed system's own tool run through `arch-chroot`:
+
+- back to the system as installed (`simurvan rollback --factory`);
+- back to an earlier snapshot (`simurvan rollback N`), newest first;
+- repair the boot loader (`simurvan boot limine-update`, then `config`);
+- check the system (`simurvan doctor`);
+- a shell with the system mounted at `/mnt`.
+
+Going back is asked once more before it is done, and keeps the current
+system. Every job's output is kept in `/run/simurvan/repair.log`. Esc closes
+it (unmounted, LUKS closed). ISO E2E opens the system it just installed,
+runs its doctor and the boot loader repair, lists its snapshots, closes it,
+and checks nothing stays mounted.

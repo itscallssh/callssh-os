@@ -348,7 +348,11 @@ impl App {
         let v = &self.you[i];
         match i {
             0 => answers::check_fullname(v),
-            1 => answers::check_username(v),
+            1 => answers::check_username_free(
+                v,
+                &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+                &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+            ),
             2 => answers::check_password(v),
             3 if *v != self.you[2] => Err("the two passwords differ".into()),
             4 => answers::check_hostname(v),

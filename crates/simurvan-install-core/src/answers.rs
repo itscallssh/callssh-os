@@ -89,6 +89,92 @@ pub fn check_username(u: &str) -> Result<(), String> {
     if u == "root" {
         return Err("root is not a user name you can choose".into());
     }
+    if RESERVED.contains(&u) || u.starts_with("systemd-") {
+        return Err(format!(
+            "{u} is a name the system itself uses; choose another"
+        ));
+    }
+    Ok(())
+}
+
+/// Users and groups the installed system has before its person is added
+/// (Arch's filesystem package, systemd, polkit, greetd, dbus and the rest
+/// of the image): `useradd` creates a group named like the user, so either
+/// kind taken stops the install at *Create your user*, after the disk was
+/// erased. [`check_username_free`] adds whatever the live system's own
+/// files hold.
+pub const RESERVED: &[&str] = &[
+    "adm",
+    "alpm",
+    "audio",
+    "avahi",
+    "bin",
+    "brlapi",
+    "colord",
+    "daemon",
+    "dbus",
+    "disk",
+    "floppy",
+    "ftp",
+    "games",
+    "geoclue",
+    "git",
+    "greeter",
+    "groups",
+    "http",
+    "input",
+    "kmem",
+    "kvm",
+    "locked",
+    "log",
+    "lp",
+    "mail",
+    "network",
+    "nobody",
+    "nogroup",
+    "nm-openconnect",
+    "nvidia-persistenced",
+    "optical",
+    "polkitd",
+    "power",
+    "proc",
+    "render",
+    "rfkill",
+    "rtkit",
+    "saned",
+    "scanner",
+    "sgx",
+    "storage",
+    "sys",
+    "tape",
+    "tss",
+    "tty",
+    "usbmux",
+    "users",
+    "utmp",
+    "uucp",
+    "uuidd",
+    "video",
+    "wheel",
+];
+
+/// [`check_username`], and not a user or group in `passwd` or `group` (the
+/// text of `/etc/passwd` and `/etc/group`).
+///
+/// # Errors
+///
+/// Says what is wrong with it.
+pub fn check_username_free(u: &str, passwd: &str, group: &str) -> Result<(), String> {
+    check_username(u)?;
+    let taken = passwd
+        .lines()
+        .chain(group.lines())
+        .any(|l| l.split(':').next() == Some(u));
+    if taken {
+        return Err(format!(
+            "{u} is a name the system itself uses; choose another"
+        ));
+    }
     Ok(())
 }
 
@@ -427,5 +513,28 @@ mod tests {
         assert!(check_passphrase("1234567").is_err());
         assert!(check_passphrase("12345678").is_ok());
         assert!(check_passphrase("1234567\n8").is_err());
+    }
+
+    #[test]
+    fn names_the_system_uses_are_refused() {
+        for u in [
+            "bin",
+            "video",
+            "wheel",
+            "greeter",
+            "systemd-network",
+            "polkitd",
+        ] {
+            assert!(check_username(u).is_err(), "{u}");
+        }
+        for u in ["saman", "binx", "videos", "s"] {
+            assert!(check_username(u).is_ok(), "{u}");
+        }
+        let passwd = "root:x:0:0::/root:/bin/bash\nfwupd:x:960:960::/:/usr/bin/nologin\n";
+        let group = "root:x:0:root\nplugdev:x:961:\n";
+        assert!(check_username_free("fwupd", passwd, group).is_err());
+        assert!(check_username_free("plugdev", passwd, group).is_err());
+        assert!(check_username_free("saman", passwd, group).is_ok());
+        assert!(check_username_free("bin", "", "").is_err());
     }
 }

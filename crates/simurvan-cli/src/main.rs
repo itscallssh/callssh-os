@@ -134,6 +134,14 @@ enum BootCmd {
     /// Write Limine's menu again: Simurvan's look, and the other systems on
     /// this machine (Windows installed later shows up; ADR 0023).
     Config,
+    /// Move this machine from systemd-boot to Limine: set up beside it,
+    /// one trial boot, kept only if it comes up (ADR 0021). `--back`
+    /// returns to systemd-boot.
+    Migrate {
+        /// Go back to systemd-boot.
+        #[arg(long)]
+        back: bool,
+    },
     /// Before a transaction that upgrades or removes a kernel: copy every
     /// installed kernel's modules aside (run by a pacman hook; ADR 0021).
     ModulesSave,
@@ -239,6 +247,7 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
         Command::Boot(BootCmd::LimineUpdate) => sys_cmds::limine_update(),
         Command::Boot(BootCmd::Config) => sys_cmds::boot_config(),
+        Command::Boot(BootCmd::Migrate { back }) => sys_cmds::boot_migrate(back),
         Command::Boot(BootCmd::ModulesSave) => sys_cmds::modules_save(),
         Command::Boot(BootCmd::ModulesRestore) => sys_cmds::modules_restore(),
     }

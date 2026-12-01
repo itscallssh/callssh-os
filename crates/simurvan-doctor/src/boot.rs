@@ -185,6 +185,24 @@ fn verdict(
     }
 }
 
+/// A machine still on systemd-boot (ADR 0010), and how a move to Limine
+/// went when one was tried (ADR 0021, amendment of 2026-12-01).
+fn on_systemd_boot<E: simurvan_system::Exec>(m: &simurvan_system::Machine<E>) -> CheckResult {
+    if let Some(mk) = simurvan_system::migrate::marker(m)
+        && mk.state == simurvan_system::migrate::State::Failed
+    {
+        return crate::warn(
+            NAME,
+            format!("systemd-boot; the move to Limine was undone: {}", mk.reason),
+            "nothing is lost (systemd-boot boots as before); `sudo simurvan boot migrate` tries again",
+        );
+    }
+    crate::pass(
+        NAME,
+        "systemd-boot with the update fallback of ADR 0010 (`sudo simurvan boot migrate` moves it to Limine)",
+    )
+}
+
 pub fn check(host: &Host) -> CheckResult {
     let m = simurvan_system::Machine {
         root: host.root.clone(),
@@ -200,12 +218,19 @@ pub fn check(host: &Host) -> CheckResult {
             );
         }
         if esp.join("loader/entries").is_dir() {
-            return crate::pass(NAME, "systemd-boot with the update fallback of ADR 0010");
+            return on_systemd_boot(&m);
         }
         return crate::warn(
             NAME,
             format!("no Limine config at {}/{}", limine::ESP, limine::CONFIG),
             "install Simurvan from its ISO (it installs Limine)",
+        );
+    }
+    if simurvan_system::migrate::pending(&m) {
+        return crate::warn(
+            NAME,
+            "a move from systemd-boot to Limine waits for its trial boot",
+            "restart: the next boot goes through Limine once, and the boot check makes it permanent or undoes it",
         );
     }
     let mut problems = Vec::new();

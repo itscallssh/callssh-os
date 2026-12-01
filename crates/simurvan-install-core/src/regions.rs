@@ -63,6 +63,51 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
+/// The time zone a console keymap most likely means, offline: the capital's
+/// zone of the one country that keyboard belongs to (`de` -> Berlin, `ir`
+/// -> Tehran). None for keyboards used across many zones (`us`) or not
+/// tied to one country; the list then starts at UTC.
+pub fn guess_zone(keymap: &str) -> Option<&'static str> {
+    let base = keymap.split(['-', '_']).next().unwrap_or(keymap);
+    let swiss = keymap.contains("CH");
+    Some(match base {
+        _ if swiss => "Europe/Zurich",
+        "de" => "Europe/Berlin",
+        "fr" => "Europe/Paris",
+        "ir" => "Asia/Tehran",
+        "uk" => "Europe/London",
+        "it" => "Europe/Rome",
+        "es" => "Europe/Madrid",
+        "ru" => "Europe/Moscow",
+        "trq" | "trf" | "tr" => "Europe/Istanbul",
+        "jp106" => "Asia/Tokyo",
+        "pl" | "pl2" => "Europe/Warsaw",
+        "br" => "America/Sao_Paulo",
+        "pt" => "Europe/Lisbon",
+        "sv" | "se" => "Europe/Stockholm",
+        "no" => "Europe/Oslo",
+        "dk" => "Europe/Copenhagen",
+        "fi" => "Europe/Helsinki",
+        "nl" => "Europe/Amsterdam",
+        "be" => "Europe/Brussels",
+        "cz" => "Europe/Prague",
+        "hu" => "Europe/Budapest",
+        "gr" => "Europe/Athens",
+        "il" => "Asia/Jerusalem",
+        "ua" => "Europe/Kyiv",
+        "ro" => "Europe/Bucharest",
+        "sk" => "Europe/Bratislava",
+        "bg" => "Europe/Sofia",
+        "et" | "ee" => "Europe/Tallinn",
+        "lt" => "Europe/Vilnius",
+        "lv" => "Europe/Riga",
+        "is" => "Atlantic/Reykjavik",
+        "hr" | "croat" => "Europe/Zagreb",
+        "slovene" | "si" => "Europe/Ljubljana",
+        _ => return None,
+    })
+}
+
 /// The region list from `zoneinfo`'s `iso3166.tab` and `zone1970.tab`: UTC
 /// first, then one row per country and zone, by country then city. A zone
 /// shared by several countries appears under each.
@@ -443,5 +488,16 @@ mod tests {
                 .iter()
                 .any(|i| k[*i] == "sunt5-us-cz")
         );
+    }
+
+    #[test]
+    fn a_keyboard_of_one_country_guesses_its_zone() {
+        assert_eq!(guess_zone("de"), Some("Europe/Berlin"));
+        assert_eq!(guess_zone("de-latin1-nodeadkeys"), Some("Europe/Berlin"));
+        assert_eq!(guess_zone("de_CH-latin1"), Some("Europe/Zurich"));
+        assert_eq!(guess_zone("fr_CH"), Some("Europe/Zurich"));
+        assert_eq!(guess_zone("ir"), Some("Asia/Tehran"));
+        assert_eq!(guess_zone("us"), None);
+        assert_eq!(guess_zone("dvorak"), None);
     }
 }

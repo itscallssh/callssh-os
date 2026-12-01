@@ -305,6 +305,26 @@ impl App {
         };
     }
 
+    /// Entering *Region* with nothing searched: the zone the keyboard's
+    /// country means is selected (offline, nothing asked of the network);
+    /// typing searches as before.
+    fn guess_zone(&mut self) {
+        if !self.zone.query.is_empty() {
+            return;
+        }
+        let Some(name) = regions::guess_zone(&self.keymap()) else {
+            return;
+        };
+        if let Some(pos) = self
+            .zone
+            .shown
+            .iter()
+            .position(|&i| self.zones.get(i).is_some_and(|z| z.zone == name))
+        {
+            self.zone.sel = pos;
+        }
+    }
+
     fn timezone(&self) -> String {
         self.zone
             .current()
@@ -556,6 +576,7 @@ impl App {
                         } else {
                             self.screen = Screen::Region;
                             self.error = None;
+                            self.guess_zone();
                         }
                     }
                 }
@@ -2491,6 +2512,8 @@ mod tests {
         let _ = a.key(key(KeyCode::Enter));
         let _ = a.key(key(KeyCode::Enter));
         assert_eq!(a.screen, Screen::Region, "{:?}", a.error);
+        // The German keyboard already selected Berlin, offline.
+        assert_eq!(a.timezone(), "Europe/Berlin");
         // Typing "iran" puts Tehran first.
         typ(&mut a, "iran");
         assert_eq!(a.timezone(), "Asia/Tehran");

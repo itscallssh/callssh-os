@@ -724,6 +724,66 @@ fn stepper_at(screen: Screen) -> usize {
     }
 }
 
+/// Columns the rail of steps takes at the card's left, its gap included.
+const RAIL_W: u16 = 22;
+/// Rows a screen needs for the rail: every step with a line between.
+const RAIL_MIN_H: u16 = 24;
+
+/// The steps as a rail beside the card: each step on its own row, a line
+/// joining them that fills as they are done, the current one lit, and
+/// where it stands under them. Its first row is level with the card's
+/// title; rows between the steps go first when the height is short.
+fn rail(app: &App, room: u16) -> Vec<Line<'static>> {
+    let at = stepper_at(app.screen);
+    let finished = app.screen == Screen::Done && app.outcome == Some(Ok(()));
+    let joins = usize::from(room) >= STEPPER.len() * 2 + 2;
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for (i, n) in STEPPER.iter().enumerate() {
+        if i > 0 && joins {
+            let col = if i <= at || finished { FIRUZE } else { BORDER };
+            out.push(Line::from(Span::styled(
+                "  \u{2502}",
+                Style::default().fg(col),
+            )));
+        }
+        let done = i < at || finished;
+        let line = if done {
+            Line::from(vec![
+                Span::styled("  \u{2713}  ", Style::default().fg(FIRUZE)),
+                Span::styled((*n).to_owned(), Style::default().fg(TEXT)),
+            ])
+        } else if i == at {
+            Line::from(vec![
+                Span::styled(
+                    "  \u{25CF}  ",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("{n} "),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("  \u{25CB}  ", Style::default().fg(BORDER)),
+                Span::styled((*n).to_owned(), Style::default().fg(MUTED)),
+            ])
+        };
+        out.push(line);
+    }
+    out.push(Line::raw(""));
+    let where_ = if finished {
+        "all done".to_owned()
+    } else {
+        format!("step {} of {}", at + 1, STEPPER.len())
+    };
+    out.push(Line::from(Span::styled(
+        format!("  {where_}"),
+        Style::default().fg(MUTED),
+    )));
+    out
+}
+
 /// The stepper under the name: each step done with a check, the current
 /// one lit, the rest dim, joined by a line that fills as they are done.
 /// Where the width is short, only the marks and the current step's name.
@@ -1173,8 +1233,19 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         Constraint::Length(2),
     ])
     .areas(area);
-    // The stepper's two rows (its line and a blank) come off the top.
-    let inner = centre(body, 96);
+    // Wide screens: the steps as a rail at the card's left, the card the
+    // same 96 columns as without it. Narrower: a line above the card.
+    let outer = centre(body, 96 + RAIL_W);
+    let rail_on = outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
+    let inner = if rail_on {
+        Rect {
+            x: outer.x + RAIL_W,
+            width: outer.width - RAIL_W,
+            ..outer
+        }
+    } else {
+        centre(body, 96)
+    };
     let list_h = usize::from(inner.height.saturating_sub(12)).clamp(3, 14);
     let mut lines: Vec<Line> = Vec::new();
     let title = match app.screen {
@@ -1507,11 +1578,13 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     }
     // The name, large, above the card whenever the screen has the room
     // (Done draws its own, moving).
-    // The stepper, always; the name, large, above it whenever the screen
-    // has the room (Done draws its own, moving).
+    // The steps, always (a rail, or a line and a blank above the card);
+    // the name, large, above everything whenever the screen has the room
+    // (Done draws its own, moving).
+    let line_rows = if rail_on { 0 } else { 2 };
     let [step_row, _, rest] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(line_rows / 2),
+        Constraint::Length(line_rows / 2),
         Constraint::Min(3),
     ])
     .areas(inner);
@@ -1535,22 +1608,45 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     if !done_ok && !show_log && rest.height >= need.saturating_add(BRAND_ROWS) {
         let [b, s, _, r] = Layout::vertical([
             Constraint::Length(BRAND_ROWS - 1),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(line_rows / 2),
+            Constraint::Length(1 + line_rows / 2),
             Constraint::Min(3),
         ])
         .areas(inner);
+        // Over the rail and the card together.
+        let over = if rail_on {
+            Rect {
+                y: b.y,
+                height: b.height,
+                ..outer
+            }
+        } else {
+            b
+        };
         f.render_widget(
-            Paragraph::new(brand(app, b.width)).style(Style::default().bg(BASE)),
-            b,
+            Paragraph::new(brand(app, over.width)).style(Style::default().bg(BASE)),
+            over,
         );
         step_area = s;
         card_area = r;
     }
-    f.render_widget(
-        Paragraph::new(stepper(app, step_area.width)).style(Style::default().bg(BASE)),
-        step_area,
-    );
+    if rail_on {
+        let r = Rect {
+            x: outer.x,
+            y: card_area.y,
+            width: RAIL_W - 2,
+            height: card_area.height,
+        };
+        f.render_widget(
+            Paragraph::new(rail(app, r.height)).style(Style::default().bg(BASE)),
+            r,
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(stepper(app, step_area.width)).style(Style::default().bg(BASE)),
+            step_area,
+        );
+    }
     // Installing: Enter opens what each step is doing under the steps; a
     // stopped install shows it without asking.
     if show_log {
@@ -1851,6 +1947,13 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     a.set_regions(zones, vec!["us".into(), "uk".into(), "de".into()]);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let shot = |name: &str, a: &App| {
+        // Each screen at the size of the VM's console (160x50, the rail
+        // beside the card) and at a small one (100x34, the line above it).
+        std::fs::write(
+            dir.join(format!("{name}-160x50.txt")),
+            render_text(a, 160, 50),
+        )
+        .map_err(|e| e.to_string())?;
         std::fs::write(dir.join(format!("{name}.txt")), render_text(a, 100, 34))
             .map_err(|e| e.to_string())
     };
@@ -2238,6 +2341,27 @@ mod tests {
         assert!(text.contains("Simurvan is installed") && text.contains("███"));
         let _ = a.key(key(KeyCode::Enter));
         assert!(a.quit);
+    }
+
+    #[test]
+    fn wide_screens_put_the_steps_in_a_rail_beside_the_card() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::How;
+        let wide = render_text(&a, 160, 50);
+        // Each step on its own row, left of the card's border.
+        for n in STEPPER {
+            let left_of_card = wide.lines().any(|l| {
+                let border = l.find(['\u{2502}', '\u{250C}', '\u{2514}']);
+                l.find(n).zip(border).is_some_and(|(at, b)| at < b)
+            });
+            assert!(left_of_card, "{n} not in the rail\n{wide}");
+        }
+        assert!(wide.contains("step 4 of 8"), "{wide}");
+        // Small screens keep the line above the card.
+        let small = render_text(&a, 100, 34);
+        assert!(!small.contains("step 4 of 8"), "{small}");
+        assert!(small.contains("\u{25CF} How"), "{small}");
     }
 
     #[test]

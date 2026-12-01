@@ -267,3 +267,44 @@ manifest, ADR 0025):
 - **Rollback.** Drop the swap step from `iso/build.sh`, `limine` from the
   live package list and the readback checks; mkarchiso's systemd-boot
   image is used again unchanged.
+
+## Amendment (2026-12-01): moving a systemd-boot install to Limine, and back
+Machines installed before 2026-11-30 boot through systemd-boot and the
+ADR 0010 fallback. `sudo simurvan boot migrate` moves one to Limine;
+`--back` returns. The move never leaves a machine that cannot boot:
+- **Beside, not instead.** The snapshot's limine package (the pinned
+  version, or the move is refused) is installed after `pacman -Sy` (a
+  fresh install keeps no databases); slots A and B, the
+  wallpaper and `/EFI/simurvan/BOOTX64.EFI` are written; the firmware gets a
+  `Simurvan` entry, but systemd-boot stays first in `BootOrder`, and its
+  files, entries and removable copy are untouched (the removable copy is
+  also kept as `EFI/BOOT/BOOTX64.EFI.systemd-boot` for the way back). The
+  Limine entries take the kernel files and command line of the systemd-boot
+  entry this boot came through (refused for a fallback entry, another
+  kernel or extra initramfs images).
+- **One trial boot.** `simurvan/migration` on the ESP records the move
+  (`state=trial`, the boot that wrote it, the firmware entry, the order
+  before); then `limine.conf` is written, last, because a config on the
+  ESP is what makes updates take the Limine path. `BootNext` names
+  Limine's entry and `LoaderEntryOneShot` its trial entry (`panic=10
+  rd.shell=0 rd.emergency=reboot`): a kernel that does not come up resets,
+  and the firmware, `BootNext` spent, starts systemd-boot. Updates and the
+  update fallback are refused while a move waits (`simurvan update`,
+  doctor says so).
+- **Answered by the boot check** (simurvan-boot-check, before Limine's own
+  check): a later boot through Limine commits (Limine first in `BootOrder`,
+  Limine's binary becomes the removable copy, `state=done`); a later boot
+  through anything else undoes (config to `limine.conf.failed`, the
+  firmware entry deleted, `state=failed`; doctor warns, nothing is lost).
+  A move cut off before the config was written left systemd-boot in charge
+  and can be run again.
+- **The way back** (`--back`, after a committed move): systemd-boot first in
+  `BootOrder`, its removable copy restored, Limine's firmware entry
+  deleted, its config to `limine.conf.off` (updates use the ADR 0010
+  fallback again), its slots and binary removed. The kernel files
+  systemd-boot's entry names are the ones every update keeps current.
+- **Tested.** Unit tests with failure injection (`migrate.rs`), and
+  `tests/e2e/migrate-x86_64.sh` (ISO E2E job `migrate`): a fresh install
+  turned into a systemd-boot one with no Limine; a move whose trial panics
+  and is undone by itself; a move kept; `--back`; six boots through the
+  real chain on OVMF, doctor at each step.

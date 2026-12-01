@@ -339,11 +339,85 @@ pub fn modules_restore() -> ExitCode {
     }
 }
 
-pub fn boot_check() -> ExitCode {
-    use simurvan_system::limine::{self, Check};
+/// Move a systemd-boot machine to Limine, or back (ADR 0021, amendment of
+/// 2026-12-01).
+pub fn boot_migrate(back: bool) -> ExitCode {
+    use simurvan_system::migrate;
     let m = Machine::system();
     if !m.is_root() {
         return fail(&Error::NotRoot);
+    }
+    if back {
+        return match migrate::back(&m) {
+            Ok(()) => {
+                println!(
+                    "Back to systemd-boot: it is first in the firmware's boot order again, and updates use its fallback entry. Restart when you like."
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e),
+        };
+    }
+    // The snapshot's limine, the version it pins: its databases first (a
+    // fresh install keeps none), from the repositories this machine already
+    // uses, which serve that snapshot and nothing newer; to_limine refuses
+    // any other version.
+    if simurvan_system::limine::installed_limine_package(&m).is_none() {
+        println!("Installing limine from this machine's snapshot");
+        let run = |args: &[&str]| {
+            std::process::Command::new("pacman")
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let synced = (0..3).any(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            run(&["-Sy", "--noconfirm"])
+        });
+        if !synced {
+            return fail(&Error::Invalid(
+                "pacman could not read the package databases (network?)".into(),
+            ));
+        }
+        if !run(&["-S", "--needed", "--noconfirm", "limine"]) {
+            return fail(&Error::Invalid("pacman could not install limine".into()));
+        }
+    }
+    match migrate::to_limine(&m) {
+        Ok(moved) => {
+            println!(
+                "Limine is set up next to systemd-boot (firmware entry Boot{}), with this command line:\n  {}\nRestart: the next boot goes through Limine once. If it comes up, Limine stays; if not, the machine starts systemd-boot as before and the move is undone. `sudo simurvan boot migrate --back` returns to systemd-boot later.",
+                moved.entry, moved.cmdline
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn boot_check() -> ExitCode {
+    use simurvan_system::limine::{self, Check};
+    use simurvan_system::migrate;
+    let m = Machine::system();
+    if !m.is_root() {
+        return fail(&Error::NotRoot);
+    }
+    match migrate::check(&m) {
+        Ok(migrate::Check::Nothing) => {}
+        Ok(migrate::Check::Committed) => {
+            println!(
+                "This boot came through Limine: the move from systemd-boot is done, and Limine is first from now on."
+            );
+        }
+        Ok(migrate::Check::Undone { booted }) => {
+            println!(
+                "The trial boot through Limine did not come up (this boot: {booted}); systemd-boot stays in charge and the move is undone."
+            );
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => return fail(&e),
     }
     match limine::boot_check(&m) {
         Ok(Check::Nothing) => ExitCode::SUCCESS,

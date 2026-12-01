@@ -791,6 +791,11 @@ fn pacman_running<E: Exec>(m: &Machine<E>) -> bool {
 /// and room on the partition for the previous kernel's slot copy. Each
 /// refusal comes before the snapshot, with nothing to undo.
 fn check_boot<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    if crate::migrate::pending(m) {
+        return Err(Error::Busy(
+            "a move to Limine waits for its trial boot; restart first, then update".into(),
+        ));
+    }
     let fstab = std::fs::read_to_string(m.path("/etc/fstab")).unwrap_or_default();
     let lists_boot = fstab.lines().any(|l| {
         let l = l.trim();

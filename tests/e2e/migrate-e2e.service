@@ -1,0 +1,16 @@
+[Unit]
+Description=simurvan systemd-boot to Limine migration end-to-end test (ADR 0021)
+After=network-online.target local-fs.target simurvan-update-recover.service simurvan-firstboot.service simurvan-boot-check.service
+Wants=network-online.target
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+ExecStart=/root/e2e/migrate-guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

@@ -6,6 +6,7 @@
 use crate::disks::{ESP_NAME, ROOT_NAME};
 use crate::events::{Journal, Record, State};
 use crate::plan::{Confirmed, SUBVOLUMES, Target};
+use crate::regions;
 use crate::{Error, step_err};
 use simurvan_system::limine::{self, KernelFiles};
 use simurvan_system::{Exec, Machine};
@@ -541,6 +542,19 @@ pub fn install<E: Exec>(
         journal.record(&Record::Refused(why.clone()));
         return Err(Error::Preflight(why));
     }
+    // The keyboard must exist on the login screen too (step 8 writes it
+    // there): checked against the live system's table, the same systemd
+    // as the new one, before anything is written.
+    let table = std::fs::read_to_string(m.path(regions::KBD_MODEL_MAP)).unwrap_or_default();
+    let keymap = &c.plan().answers.keymap;
+    if regions::xkb_for(&table, keymap).is_none() {
+        let why = format!(
+            "keyboard {keymap}: no graphical layout for it in {}",
+            regions::KBD_MODEL_MAP
+        );
+        journal.record(&Record::Refused(why.clone()));
+        return Err(Error::Preflight(why));
+    }
     let journal = std::cell::RefCell::new(journal);
     let out = std::cell::RefCell::new(progress);
     let emit = |event: Event| {
@@ -963,6 +977,29 @@ fn install_steps<E: Exec>(
         STEPS[7],
         "/etc/vconsole.conf",
         &format!("KEYMAP={}\n", a.keymap),
+    )?;
+    // The same keyboard on the login screen and the desktop (Hyprland):
+    // a password typed on the console during the install is then typed
+    // the same way everywhere. The table is the new system's own.
+    let table_path = m.path(&format!("{}{}", env.mnt, regions::KBD_MODEL_MAP));
+    let table = std::fs::read_to_string(&table_path).map_err(|e| Error::Step {
+        step: STEPS[7],
+        message: format!("{}: {e}", table_path.display()),
+    })?;
+    let xkb = regions::xkb_for(&table, &a.keymap).ok_or_else(|| Error::Step {
+        step: STEPS[7],
+        message: format!(
+            "keyboard {}: no graphical layout for it in {}",
+            a.keymap,
+            regions::KBD_MODEL_MAP
+        ),
+    })?;
+    write(
+        m,
+        env,
+        STEPS[7],
+        "/etc/simurvan/keyboard.lua",
+        &regions::keyboard_lua(&xkb),
     )?;
     write(
         m,
@@ -1561,6 +1598,10 @@ mod install_tests {
         w("mnt/boot/initramfs-linux.img", "initramfs");
         w("mnt/usr/share/limine/BOOTX64.EFI", "limine");
         w("mnt/etc/os-release", "NAME=Arch\n");
+        // systemd's keymap -> layout table, live and in the new system.
+        let kbd = "us  us  pc105+inet  -  terminate:ctrl_alt_bksp\nde-latin1  de  pc105  -  -\n";
+        w("usr/share/systemd/kbd-model-map", kbd);
+        w("mnt/usr/share/systemd/kbd-model-map", kbd);
         w("mnt/usr/share/simurvan/boot/limine.png", "png");
         // Windows on a second disk, as the installer's read-only mount shows it.
         w(
@@ -1570,6 +1611,10 @@ mod install_tests {
     }
 
     fn confirmed() -> Option<Confirmed> {
+        confirmed_with(|_| {})
+    }
+
+    fn confirmed_with(change: impl FnOnce(&mut Answers)) -> Option<Confirmed> {
         let disks = crate::disks::parse(
             r#"{"blockdevices":[{"path":"/dev/vda","type":"disk","size":42949672960,"model":"QEMU","serial":null,"tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null]}]}"#,
             None,
@@ -1582,6 +1627,8 @@ mod install_tests {
             erase: "/dev/vda".into(),
             ..Answers::default()
         };
+        let mut a = a;
+        change(&mut a);
         Plan::new(&disks, a).ok()?.confirm("/dev/vda").ok()
     }
 
@@ -1693,6 +1740,40 @@ mod install_tests {
             assert!(matches!(r, Err(Error::Preflight(_))), "{state:?}: {r:?}");
             assert!(m.exec.seen().is_empty(), "{state:?}: {:?}", m.exec.seen());
         }
+    }
+
+    #[test]
+    fn a_keyboard_without_a_graphical_layout_touches_no_disk() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed_with(|a| a.keymap = "fr".into()) else {
+            return;
+        };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Preflight(w)) if w.starts_with("keyboard fr:")),
+            "{r:?}"
+        );
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        // A keyboard the table knows installs with its own layout.
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed_with(|a| a.keymap = "de-latin1".into()) else {
+            return;
+        };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        let lua = std::fs::read_to_string(t.path().join("mnt/etc/simurvan/keyboard.lua"))
+            .unwrap_or_default();
+        assert!(lua.contains("kb_layout = \"de,ir\""), "{lua}");
     }
 
     #[test]
@@ -1901,6 +1982,11 @@ mod install_tests {
             "the password reached a command line"
         );
         assert!(!t.path().join("tmp/simurvan-install/pw").exists());
+        // The keyboard: the console's, and the same on the login screen and
+        // the desktop.
+        let read = |p: &str| std::fs::read_to_string(t.path().join(p)).unwrap_or_default();
+        assert_eq!(read("mnt/etc/vconsole.conf"), "KEYMAP=us\n");
+        assert!(read("mnt/etc/simurvan/keyboard.lua").contains("kb_layout = \"us,ir\""));
         // The details view: each command as it starts, never the password
         // or its hash (openssl printed "$6$salt$hash" here).
         let details: Vec<&str> = events

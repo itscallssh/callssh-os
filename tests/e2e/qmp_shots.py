@@ -12,7 +12,14 @@ With LOG it also follows two kinds of lines in it, each once, in order:
 "E2E-KEYS <keys>" types <keys> ({ret} {esc} {up} {down} {tab} {bksp} for
 those keys; any other character as itself, capitals with Shift), and
 "E2E-SHOT <name>" saves the
-screen as <name>.png (the installer's screens, iso-live.sh).
+screen as <name>.png (the installer's screens, iso-live.sh); "E2E-LAYOUT
+<us|de>" says which keyboard the guest reads keys with from then on (the
+installer loads the one chosen at once), so the keys sent still type the
+text asked for.
+
+QMP_LAYOUT (us or de, default us) is the layout at the start, for every
+kind of typing: the installed system reads keys with the keyboard chosen at
+install, at its boot screen and on its login screen.
 
 With LOG and QMP_TYPE_TEXT in the environment it also types that text and
 Enter every QMP_TYPE_EVERY seconds (default 15), from QMP_TYPE_START seconds
@@ -43,11 +50,21 @@ QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None, "/": "slash", "=
 # Characters typed with Shift on a US keyboard.
 SHIFTED = {":": "semicolon", ">": "dot"}
 NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "bksp": "backspace", "end": "end"}
+# German (de, de-latin1): the keys that type these characters there. Y and
+# Z trade places; the rest of the letters and the digits are where US has
+# them.
+DE = {
+    "y": ["z"], "z": ["y"], "Y": ["shift", "z"], "Z": ["shift", "y"],
+    "-": ["slash"], "_": ["shift", "slash"], "/": ["shift", "7"], ":": ["shift", "dot"],
+    "=": ["shift", "0"], ".": ["dot"], ",": ["comma"], " ": ["spc"],
+}
+LAYOUTS = ("us", "de")
 
 
-def keys_of(spec: str) -> list:
-    """{ret}Saman{tab} -> key chords (lists of qcodes, Shift for capitals);
-    unknown characters are skipped."""
+def keys_of(spec: str, layout: str = "us") -> list:
+    """{ret}Saman{tab} -> key chords (lists of qcodes, Shift for capitals)
+    that type it on a guest reading keys with `layout`; unknown characters
+    are skipped."""
     out, i = [], 0
     while i < len(spec):
         if spec[i] == "{" and "}" in spec[i:]:
@@ -57,6 +74,10 @@ def keys_of(spec: str) -> list:
             i = spec.index("}", i) + 1
             continue
         c = spec[i]
+        if layout == "de" and c in DE:
+            out.append(DE[c])
+            i += 1
+            continue
         if c in SHIFTED:
             out.append(["shift", SHIFTED[c]])
             i += 1
@@ -90,6 +111,10 @@ def main() -> int:
     typing = sys.argv[5:8] if len(sys.argv) == 8 else None
     if typing and any(QCODES.get(c) is None for c in typing[2]):
         print("qmp_shots: TEXT may only hold a-z, 0-9, '-', '.', ' '", file=sys.stderr)
+        return 2
+    layout = os.environ.get("QMP_LAYOUT", "us")
+    if layout not in LAYOUTS:
+        print(f"qmp_shots: QMP_LAYOUT is one of {LAYOUTS}", file=sys.stderr)
         return 2
     os.makedirs(out, exist_ok=True)
     try:
@@ -136,13 +161,17 @@ def main() -> int:
                 # it from wherever it starts.
                 cmds = []
                 for l in lines:
-                    for m in ("E2E-KEYS ", "E2E-SHOT "):
+                    for m in ("E2E-KEYS ", "E2E-SHOT ", "E2E-LAYOUT "):
                         if m in l:
                             cmds.append(l[l.index(m) :])
                             break
                 for l in cmds[done_lines:]:
-                    if l.startswith("E2E-KEYS "):
-                        for chord in keys_of(l[len("E2E-KEYS ") :]):
+                    if l.startswith("E2E-LAYOUT "):
+                        asked = l[len("E2E-LAYOUT ") :].split()[0] if l[len("E2E-LAYOUT ") :].split() else ""
+                        if asked in LAYOUTS:
+                            layout = asked
+                    elif l.startswith("E2E-KEYS "):
+                        for chord in keys_of(l[len("E2E-KEYS ") :], layout):
                             call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                             time.sleep(0.08)
                     else:
@@ -157,7 +186,7 @@ def main() -> int:
                     seen = False
                 if seen or time.time() - t0 >= once_after:
                     time.sleep(2)  # let the menu draw
-                    for chord in keys_of(once):
+                    for chord in keys_of(once, layout):
                         call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     once = None
@@ -170,7 +199,7 @@ def main() -> int:
                 if stop:
                     repeat = None
                 else:
-                    for chord in keys_of(repeat + "{ret}"):
+                    for chord in keys_of(repeat + "{ret}", layout):
                         call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     repeat_next += repeat_every
@@ -183,9 +212,8 @@ def main() -> int:
                     seen = False
                 if seen:
                     time.sleep(2)  # let the field take focus
-                    for c in list(text) + ["ret"]:
-                        key = "ret" if c == "ret" else QCODES[c]
-                        call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}})
+                    for chord in keys_of(text + "{ret}", layout):
+                        call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     typed = True
             if n >= MAX_FRAMES:

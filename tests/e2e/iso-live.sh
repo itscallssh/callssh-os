@@ -119,6 +119,9 @@ tui_postmortem() {
 on_tty2 /root/tui-1.err
 tui "E2E-SHOT installer-1-simurvan" 6
 tui "E2E-KEYS {ret}"
+# The keyboard first (US English here; the real install below takes German).
+tui "E2E-SHOT installer-1-keyboard"
+tui "E2E-KEYS {ret}"
 # This computer (ADR 0025 decision 3): the hardware report, before the disk.
 tui "E2E-SHOT installer-2-machine"
 tui "E2E-KEYS {ret}"
@@ -133,10 +136,10 @@ tui "E2E-KEYS {ret}"
 tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}pw{ret}"
 tui "E2E-SHOT installer-4-you" 3
 tui "E2E-KEYS {ret}"
-# Region: typing iran finds Tehran.
+# Time zone: typing iran finds Tehran.
 tui "E2E-KEYS iran"
 tui "E2E-SHOT installer-5-region" 3
-tui "E2E-KEYS {ret}{ret}"
+tui "E2E-KEYS {ret}"
 tui "E2E-KEYS /dev/vd"
 tui "E2E-SHOT installer-6-look-again" 3
 # Back out: nothing may have been written (the disk still has no table).
@@ -206,6 +209,18 @@ fi
 t0=$(date +%s)
 on_tty2 /root/tui-2.err
 tui "E2E-KEYS {ret}" 6
+# The keyboard: German, loaded on the console at once. From here on the
+# host sends the keys that type the text on a German keyboard (qmp_shots.py
+# E2E-LAYOUT): the user's password, typed here, only logs in on the login
+# screen when that reads German too (iso-guest.sh).
+tui "E2E-KEYS de{ret}"
+sleep 5
+if [[ $(dumpkeys 2>/dev/null | grep -m1 -E '^keycode +21 =' | awk '{print $4}') == *[zZ]* ]]; then
+    say "PASS the chosen keyboard is loaded at once (de: the key right of T types z)"
+else
+    say "FAIL the chosen keyboard is not loaded: $(dumpkeys 2>&1 | grep -m1 -E '^keycode +21 =')"
+fi
+tui "E2E-LAYOUT de" 0
 # This computer: nothing stops this VM (ADR 0025 decision 3).
 tui "E2E-KEYS {ret}"
 # The disk of the cut-off run: its Simurvan partitions count as free space,
@@ -213,7 +228,7 @@ tui "E2E-KEYS {ret}"
 # encryption here (the dual-boot run encrypts).
 tui "E2E-KEYS {ret}{down}{ret}{ret}"
 tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
-tui "E2E-KEYS utc{ret}{ret}" 3
+tui "E2E-KEYS utc{ret}" 3
 tui "E2E-KEYS /dev/vda" 3
 tui "E2E-SHOT installer-7-look-again-confirmed" 2
 tui "E2E-KEYS {ret}"
@@ -221,28 +236,50 @@ tui "E2E-SHOT installer-8-installing" 25
 # Enter opens the details (each command, each file written) and Enter
 # closes them again; only while the install still runs, so no Enter
 # reaches Done (where Enter restarts the machine).
-if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+# The installer says, in /run/simurvan/released, when a finished install
+# has let go of its disk (before Done asks for the stick to be removed).
+running() { [[ ! -e /mnt/var/lib/simurvan/installed && ! -e /run/simurvan/released ]]; }
+if running; then
     tui "E2E-KEYS {ret}" 1
     tui "E2E-SHOT installer-8-details" 3
-    if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+    if running; then
         tui "E2E-KEYS {ret}" 1
         tui "E2E-SHOT installer-8-details-hidden" 2
     fi
 fi
 for _ in $(seq 1 2400); do
-    [[ -e /mnt/var/lib/simurvan/installed ]] && break
+    [[ -e /run/simurvan/released ]] && break
     pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break
     sleep 1
 done
 sleep 3
 tui "E2E-SHOT installer-9-done" 4
-if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     tui "E2E-SHOT installer-9-stopped" 1
-    say "FAIL install through the interface (screen: installer-9-stopped.png)"
+    say "FAIL install through the interface: $(cat /run/simurvan/released 2>&1) (screen: installer-9-stopped.png)"
     tui_postmortem /root/tui-2.err
     poweroff
 fi
 secs=$(($(date +%s) - t0))
+# Done asks for the stick only once nothing of the new system is in use.
+if ! findmnt /mnt >/dev/null && [[ ! -e /dev/mapper/simurvan ]]; then
+    say "PASS the new system was let go of before Done asked to remove the USB stick"
+else
+    say "FAIL Done showed with the new system still in use: $(findmnt -R /mnt | tr '\n' ' ')"
+fi
+# The test's own files go in now: the new system mounted again by the
+# test, as the dual-boot run does.
+root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
+if ! mount -o subvol=@ "$root" /mnt || ! mount -o subvol=@log "$root" /mnt/var/log ||
+    ! mount -o subvol=@pkg "$root" /mnt/var/cache/pacman/pkg; then
+    say "FAIL mount the installed system again ($root)"
+    poweroff
+fi
+if [[ -e /mnt/var/lib/simurvan/installed ]]; then
+    say "PASS the installed system is marked installed"
+else
+    say "FAIL /var/lib/simurvan/installed is missing on the installed system"
+fi
 ip route add default via 10.0.2.2 2>/dev/null || true
 # Nothing was downloaded: the new system's package cache (@pkg) is empty.
 if [[ -z $(find /mnt/var/cache/pacman/pkg -type f -print -quit 2>/dev/null) ]] &&
@@ -250,13 +287,6 @@ if [[ -z $(find /mnt/var/cache/pacman/pkg -type f -print -quit 2>/dev/null) ]] &
     say "PASS installed offline from the image on the medium, nothing downloaded"
 else
     say "FAIL the offline install downloaded something: $(find /mnt/var/cache/pacman/pkg -type f | head -n 3 | tr '\n' ' ')"
-fi
-# The installed system is still mounted at /mnt (with @log at /mnt/var/log)
-# while Done is on the screen: the test for its first boot goes in now,
-# because Enter unmounts it and restarts the machine, as a person sees it.
-if ! { findmnt -no FSROOT /mnt | grep -qx /@ && findmnt -no FSROOT /mnt/var/log | grep -qx /@log; }; then
-    say "FAIL the installed system is not mounted at /mnt on Done: $(findmnt -R /mnt | tr '\n' ' ')"
-    poweroff
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 tar -xf /root/guest.tar -C /mnt/root/e2e
@@ -273,9 +303,10 @@ install -m644 /mnt/root/e2e/iso-e2e.service /mnt/etc/systemd/system/iso-e2e.serv
 ln -sf ../iso-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/iso-e2e.service
 echo "$secs" >/mnt/var/log/e2e/install-seconds
 sync
+umount -R /mnt
 say "PASS installed through the interface in ${secs}s, after the cut-off one"
 # The name's animation (any key skips it), then Enter: the installer
-# unmounts the new system and restarts the machine (QEMU -no-reboot ends
+# restarts the machine (QEMU -no-reboot ends
 # there; the runner checks the kernel said "reboot: Restarting system").
 say "INSTALL-DONE"
 tui "E2E-SHOT installer-10-enter-restarts" 1

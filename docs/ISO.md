@@ -88,10 +88,29 @@ the installer printed (its last screen names the step that stopped).
 
 The ISO starts `simurvan-install` on tty1: it checks the network against the
 snapshot's servers (netcheck), then runs `simurvan-installer`, a terminal
-interface in Rust: *Simurvan* (checks), *Where* (the disk; the USB stick and
-busy disks are never offered), *You* (user, computer name, time zone,
-keyboard), *Look again* (everything that will be erased and written; type the
-disk's path to begin), *Installing*. It partitions (whole disk or free space:
+interface in Rust: *Welcome* (checks), *Keyboard*, *Machine* (the hardware
+report), *Where* (the disk; the USB stick and busy disks are never offered),
+*How*, *You* (user, computer name), *Time zone*, *Look again* (everything
+that will be erased and written; type the disk's path to begin),
+*Installing*.
+
+The keyboard comes first and is loaded on the console the moment it is
+chosen (`loadkeys`), so the disk's passphrase and the password are typed
+exactly as they will be at the boot screen and the login screen. Only
+keyboards that systemd's `kbd-model-map` gives a graphical layout are
+offered: the install writes `KEYMAP=` in `/etc/vconsole.conf` (console and
+boot screen) and `/etc/simurvan/keyboard.lua` (that layout, Persian second,
+read by the login screen's and the desktop's Hyprland). An answers file
+with a keyboard that has no graphical layout is refused before any disk is
+touched. ISO E2E installs with German (the password is typed as on a
+German keyboard at the login screen); the dual-boot run types the disk's
+passphrase as on a German keyboard at the boot screen.
+
+When the install has finished, the installer writes everything out and
+lets go of the disk (sync, unmount, the encrypted root closed) before
+*Done* asks for the USB stick to be removed; the live system runs from the
+stick. It says how that went in `/run/simurvan/released` (`ok`, or the
+error, and then *Done* says to leave the stick in). It partitions (whole disk or free space:
 a 1 GiB ESP of its own + btrfs with `@ @home @snapshots @log @pkg`, LUKS2
 if chosen), installs Arch as of the snapshot day and
 Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
@@ -100,7 +119,7 @@ verifies the result before offering the reboot.
 The name is drawn large above every screen that has the room; there is no
 small name in a corner. The steps sit as a rail at the card's left on
 screens of 118 columns and 24 rows or more (each step on its own row, done
-ones checked, the current one lit, "step N of 8" under them), and as one
+ones checked, the current one lit, "step N of 9" under them), and as one
 line above the card on smaller ones (marks only where it is narrow).
 
 The console (live and installed) uses Simurvan's own font, sized for the

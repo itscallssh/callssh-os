@@ -159,6 +159,11 @@ pub struct App {
     pub pass_field: usize,
     pub you: [String; 5],
     pub you_field: usize,
+    /// The computer's model (DMI) for the suggested host name.
+    pub model: String,
+    /// The host name last suggested: while the field still holds it, it
+    /// follows the user name; once typed, it stays.
+    pub host_suggested: String,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
@@ -243,6 +248,8 @@ impl App {
                 "simurvan".into(),
             ],
             you_field: 0,
+            model: String::new(),
+            host_suggested: "simurvan".into(),
             loadkeys: |_| Ok(()),
             loaded: None,
             closed: None,
@@ -565,6 +572,13 @@ impl App {
                         // The user name follows the name until it is typed.
                         if self.you_field == 0 && self.you[1].is_empty() {
                             self.you[1] = answers::suggest_username(&self.you[0]);
+                        }
+                        // The host name follows the user name and the
+                        // computer's model until it is typed.
+                        if self.you_field <= 1 && self.you[4] == self.host_suggested {
+                            self.host_suggested =
+                                answers::suggest_hostname(&self.you[1], &self.model);
+                            self.you[4].clone_from(&self.host_suggested);
                         }
                         if self.you_field + 1 < YOU.len() {
                             self.you_field += 1;
@@ -2001,6 +2015,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let report = hardware::gather(&m, &report_disks(&found, boot.as_deref()))?;
     let mut app = App::new(checks, found);
+    app.model = answers::machine_model(Path::new("/"));
     app.hardware = report;
     app.reboot = reboot;
     app.loadkeys = loadkeys_now;
@@ -3118,5 +3133,27 @@ mod tests {
         // A log that cannot be written is left out, nothing more.
         let mut none = InstallLog::new(Path::new("/proc/no/such/install.log"));
         none.begin();
+    }
+
+    #[test]
+    fn the_host_name_follows_the_user_name_until_it_is_typed() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.model = "XPS 13 9310".into();
+        a.screen = Screen::You;
+        typ(&mut a, "Saman Shirdel");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "saman-xps-13-9310");
+        // A typed user name moves it too.
+        typ(&mut a, "x");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "samanx-xps-13-9310");
+        // Typed by hand: it stays.
+        a.you_field = 4;
+        typ(&mut a, "1");
+        a.you_field = 1;
+        assert!(a.key(key(KeyCode::Backspace)).is_none());
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "samanx-xps-13-93101");
     }
 }

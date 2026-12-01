@@ -197,6 +197,96 @@ pub fn check_fullname(n: &str) -> Result<(), String> {
     }
 }
 
+/// The computer's model as its firmware names it (DMI), for the host name:
+/// Lenovo keeps the name people know in `product_version` (`ThinkPad X1
+/// Carbon Gen 9`), others in `product_name`. Empty when unknown or a
+/// placeholder ("To Be Filled By O.E.M.", "System Product Name").
+pub fn machine_model(root: &std::path::Path) -> String {
+    let read = |f: &str| {
+        std::fs::read_to_string(root.join("sys/class/dmi/id").join(f))
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let vendor = read("sys_vendor").to_ascii_lowercase();
+    let version = read("product_version");
+    let name = if vendor.starts_with("lenovo") && !placeholder(&version) {
+        version
+    } else {
+        read("product_name")
+    };
+    if placeholder(&name) {
+        String::new()
+    } else {
+        name
+    }
+}
+
+fn placeholder(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.is_empty()
+        || [
+            "o.e.m",
+            "system product name",
+            "default string",
+            "not applicable",
+            "standard pc",
+            "type1productconfigid",
+            "all series",
+            "none",
+            "x.x",
+            "invalid",
+            "undefined",
+        ]
+        .iter()
+        .any(|p| l.contains(p))
+}
+
+/// A host name from the user name and the model: `saman-thinkpad-x1-carbon`,
+/// `saman-xps-13-9310`; `saman-simurvan` when the model is unknown, and
+/// `simurvan` with no user name yet. Always passes [`check_hostname`].
+pub fn suggest_hostname(username: &str, model: &str) -> String {
+    let words: Vec<String> = model
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| {
+            !w.is_empty()
+                && ![
+                    "notebook",
+                    "laptop",
+                    "pc",
+                    "computer",
+                    "system",
+                    "inc",
+                    "corporation",
+                ]
+                .contains(w)
+        })
+        .take(3)
+        .map(str::to_owned)
+        .collect();
+    let user: String = username
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect();
+    let tail = if words.is_empty() {
+        "simurvan".to_owned()
+    } else {
+        words.join("-")
+    };
+    let mut h = if user.is_empty() {
+        tail
+    } else {
+        format!("{user}-{tail}")
+    };
+    h.truncate(63);
+    let h = h.trim_matches('-').to_owned();
+    if check_hostname(&h).is_ok() {
+        h
+    } else {
+        "simurvan".into()
+    }
+}
+
 /// A user name from the person's name: the first word's ASCII letters and
 /// digits, lowercase (`Saman Shirdel` gives `saman`); empty when the name
 /// has none (a name in Persian script), and the field is then typed.
@@ -536,5 +626,39 @@ mod tests {
         assert!(check_username_free("plugdev", passwd, group).is_err());
         assert!(check_username_free("saman", passwd, group).is_ok());
         assert!(check_username_free("bin", "", "").is_err());
+    }
+
+    #[test]
+    fn the_host_name_is_the_user_and_the_model() {
+        assert_eq!(
+            suggest_hostname("saman", "ThinkPad X1 Carbon Gen 9"),
+            "saman-thinkpad-x1-carbon"
+        );
+        assert_eq!(
+            suggest_hostname("saman", "XPS 13 9310"),
+            "saman-xps-13-9310"
+        );
+        assert_eq!(
+            suggest_hostname("saman", "HP EliteBook 840 G8 Notebook PC"),
+            "saman-hp-elitebook-840"
+        );
+        assert_eq!(suggest_hostname("saman", ""), "saman-simurvan");
+        assert_eq!(suggest_hostname("", ""), "simurvan");
+        let long = "a".repeat(80);
+        assert!(check_hostname(&suggest_hostname(&long, "Model")).is_ok());
+        let Ok(t) = tempfile::tempdir() else { return };
+        let d = t.path().join("sys/class/dmi/id");
+        assert!(std::fs::create_dir_all(&d).is_ok());
+        let w = |f: &str, v: &str| assert!(std::fs::write(d.join(f), v).is_ok());
+        w("sys_vendor", "LENOVO\n");
+        w("product_name", "20XW0026GE\n");
+        w("product_version", "ThinkPad X1 Carbon Gen 9\n");
+        assert_eq!(machine_model(t.path()), "ThinkPad X1 Carbon Gen 9");
+        w("sys_vendor", "QEMU\n");
+        w("product_name", "Standard PC (Q35 + ICH9, 2009)\n");
+        assert_eq!(machine_model(t.path()), "");
+        w("sys_vendor", "ASUS\n");
+        w("product_name", "System Product Name\n");
+        assert_eq!(machine_model(t.path()), "");
     }
 }

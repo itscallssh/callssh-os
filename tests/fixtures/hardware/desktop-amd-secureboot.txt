@@ -1,0 +1,12 @@
+# AMD Rembrandt (Radeon 680M) with Secure Boot on, Realtek USB Bluetooth without firmware, a failing SATA disk
+efi secureboot=1
+mem 32768000
+pci 0000:33:00.0 0300 1002:1681 amdgpu
+pci 0000:02:00.0 0200 10ec:8168 r8169
+pci 0000:03:00.0 0108 1e0f:0001 nvme
+usb 3-2:1.0 e0/01/01 0bda:8771 btusb
+net enp2s0 wired 0000:02:00.0
+kernel Bluetooth: hci0: RTL: loading rtl_bt/rtl8761bu_fw.bin
+kernel Bluetooth: hci0: Direct firmware load for rtl_bt/rtl8761bu_fw.bin failed with error -2
+disk /dev/nvme0n1 passed
+disk /dev/sda failing

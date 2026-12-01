@@ -233,7 +233,8 @@ Machines installed before 2026-11-30 boot through systemd-boot and the
 ADR 0010 fallback. `sudo simurvan boot migrate` moves one to Limine;
 `--back` returns. The move never leaves a machine that cannot boot:
 - **Beside, not instead.** The snapshot's limine package (the pinned
-  version, or the move is refused) is installed; slots A and B, the
+  version, or the move is refused) is installed after `pacman -Sy` (a
+  fresh install keeps no databases); slots A and B, the
   wallpaper and `/EFI/simurvan/BOOTX64.EFI` are written; the firmware gets a
   `Simurvan` entry, but systemd-boot stays first in `BootOrder`, and its
   files, entries and removable copy are untouched (the removable copy is

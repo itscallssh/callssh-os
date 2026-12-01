@@ -268,7 +268,7 @@ live etc/hostname | grep -qx simurvan || die "the live system's host name is not
 live etc/plymouth/plymouthd.conf | grep -qx 'Theme=simurvan' || die "the live system's boot screen is not Simurvan's"
 live usr/share/plymouth/themes/simurvan/simurvan.script | grep -q 'wordmark.png' || die "Simurvan's Plymouth theme is not on the live system"
 for f in usr/share/hwdata/pci.ids usr/bin/smartctl; do
-    unsquashfs -l "$sfs" "squashfs-root/$f" 2>/dev/null | grep -qx "squashfs-root/$f" ||
+    unsquashfs -l "$sfs" "$f" 2>/dev/null | grep -qx "squashfs-root/$f" ||
         die "the live system lacks /$f (the hardware report needs it)"
 done
 if live etc/pacman.d/hooks/80-simurvan-live.hook >/dev/null; then

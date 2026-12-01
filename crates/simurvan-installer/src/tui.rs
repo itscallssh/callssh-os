@@ -2391,7 +2391,7 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
             ok("live ISO", "started from the Simurvan ISO"),
             ok("UEFI", "UEFI firmware"),
             ok("x86_64", "this machine is x86_64"),
-            ok("memory", "16012 MiB (2048 MiB needed)"),
+            ok("memory", "16012 MiB usable (2 GiB of RAM needed)"),
         ],
         d,
     );

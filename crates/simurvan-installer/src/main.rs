@@ -118,6 +118,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     for l in plan.actions() {
         println!("      {l}");
     }
+    for w in plan.warnings() {
+        println!("    ! {w}");
+    }
     println!("    This computer (ADR 0025):");
     for i in &report.items {
         let todo = if i.todo.is_empty() {

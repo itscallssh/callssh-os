@@ -10,8 +10,13 @@ pub struct Check {
     pub detail: String,
 }
 
-/// Memory below which the install does not start.
+/// The memory Simurvan needs: 2 GiB of RAM.
 pub const MIN_MEMORY: u64 = 2 << 30;
+
+/// What the kernel reports as `MemTotal` on a 2 GiB machine: the firmware
+/// and the kernel keep their share first (about 1.9 GiB is left on a 2 GiB
+/// VM), so the check allows for 1/8 of it.
+pub const MIN_MEMTOTAL: u64 = MIN_MEMORY - MIN_MEMORY / 8;
 
 /// The checks that need no network: root, the live ISO, UEFI, `x86_64`,
 /// memory. The network is checked by the ISO's netcheck, which the
@@ -83,10 +88,10 @@ pub fn checks<E: Exec>(m: &Machine<E>) -> Vec<Check> {
     });
     out.push(Check {
         name: "memory",
-        ok: mem.is_some_and(|b| b >= MIN_MEMORY),
+        ok: mem.is_some_and(|b| b >= MIN_MEMTOTAL),
         detail: mem.map_or_else(
             || "cannot read /proc/meminfo".into(),
-            |b| format!("{} MiB (2048 MiB needed)", b >> 20),
+            |b| format!("{} MiB usable (2 GiB of RAM needed)", b >> 20),
         ),
     });
     out
@@ -125,5 +130,28 @@ mod tests {
         for n in ["root", "live ISO", "UEFI", "memory"] {
             assert!(c.iter().any(|x| x.name == n && x.ok), "{n}: {c:?}");
         }
+    }
+
+    #[test]
+    fn a_2_gib_machine_passes_the_memory_check_a_1_gib_one_does_not() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        assert!(std::fs::create_dir_all(t.path().join("proc")).is_ok());
+        let mem = |kb: u64| {
+            assert!(
+                std::fs::write(
+                    t.path().join("proc/meminfo"),
+                    format!("MemTotal: {kb} kB\n")
+                )
+                .is_ok()
+            );
+            checks(&m).into_iter().find(|x| x.name == "memory")
+        };
+        // QEMU -m 2048 with OVMF, Arch's kernel: 1.92 GiB.
+        assert!(mem(2_013_000).is_some_and(|x| x.ok && x.detail.contains("2 GiB of RAM needed")));
+        assert!(mem(1_000_000).is_some_and(|x| !x.ok));
     }
 }

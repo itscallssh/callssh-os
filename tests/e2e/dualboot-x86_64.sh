@@ -8,7 +8,7 @@
 # space, encrypted (unattended, INSTALL=free ENCRYPT=yes); dual-guest.sh
 # then checks the installed system over two boots (the passphrase typed at
 # Simurvan's boot screen each time), and a third boot chainloads Windows
-# from Limine's menu. Windows' four partitions must be byte-identical
+# from Limine's menu. Windows' four partitions and the BitLocker fixture must be byte-identical
 # before and after.
 #
 #   tests/e2e/dualboot-x86_64.sh ISO WINDOWS_STANDIN_EFI WORK_DIR [CANARY_POOL]
@@ -55,11 +55,16 @@ label=$(blkid -o value -s LABEL -- "$ISO")
 # --- The Windows-like disk -------------------------------------------------
 disk=$WORK/disk.raw
 rm -f -- "$disk"
-truncate -s 40G "$disk"
+# 30 GiB: the free space left is just over the installer's 20 GiB minimum
+# (the small-disk case of the installer comparison, gap 13).
+truncate -s 30G "$disk"
+# Partition 7, next to Windows, carries a BitLocker signature (gap 5): the
+# plan must name it. Numbered 7 so Simurvan's still take 5 and 6.
 sgdisk -o \
     -n 1:2048:+100M -t 1:ef00 -c 1:"EFI system partition" \
     -n 2:0:+16M -t 2:0c01 -c 2:"Microsoft reserved partition" \
     -n 3:0:+8G -t 3:0700 -c 3:"Basic data partition" \
+    -n 7:0:+32M -t 7:0700 -c 7:"BitLocker fixture" \
     -n 4:-600M:0 -t 4:2700 -c 4:"Recovery" "$disk" >/dev/null
 sgdisk -p "$disk"
 loop=$(sudo losetup -f --show -P "$disk")
@@ -68,6 +73,26 @@ trap release EXIT
 sudo mkfs.fat -F 32 -n SYSTEM "${loop}p1" >/dev/null
 sudo mkfs.ntfs -Q -q -L Windows "${loop}p3"
 sudo mkfs.ntfs -Q -q -L Recovery "${loop}p4"
+# BitLocker's boot sector (-FVE-FS-) and its three metadata blocks, as
+# libblkid checks them: lsblk then calls the partition BitLocker.
+python3 - "$WORK/bitlocker.img" <<'PY'
+import struct, sys
+img = bytearray(32 << 20)
+bs = memoryview(img)[:512]
+bs[0:3] = b"\xeb\x58\x90"
+bs[3:11] = b"-FVE-FS-"
+struct.pack_into("<H", img, 11, 512)
+img[13] = 8
+offs = (0x100000, 0x200000, 0x300000)
+struct.pack_into("<3Q", img, 176, *offs)
+img[510:512] = b"\x55\xaa"
+for o in offs:
+    img[o:o + 8] = b"-FVE-FS-"
+    struct.pack_into("<HH", img, o + 8, 64, 2)
+open(sys.argv[1], "wb").write(img)
+PY
+sudo dd if="$WORK/bitlocker.img" of="${loop}p7" bs=1M conv=fsync status=none
+[[ $(sudo blkid -p -o value -s TYPE "${loop}p7") == BitLocker ]] || die "the BitLocker fixture is not seen as BitLocker"
 mkdir -p "$WORK/esp"
 sudo mount "${loop}p1" "$WORK/esp"
 sudo install -D -m644 "$STANDIN" "$WORK/esp/EFI/Microsoft/Boot/bootmgfw.efi"
@@ -77,7 +102,7 @@ for nsh in "$WORK/esp/EFI/Microsoft/Boot/startup.nsh" "$WORK/esp/startup.nsh"; d
     printf 'echo WINDOWS-STANDIN-BOOTED\r\nreset -s\r\n' | sudo tee "$nsh" >/dev/null
 done
 sudo umount "$WORK/esp"
-windows_sums() { sudo sha256sum "${loop}p1" "${loop}p2" "${loop}p3" "${loop}p4" | awk '{print $1}'; }
+windows_sums() { sudo sha256sum "${loop}p1" "${loop}p2" "${loop}p3" "${loop}p4" "${loop}p7" | awk '{print $1}'; }
 windows_sums >"$WORK/windows-before.sha256"
 sudo losetup -d "$loop"
 trap - EXIT
@@ -124,7 +149,8 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     rm -f -- "$sock"
     python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-NEVER x &
     shooter=$!
-    timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+    # 2 GiB of RAM: the low-memory case (installer comparison, gap 13).
+    timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 2048 \
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
@@ -158,7 +184,7 @@ loop=$(sudo losetup -f --show -P -r "$disk")
 windows_sums >"$WORK/windows-after.sha256"
 sudo losetup -d "$loop"
 if cmp -s "$WORK/windows-before.sha256" "$WORK/windows-after.sha256"; then
-    echo "E2E: PASS Windows' four partitions are byte-identical after the install and two boots" | tee -a "$WORK/host.log"
+    echo "E2E: PASS Windows' four partitions and the BitLocker one are byte-identical after the install and two boots" | tee -a "$WORK/host.log"
 else
     echo "E2E: FAIL Windows' partitions changed" | tee -a "$WORK/host.log"
     diff "$WORK/windows-before.sha256" "$WORK/windows-after.sha256" || true

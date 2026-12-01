@@ -49,7 +49,8 @@ the current one is done. Dates are estimates for one part-time developer.
 - [ ] 30 days of daily use with zero breakage (exit criterion), counted on a machine installed by the phase 1B installer and booting through Limine (1A)
 - [ ] Tag `v0.1.0`: the ISO attached to its GitHub release (ADR 0011)
 
-Phase 1 is done when the list above and phases 1A and 1B below are all
+Phase 1 is done when the list above and phases 1A, 1B and 1E (A to E;
+F only if its probe passes) below are all
 ticked.
 
 ### Phase 1A: Limine boot loader (ADR 0021)
@@ -123,6 +124,18 @@ open items below are what is still missing.
 - [x] The ISO starts as Simurvan (ADR 0026, asked by Saman before the hardware report): no menu, no Arch name anywhere while it starts, quiet, Simurvan's boot screen in Libron until the installer; live system named Simurvan (os-release, issue, host name)
 - [x] Hardware report before the disk (GPU driver, Wi-Fi/Bluetooth firmware, Secure Boot, UEFI, disk health, RAM), saved to `/var/log/simurvan/hardware.txt`; unit tests from machine fixtures (`tests/fixtures/hardware/`; the two real-machine fixtures are written from real ids and kernel messages, to be replaced by recordings from those machines)
 - [x] ISO E2E: corrupt-medium scenario (refused, target disk unchanged) and Secure Boot on (stop line, nothing written) (`tests/e2e/refuse-x86_64.sh`, job `refuse`: one byte of `airootfs.sfs` changed in the padding after the squashfs; OVMF secboot with test keys enrolled and the kernel signed by them, so Secure Boot is really enforced; the target disk byte-identical by SHA-256 in both; run 46579349289)
+
+### Phase 1E: next-generation ISO (ADR 0027)
+
+Each item is its own PR with its own ISO E2E. Verified boot (F) lands only
+if its probe passes. The 30-day count is not reset by this work.
+
+- [ ] A. Repository hygiene: no wheels, bytecode or stray binaries in git; CI guard; `virt-firmware` pinned; `docs/ISO.md` current
+- [ ] B. Installer phase machine, install journal, JSON events (`--events`, virtio-serial); ISO E2E decides on events
+- [ ] C. Image install: `btrfs send` stream on the ISO, received as `@factory`, `@` snapshotted from it, per-machine packages from the ISO; offline install in ISO E2E (`-nic none`); corrupt-stream test; ISO under 2 GiB
+- [ ] D. Rescue on the ISO: find, unlock, list snapshots, offline rollback, boot repair, doctor; ISO E2E recovers an unbootable install
+- [ ] E. Encryption on by default, calibrated Argon2id, recovery key as text and QR typed back; battery and BitLocker preflight
+- [ ] F. Verified boot: OVMF probe first; then own Secure Boot keys in Setup Mode (Microsoft CAs kept), signed slots, TPM2 unlock only behind it
 
 ## Phase 0 checklist
 

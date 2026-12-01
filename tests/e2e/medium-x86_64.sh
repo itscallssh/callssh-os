@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# The live ISO starts however it was put on a USB stick (2026-12-01,
+# Saman's laptop: a Ventoy stick dropped to archiso's rescue shell, "the
+# medium was not found"). Each scenario makes a stick, attaches it to an
+# x86_64 UEFI VM (QEMU + OVMF) as a USB mass-storage device, and boots:
+#
+#   ventoy     Ventoy (pinned release) installed on the stick, the ISO copied
+#              onto its exFAT partition as a file; the VM boots the stick's
+#              firmware entry, picks the ISO in Ventoy's menu and its normal
+#              mode (Enter, Enter), and Ventoy starts the ISO's own Limine.
+#   iso-file   a plain exFAT stick with the ISO as a file in a folder (other
+#              multiboot makers); the ISO's own kernel, initramfs and Limine
+#              options are started directly.
+#   files      the ISO's files copied onto a FAT32 stick (Rufus' ISO mode);
+#              the firmware starts the copied Limine.
+#   image      the ISO written as an image (dd, Etcher, Rufus DD mode).
+#
+# A scenario passes when the live system itself is up: its first DHCP
+# request is in the VM's packet capture. Nothing before the live root
+# (firmware, Ventoy, Limine, the initramfs) asks for an address: the NIC has
+# no option ROM. Screens are kept in WORK/shots.
+#
+#   tests/e2e/medium-x86_64.sh ISO WORK_DIR [SCENARIO...]
+#
+# Needs qemu-system-x86 ovmf libarchive-tools mtools exfatprogs python3 and
+# sudo (losetup, mount) for the exFAT and Ventoy sticks; /dev/kvm for speed.
+set -Eeuo pipefail
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ISO=$(realpath -- "${1:?ISO}")
+WORK=${2:?work dir}
+shift 2
+SCENARIOS=("$@")
+((${#SCENARIOS[@]})) || SCENARIOS=(ventoy iso-file files image)
+TIMEOUT=${MEDIUM_E2E_TIMEOUT:-420}
+VENTOY_VERSION=1.1.18
+VENTOY_SHA256=d86ff9de63d94c8b8f1f6b14d23c55af4b88e8207bf2893890892a6a97b1ad54
+mkdir -p -- "$WORK"
+WORK=$(realpath -- "$WORK")
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+code=''
+for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd; do
+    [[ -f $c ]] && { code=$c; break; }
+done
+[[ -n $code ]] || die "no OVMF firmware found (install ovmf)"
+accel=(-accel tcg -cpu max)
+if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+
+rm -rf -- "$WORK/iso" && mkdir -p -- "$WORK/iso" "$WORK/shots"
+bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
+opts=$(bsdtar -xOf "$ISO" EFI/BOOT/limine.conf | sed -n 's/^[[:space:]]*cmdline:[[:space:]]*//p' | head -n1)
+[[ $opts == *archisosearchuuid=* ]] || die "the ISO's first Limine entry has no archisosearchuuid: '$opts'"
+
+loopdev=''
+cleanup() {
+    if [[ -n $loopdev ]]; then
+        sudo umount "$WORK/mnt" 2>/dev/null || true
+        sudo losetup -d "$loopdev" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+attach() { # attach IMAGE: loop device with partitions, in $loopdev
+    loopdev=$(sudo losetup -f --show -P "$1")
+    sudo udevadm settle 2>/dev/null || true
+}
+detach() {
+    sudo umount "$WORK/mnt" 2>/dev/null || true
+    sudo losetup -d "$loopdev"
+    loopdev=''
+}
+
+make_ventoy() { # make_ventoy IMAGE
+    local tgz=$WORK/ventoy-$VENTOY_VERSION-linux.tar.gz
+    if [[ ! -f $tgz ]]; then
+        curl -fsSL --retry 5 -o "$tgz" \
+            "https://github.com/ventoy/Ventoy/releases/download/v$VENTOY_VERSION/ventoy-$VENTOY_VERSION-linux.tar.gz"
+    fi
+    echo "$VENTOY_SHA256  $tgz" | sha256sum -c --quiet - || die "Ventoy download does not match its pinned SHA-256"
+    rm -rf -- "$WORK/ventoy" && mkdir -p -- "$WORK/ventoy"
+    tar -xzf "$tgz" -C "$WORK/ventoy" --strip-components=1
+    truncate -s 4G "$1"
+    attach "$1"
+    (cd "$WORK/ventoy" && printf 'y\ny\n' | sudo sh Ventoy2Disk.sh -I -g "$loopdev") >"$WORK/ventoy-install.log" 2>&1 ||
+        { cat "$WORK/ventoy-install.log" >&2; die "Ventoy2Disk.sh failed"; }
+    sudo partprobe "$loopdev" 2>/dev/null || true
+    sudo udevadm settle 2>/dev/null || true
+    mkdir -p -- "$WORK/mnt"
+    sudo mount "${loopdev}p1" "$WORK/mnt"
+    sudo mkdir -p "$WORK/mnt/Linux ISOs"
+    sudo cp -- "$ISO" "$WORK/mnt/Linux ISOs/simurvan test.iso"
+    sync
+    detach
+}
+
+make_iso_file() { # make_iso_file IMAGE
+    truncate -s 4G "$1"
+    printf 'label: gpt\n,,EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sfdisk -q "$1"
+    attach "$1"
+    sudo mkfs.exfat -L MULTIBOOT "${loopdev}p1" >/dev/null
+    mkdir -p -- "$WORK/mnt"
+    sudo mount "${loopdev}p1" "$WORK/mnt"
+    sudo mkdir -p "$WORK/mnt/isos/linux"
+    sudo cp -- "$ISO" "$WORK/mnt/isos/linux/simurvan.iso"
+    sync
+    detach
+}
+
+make_files() { # make_files IMAGE: FAT32, the ISO's files copied (Rufus ISO mode)
+    local part=$WORK/files-part.img
+    rm -f -- "$part"
+    truncate -s 3G "$part"
+    mformat -i "$part" -F -v RUFUSISO ::
+    rm -rf -- "$WORK/tree" && mkdir -p -- "$WORK/tree"
+    bsdtar -xf "$ISO" -C "$WORK/tree"
+    chmod -R u+rw "$WORK/tree"
+    MTOOLS_SKIP_CHECK=1 mcopy -s -i "$part" "$WORK/tree"/* ::/
+    rm -rf -- "$WORK/tree"
+    truncate -s 3100M "$1"
+    printf 'label: gpt\nstart=2048, size=%s, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' \
+        $(($(stat -c %s "$part") / 512)) | sfdisk -q "$1"
+    dd if="$part" of="$1" bs=1M seek=1 conv=notrunc status=none
+    rm -f -- "$part"
+}
+
+# boot NAME STICK MODE: MODE is firmware (OVMF boots the stick) or direct
+# (the ISO's kernel and initramfs with its Limine options).
+boot() {
+    local name=$1 stick=$2 mode=$3 sock=$WORK/qmp-$1.sock pcap=$WORK/$1.pcap shooter
+    local extra=()
+    cp -- "${code/CODE/VARS}" "$WORK/vars-$name.fd"
+    rm -f -- "$sock" "$pcap"
+    if [[ $mode == direct ]]; then
+        extra=(-kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux"
+            -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img"
+            -append "$opts")
+    fi
+    : >"$WORK/$name.log"
+    if [[ $name == ventoy ]]; then
+        # Enter, again and again: Ventoy's menu (the one ISO), its second
+        # menu (normal mode first); after that the keys land nowhere.
+        QMP_TYPE_TEXT='' QMP_TYPE_START=20 QMP_TYPE_EVERY=8 \
+            python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 2 "$WORK/$name.log" &
+    else
+        python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 2 &
+    fi
+    shooter=$!
+    timeout "$TIMEOUT" qemu-system-x86_64 "${accel[@]}" -smp 2 -m 4096 \
+        -qmp "unix:$sock,server,nowait" \
+        -drive "if=pflash,format=raw,readonly=on,file=$code" \
+        -drive "if=pflash,format=raw,file=$WORK/vars-$name.fd" \
+        -device qemu-xhci,id=xhci \
+        -drive "if=none,id=stick,format=raw,file=$stick" \
+        -device usb-storage,bus=xhci.0,drive=stick,removable=on,bootindex=1 \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+        -object "filter-dump,id=dump,netdev=n0,file=$pcap" \
+        -vga std -display none -serial "file:$WORK/$name.log" -no-reboot "${extra[@]}" &
+    local qemu=$! end=$((SECONDS + TIMEOUT)) up=0
+    while ((SECONDS < end)) && kill -0 "$qemu" 2>/dev/null; do
+        if [[ -s $pcap ]] && python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+sys.exit(0 if b"\x63\x82\x53\x63" in d else 1)' "$pcap"; then
+            up=1
+            break
+        fi
+        sleep 3
+    done
+    sleep 5 # a last screen
+    kill "$qemu" 2>/dev/null || true
+    wait "$qemu" 2>/dev/null || true
+    wait "$shooter" 2>/dev/null || true
+    if ((up)); then
+        say "PASS $name: the live system started from the stick"
+    else
+        say "FAIL $name: the live system never came up (screens in $WORK/shots/$name-*)"
+        return 1
+    fi
+}
+
+failed=()
+for s in "${SCENARIOS[@]}"; do
+    stick=$WORK/stick-$s.img
+    rm -f -- "$stick"
+    say "scenario $s"
+    case $s in
+        ventoy) make_ventoy "$stick" && boot ventoy "$stick" firmware || failed+=("$s") ;;
+        iso-file) make_iso_file "$stick" && boot iso-file "$stick" direct || failed+=("$s") ;;
+        files) make_files "$stick" && boot files "$stick" firmware || failed+=("$s") ;;
+        image) cp -- "$ISO" "$stick" && boot image "$stick" firmware || failed+=("$s") ;;
+        *) die "unknown scenario $s" ;;
+    esac
+    rm -f -- "$stick"
+done
+((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
+say "PASS every way of putting the ISO on a stick"

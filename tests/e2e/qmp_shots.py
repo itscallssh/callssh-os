@@ -24,7 +24,9 @@ when QMP_ONCE_MARKER appears in the log, or QMP_ONCE_AFTER seconds after
 the start (default 10), whichever comes first. The ISO's own boot menu
 (systemd-boot), where the test adds its parameters to the entry's line.
 
-Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG MARKER TEXT]]
+Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG [MARKER TEXT]]]
+
+QMP_TYPE_TEXT may be empty: Enter alone, again and again (Ventoy's menus).
 """
 
 import hashlib
@@ -80,7 +82,7 @@ def connect(path: str, wait: float = 60.0) -> socket.socket:
 
 
 def main() -> int:
-    if len(sys.argv) not in (4, 5, 8):
+    if len(sys.argv) not in (4, 5, 6, 8):
         print(__doc__, file=sys.stderr)
         return 2
     path, out, prefix = sys.argv[1:4]
@@ -159,7 +161,7 @@ def main() -> int:
                         call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     once = None
-            if repeat and log_path and time.time() - t0 >= repeat_next:
+            if repeat is not None and log_path and time.time() - t0 >= repeat_next:
                 try:
                     with open(log_path, "rb") as lf:
                         stop = bool(repeat_stop) and repeat_stop.encode() in lf.read()

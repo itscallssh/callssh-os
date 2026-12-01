@@ -180,6 +180,9 @@ pub struct App {
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
+    /// Reads the machine's power when the install is confirmed (tests
+    /// replace it).
+    pub power: fn() -> Option<hardware::Power>,
     /// The keymap last loaded on this console.
     pub loaded: Option<String>,
     pub zones: Vec<Zone>,
@@ -265,6 +268,7 @@ impl App {
             host_suggested: "simurvan".into(),
             short_ok: None,
             loadkeys: |_| Ok(()),
+            power: || hardware::power(Path::new("/")),
             loaded: None,
             closed: None,
             zones: Vec::new(),
@@ -643,6 +647,15 @@ impl App {
                 }
                 KeyCode::Enter => {
                     let plan = self.plan.clone()?;
+                    // Read now, not at the start: plugging the charger in
+                    // and pressing Enter again is the way on.
+                    if let Some(p) = (self.power)().filter(|p| p.too_low()) {
+                        self.error = Some(format!(
+                            "The battery is at {}%: plug in the charger, then press Enter again. A laptop that dies half way leaves a disk that starts nothing.",
+                            p.percent.unwrap_or(0)
+                        ));
+                        return None;
+                    }
                     match plan.confirm(&self.typed) {
                         // ADR 0025: only from a medium that proved itself.
                         Ok(c) if self.medium.allows_install() => {
@@ -1779,6 +1792,13 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ));
                 }
                 lines.push(Line::raw(""));
+                for w in p.warnings() {
+                    lines.push(Line::styled(
+                        format!("! {w}"),
+                        Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::raw(""));
+                }
                 if app.pending.is_some() {
                     lines.push(Line::styled(
                         format!(
@@ -3211,5 +3231,40 @@ mod tests {
         typ(&mut a, "-longer-now");
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert_eq!(a.you_field, 3);
+    }
+
+    #[test]
+    fn a_low_battery_waits_for_the_charger_at_the_confirmation() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.power = || {
+            Some(hardware::Power {
+                on_ac: false,
+                percent: Some(12),
+            })
+        };
+        a.plan = Plan::new(&a.disks, a.answers()).ok();
+        a.screen = Screen::Look;
+        let target = a
+            .plan
+            .as_ref()
+            .map(|p| p.disk.path.clone())
+            .unwrap_or_default();
+        typ(&mut a, &target);
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.screen, Screen::Look);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("battery is at 12%"))
+        );
+        a.power = || {
+            Some(hardware::Power {
+                on_ac: true,
+                percent: Some(12),
+            })
+        };
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(!a.error.as_deref().is_some_and(|e| e.contains("battery")));
     }
 }

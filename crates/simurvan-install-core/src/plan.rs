@@ -154,6 +154,25 @@ impl Plan {
         out
     }
 
+    /// What the person must know before typing the disk's name.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(b) = self.disk.bitlocker() {
+            out.push(if self.erases() {
+                format!(
+                    "{} is encrypted with BitLocker (Windows): erasing it loses its files for good, recovery key or not.",
+                    b.path
+                )
+            } else {
+                format!(
+                    "{} is encrypted with BitLocker (Windows). Before installing, in Windows: Manage BitLocker, Suspend protection; or have its recovery key at hand. Windows may ask for it once the boot order changes.",
+                    b.path
+                )
+            });
+        }
+        out
+    }
+
     /// What will be written, in order.
     pub fn actions(&self) -> Vec<String> {
         let a = &self.answers;
@@ -299,6 +318,21 @@ mod tests {
             erase: "/dev/vda".into(),
             ..Answers::default()
         }
+    }
+
+    #[test]
+    fn bitlocker_is_named_before_the_confirmation() {
+        let mut d = disk();
+        d.parts[0].fstype = Some("BitLocker".into());
+        let Ok(p) = Plan::new(&[d], answers()) else {
+            return;
+        };
+        let w = p.warnings();
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("/dev/vda1 is encrypted with BitLocker") && w[0].contains("for good")
+        );
+        assert!(Plan::new(&[disk()], answers()).is_ok_and(|p| p.warnings().is_empty()));
     }
 
     #[test]

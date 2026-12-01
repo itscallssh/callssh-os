@@ -98,6 +98,14 @@ impl Disk {
     pub fn installable(&self) -> bool {
         self.refused.is_none()
     }
+    /// A partition encrypted with `BitLocker` (Windows): installing next to
+    /// it changes the boot order, and Windows may then ask for its recovery
+    /// key.
+    pub fn bitlocker(&self) -> Option<&Part> {
+        self.parts
+            .iter()
+            .find(|p| p.fstype.as_deref() == Some("BitLocker"))
+    }
     /// The gap a free-space install would use, or why there is none.
     ///
     /// # Errors

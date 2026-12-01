@@ -179,3 +179,13 @@ disk is refused on both, each naming the other: stopping it would break the
 other disk. Mounted volumes and active swap stay refused. ISO E2E builds LVM
 inside an open LUKS container on the test disk and checks the erase stopped
 both.
+
+## Battery and BitLocker
+
+The hardware report has a *power* line on laptops (on the charger, or on
+battery with its charge). On battery under 30%, the typed confirmation does
+not start the install: it asks for the charger and reads the battery again
+at the next Enter (the unattended install refuses the same way). A
+partition with a BitLocker signature is named on *Look again*: next to it,
+how to suspend protection or keep the recovery key at hand; erasing it, that
+its files are gone for good.

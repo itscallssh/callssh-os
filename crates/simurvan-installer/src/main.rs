@@ -132,6 +132,14 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let c = plan
         .confirm(&erase)
         .map_err(|e| format!("{file}: ERASE: {e}"))?;
+    if let Some(p) =
+        simurvan_install_core::hardware::power(std::path::Path::new("/")).filter(|p| p.too_low())
+    {
+        return Err(format!(
+            "the battery is at {}%: plug in the charger and run this again",
+            p.percent.unwrap_or(0)
+        ));
+    }
     let n = steps::STEPS.len();
     forget_released(&m);
     steps::install(&m, &Env::default(), &c, &mut |e| match e {

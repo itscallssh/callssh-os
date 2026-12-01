@@ -30,8 +30,7 @@ in Libron (ADR 0023 decision 5). The ISO should start the same way.
    ISO read back must hold the same entries.
 2. **No menu.** systemd-boot waits `timeout 0`: the default entry starts at
    once; a key held while it starts opens the menu (the entry can still be
-   edited with `e`, for a person who needs `nomodeset`, and for the
-   end-to-end test). syslinux starts the default at once (`PROMPT 0`);
+   edited with `e`, for a person who needs `nomodeset`). syslinux starts the default at once (`PROMPT 0`);
    Shift or Alt held gives its `boot:` prompt.
 3. **Nothing scrolls.** The main entry's command line has `quiet splash
    loglevel=3 udev.log_level=3`. The live initramfs gets the `plymouth`
@@ -65,8 +64,12 @@ in Libron (ADR 0023 decision 5). The ISO should start the same way.
 - The ISO and the installed system start the same way, as Simurvan.
 - A machine that needs a kernel option (`nomodeset`) needs a key held at
   start to reach the menu; docs/ISO.md says how.
-- The end-to-end test opens the hidden menu the way a person would (a key
-  pressed while the loader starts), then edits the entry as before, and
+- The end-to-end test cannot rely on a key reaching a hidden menu in
+  time (keys sent by QEMU while the firmware hands over to the loader are
+  lost; the first run of this ADR's test showed it). It boots a copy of
+  the ISO whose default entry, in the ESP, has the test's script and a
+  serial console added to its options (`tests/e2e/iso-esp.sh`), checks
+  that nothing named Arch appeared before the live system spoke, and
   checks the live system: the entry used is Simurvan's, `quiet splash`,
   the theme in the live initramfs, os-release, issue and host name.
 - Messages from the initramfs and early boot are hidden; errors still

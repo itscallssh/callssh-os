@@ -495,6 +495,76 @@ fn stop_holders<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Where the live system's iwd keeps the networks joined on it.
+pub const IWD_DIR: &str = "/var/lib/iwd";
+
+/// The networks iwd knows in `dir` as `NetworkManager` keyfiles: (file name,
+/// contents). WPA-PSK (`.psk`, a passphrase or the 64-hex key) and open
+/// (`.open`) networks; a name iwd wrote as `=hex` is decoded, and one that
+/// is not UTF-8 or would not make a file name is left out, as are
+/// enterprise (`.8021x`) networks.
+pub fn wifi_profiles(dir: &Path) -> Vec<(String, String)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    files.sort();
+    files
+        .iter()
+        .filter_map(|p| {
+            let ext = p.extension()?.to_str()?;
+            let stem = p.file_stem()?.to_str()?;
+            let ssid = match stem.strip_prefix('=') {
+                Some(hex) => {
+                    let bytes: Option<Vec<u8>> = (0..hex.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                        .collect();
+                    String::from_utf8(bytes?).ok()?
+                }
+                None => stem.to_owned(),
+            };
+            if ssid.is_empty() || ssid.contains(['/', '\n', '\r', '\0']) || ssid.starts_with('.') {
+                return None;
+            }
+            let text = std::fs::read_to_string(p).ok()?;
+            let get = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('='))
+                    .map(str::trim)
+                    .map(str::to_owned)
+            };
+            let hidden = get("Hidden").as_deref() == Some("true");
+            let security = match ext {
+                "psk" => {
+                    let psk = get("Passphrase").or_else(|| get("PreSharedKey"))?;
+                    if psk.contains(['\n', '\r']) {
+                        return None;
+                    }
+                    format!("\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n")
+                }
+                "open" => String::new(),
+                _ => return None,
+            };
+            let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .map(|u| u.trim().to_owned())
+                .unwrap_or_default();
+            let uuid_line = if uuid.is_empty() {
+                String::new()
+            } else {
+                format!("uuid={uuid}\n")
+            };
+            Some((
+                format!("{ssid}.nmconnection"),
+                format!(
+                    "[connection]\nid={ssid}\n{uuid_line}type=wifi\n\n[wifi]\nmode=infrastructure\nssid={ssid}\n{}{security}\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
+                    if hidden { "hidden=true\n" } else { "" }
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// Run before the disks are read, so the disk of that run is offered again.
 /// Touches nothing outside the installer's mount point.
 pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
@@ -1174,6 +1244,29 @@ fn install_steps<E: Exec>(
             "systemd-timesyncd.service",
         ],
     )?;
+    // Wi-Fi joined on the ISO (iwd) is known to the new system's
+    // NetworkManager too: online at the first start, no password typed
+    // twice. Never journaled: only the count and the names are said.
+    let wifi = wifi_profiles(&m.path(IWD_DIR));
+    for (file, text) in &wifi {
+        let p = m.path(&format!(
+            "{}/etc/NetworkManager/system-connections/{file}",
+            env.mnt
+        ));
+        write_secret(&p, text).map_err(|e| Error::Step {
+            step: STEPS[7],
+            message: format!("{}: {e}", p.display()),
+        })?;
+    }
+    if !wifi.is_empty() {
+        progress(Event::Note(format!(
+            "Wi-Fi kept for the new system: {}",
+            wifi.iter()
+                .map(|(f, _)| f.trim_end_matches(".nmconnection"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     write(
         m,
         env,
@@ -1837,6 +1930,38 @@ mod install_tests {
                 "BootOrder: 0001\nBoot0001* UEFI QEMU HARDDISK\n",
             )
             .lenient()
+    }
+
+    #[test]
+    fn wifi_joined_on_the_iso_becomes_networkmanager_keyfiles() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let d = t.path();
+        let w = |f: &str, v: &str| assert!(std::fs::write(d.join(f), v).is_ok());
+        w("Home.psk", "[Security]\nPassphrase=correct horse\n");
+        w(
+            "=436166c3a9.psk",
+            "[Security]\nPreSharedKey=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n[Settings]\nHidden=true\n",
+        );
+        w("Free.open", "");
+        w("Work.8021x", "[Security]\nEAP-Method=PEAP\n");
+        w("=ff.psk", "[Security]\nPassphrase=x\n");
+        let p = wifi_profiles(d);
+        let names: Vec<&str> = p.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Café.nmconnection",
+                "Free.nmconnection",
+                "Home.nmconnection"
+            ]
+        );
+        let home = &p[2].1;
+        assert!(
+            home.contains("ssid=Home\n") && home.contains("key-mgmt=wpa-psk\npsk=correct horse\n")
+        );
+        assert!(p[0].1.contains("hidden=true") && p[0].1.contains("psk=0011"));
+        assert!(!p[1].1.contains("wifi-security"));
+        assert_eq!(wifi_profiles(&d.join("none")), Vec::new());
     }
 
     #[test]

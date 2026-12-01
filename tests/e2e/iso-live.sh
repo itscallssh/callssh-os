@@ -166,6 +166,12 @@ else
     say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
 
+# A Wi-Fi network as iwd keeps one joined on the ISO (gap 10): both
+# installs below must give it to the new system's NetworkManager.
+mkdir -p /var/lib/iwd
+printf '[Security]\nPassphrase=e2e-wifi-pass\n' >/var/lib/iwd/Simurvan-E2E.psk
+chmod 600 /var/lib/iwd/Simurvan-E2E.psk
+
 # An old system left on the disk (gap 9 of the installer comparison): LVM
 # inside an unlocked LUKS container, active and not mounted. The disk is
 # offered (not refused as before); the erase below stops both, innermost
@@ -373,6 +379,13 @@ if ! mount -o subvol=@ "$root" /mnt || ! mount -o subvol=@log "$root" /mnt/var/l
     ! mount -o subvol=@pkg "$root" /mnt/var/cache/pacman/pkg; then
     say "FAIL mount the installed system again ($root)"
     poweroff
+fi
+nm=/mnt/etc/NetworkManager/system-connections/Simurvan-E2E.nmconnection
+if [[ $(stat -c '%a %U' "$nm" 2>/dev/null) == "600 root" ]] && grep -qx 'psk=e2e-wifi-pass' "$nm" &&
+    grep -qx 'ssid=Simurvan-E2E' "$nm" && ! grep -rqF 'e2e-wifi-pass' /run/simurvan/install.log /run/simurvan/install.jsonl 2>/dev/null; then
+    say "PASS the Wi-Fi joined on the ISO is the new system's too (NetworkManager, 0600), in no log"
+else
+    say "FAIL the Wi-Fi from the ISO: $(stat -c '%a %U' "$nm" 2>&1) $(grep -c psk "$nm" 2>&1)"
 fi
 if [[ -e /mnt/var/lib/simurvan/installed ]]; then
     say "PASS the installed system is marked installed"

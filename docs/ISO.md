@@ -224,3 +224,13 @@ system. Every job's output is kept in `/run/simurvan/repair.log`. Esc closes
 it (unmounted, LUKS closed). ISO E2E opens the system it just installed,
 runs its doctor and the boot loader repair, lists its snapshots, closes it,
 and checks nothing stays mounted.
+
+## Wi-Fi joined on the ISO goes with the system
+
+Networks joined on the live system with iwd (`/var/lib/iwd`: WPA-PSK with a
+passphrase or the 64-hex key, and open networks; hidden kept) are written
+as NetworkManager keyfiles into the new system
+(`/etc/NetworkManager/system-connections`, mode 0600), so it is online at
+its first start. Enterprise networks are left out. The install's journal
+and log name only the networks, never a key. ISO E2E adds a network to iwd
+before the installs and checks the new system's keyfile and the logs.

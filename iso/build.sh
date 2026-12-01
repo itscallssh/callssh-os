@@ -103,7 +103,9 @@ cp -r "$ROOT/system/usr/share/plymouth/themes/simurvan" "$P/airootfs/usr/share/p
 grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x86_64"
 # The hardware report (ADR 0025 decision 3): device names (hwdata) and
 # each disk's own health verdict (smartmontools).
-for pkg in hwdata smartmontools; do
+# Limine (ADR 0021, amendment of 2026-12-01): the ISO's UEFI loader comes
+# from the live system's own limine package, the pinned version.
+for pkg in hwdata smartmontools limine; do
     grep -qx "$pkg" "$P/packages.x86_64" || printf '%s\n' "$pkg" >>"$P/packages.x86_64"
 done
 hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
@@ -222,6 +224,21 @@ if find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -newer "$WORK/work/iso._build_
     die "mkarchiso's first pass wrote an ISO; it must stop before the image"
 fi
 
+# The ISO's UEFI loader becomes Limine (ADR 0021, amendment of
+# 2026-12-01): the exact binary snapshot.conf pins, from the live system's
+# limine package, in the ESP image firmware starts and in the ISO's tree.
+say "putting Limine in place of systemd-boot"
+A=$WORK/work/x86_64/airootfs
+mapfile -t lim < <(find "$A/var/lib/pacman/local" -maxdepth 1 -type d -name 'limine-[0-9]*' -printf '%f\n')
+(
+    # shellcheck source=../packaging/snapshot.conf disable=SC1091
+    source "$ROOT/packaging/snapshot.conf"
+    ((${#lim[@]} == 1)) && [[ ${lim[0]#limine-} == "$LIMINE" ]] ||
+        die "the live system has ${lim[*]:-no limine}, but snapshot.conf pins limine $LIMINE"
+)
+"$ROOT/iso/limine-iso.sh" "$T" "$WORK/work/efiboot.img" "$A/usr/share/limine" \
+    "$ROOT/system/usr/share/simurvan/boot/limine.png"
+
 say "writing the medium's manifest"
 install -d "$T/simurvan"
 rm -f -- "$T/simurvan/medium.sha256" "$T/simurvan/medium.sha256.sig"
@@ -252,14 +269,31 @@ bsdtar -xf "$iso" -C "$WORK/readback"
 # What the ISO shows while it starts (ADR 0026): Simurvan's entries, no
 # menu, and a live system that calls itself Simurvan with its boot screen.
 R=$WORK/readback
-[[ $(sed -n 's/^timeout[[:space:]]\{1,\}//p' "$R/loader/loader.conf") == 0 ]] ||
-    die "the ISO's systemd-boot shows a menu"
-grep -qx 'default 01-simurvan.conf' "$R/loader/loader.conf" || die "the ISO's default entry is not Simurvan's"
-[[ $(find "$R/loader/entries" -name '*.conf' -printf '%f\n' | sort | paste -sd' ') == "01-simurvan.conf 02-simurvan-speech.conf" ]] ||
-    die "the ISO's UEFI entries are not Simurvan's two: $(ls "$R/loader/entries")"
-if grep -rniE 'arch ?linux|install medium' "$R/loader" "$R/boot/syslinux"/*.cfg; then
+# UEFI starts Limine (ADR 0021): the pinned binaries, Simurvan's two
+# entries from iso/profile/efiboot, nothing of systemd-boot; in the tree and
+# in the ESP image firmware starts.
+lconf=$R/EFI/BOOT/limine.conf
+[[ -f $lconf && ! -e $R/loader ]] || die "the ISO's tree does not start Limine (limine.conf missing or loader/ left)"
+x64=$(find "$R/EFI/BOOT" -maxdepth 1 -iname 'BOOTX64.EFI' -print -quit)
+{ [[ -n $x64 ]] && cmp -s "$x64" "$A/usr/share/limine/BOOTX64.EFI"; } || die "the ISO's EFI/BOOT/BOOTX64.EFI is not the pinned Limine"
+{ grep -qx 'timeout: 1' "$lconf" && grep -qx 'quiet: yes' "$lconf"; } || die "the ISO's Limine shows a menu (ADR 0026)"
+[[ $(grep '^/' "$lconf" | paste -sd'|') == '/Simurvan|/Simurvan, with a screen reader' ]] ||
+    die "the ISO's Limine entries are not Simurvan's two: $(grep '^/' "$lconf" | paste -sd' ')"
+[[ $(grep -c '^    cmdline: archisobasedir=arch archisosearchuuid=[0-9-]* fbcon=nodefer ' "$lconf") == 2 ]] ||
+    die "the ISO's Limine entries lack archiso's parameters"
+if grep -niE 'arch ?linux|install medium' "$lconf" "$R/boot/syslinux"/*.cfg; then
     die "the ISO's boot entries still name Arch"
 fi
+esp_off=$(sfdisk -d -- "$iso" | awk -F'[=,]' 'tolower($0) ~ /type=(ef|c12a7328-f81f-11d2-ba4b-00a0c93ec93b)/ { gsub(/ /, "", $2); print $2 * 512; exit }')
+[[ $esp_off =~ ^[0-9]+$ ]] || die "no EFI system partition in the ISO's partition table"
+for f in "EFI/BOOT/${x64##*/}" EFI/BOOT/limine.conf limine/simurvan.png arch/boot/x86_64/vmlinuz-linux; do
+    { MTOOLS_SKIP_CHECK=1 mtype -i "$iso@@$esp_off" "::/$f" >"$WORK/esp-file" 2>/dev/null &&
+        cmp -s "$WORK/esp-file" "$R/$f"; } || die "the ISO's ESP holds a different /$f than its tree"
+done
+if MTOOLS_SKIP_CHECK=1 mdir -i "$iso@@$esp_off" ::/loader >/dev/null 2>&1; then
+    die "systemd-boot's loader/ is still in the ISO's ESP"
+fi
+rm -f -- "$WORK/esp-file"
 sfs=$R/arch/x86_64/airootfs.sfs
 live() { unsquashfs -cat "$sfs" "$1" 2>/dev/null; }
 live etc/os-release | grep -qx 'PRETTY_NAME="Simurvan"' || die "the live system's os-release is not Simurvan's (80-simurvan-live.hook)"

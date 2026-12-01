@@ -228,6 +228,46 @@ Found while writing the end-to-end test of a real `linux` package update.
   its own modules (the network card's driver loads, `modprobe` works).
   Removing kept modules once no entry starts their kernel is unit-tested.
 
+## Amendment (2026-12-01): the ISO boots through Limine
+archiso has no Limine boot mode, so `iso/build.sh` swaps the loader between
+mkarchiso's two passes (the same gap that already writes the medium's
+manifest, ADR 0025):
+- **Which Limine.** The live system's package list gets `limine`, so
+  mkarchiso's pacstrap installs it from the snapshot with its signature
+  checked. The build refuses an airootfs whose limine is not `LIMINE=` of
+  `packaging/snapshot.conf`: the ISO starts on the exact binary the probe
+  proved and the installer installs.
+- **Where.** In the ESP image firmware starts (`efiboot.img`, El Torito and
+  the hybrid GPT's partition 2) and in the ISO 9660 tree (for a stick made
+  by copying files): `EFI/BOOT/BOOTX64.EFI` and `BOOTIA32.EFI` become
+  Limine's, `EFI/BOOT/limine.conf` is written, `limine/simurvan.png` is
+  Simurvan's menu wallpaper, and systemd-boot's `loader/` is removed.
+  Kernel and initramfs stay where archiso puts them (`/arch/boot/x86_64`
+  on both), read by Limine as `boot():/`.
+- **What it says.** `limine.conf` is generated from
+  `iso/profile/efiboot/loader/entries/*.conf` after mkarchiso filled in
+  the ISO's UUID, so the two entries of ADR 0026 (*Simurvan*, *Simurvan,
+  with a screen reader*) keep one source and the same command lines.
+  `timeout: 1` with `quiet: yes`: nothing is shown and the default starts
+  after a second; a key pressed in that second opens the menu with
+  Simurvan's look (ADR 0023 decision 4), where an entry can be edited
+  (`nomodeset`). This replaces systemd-boot's `timeout 0` + held key
+  (ADR 0026 decision 2), which Limine has no equivalent for: Limine's
+  `timeout: 0` never shows a menu.
+- **Checked.** The build reads the ISO back and the ESP image inside it:
+  Limine's binaries byte-equal to the pinned package's, the config's two
+  entries and command lines, no `loader/` and no systemd-boot. The ISO E2E
+  boots the ISO from its El Torito image on OVMF and the live system checks
+  `LoaderInfo` names Limine and that the Simurvan entry started (quiet,
+  splash, no `accessibility=on`). `tests/e2e/iso-esp.sh` adds the test's
+  options to the Simurvan entry's `cmdline:` in that ESP.
+- **Not changed.** BIOS keeps syslinux (BIOS is not an install target,
+  ADR 0005). Secure Boot stays refused (ADR 0025): the Limine binary is
+  not signed.
+- **Rollback.** Drop the swap step from `iso/build.sh`, `limine` from the
+  live package list and the readback checks; mkarchiso's systemd-boot
+  image is used again unchanged.
+
 ## Amendment (2026-12-01): moving a systemd-boot install to Limine, and back
 Machines installed before 2026-11-30 boot through systemd-boot and the
 ADR 0010 fallback. `sudo simurvan boot migrate` moves one to Limine;

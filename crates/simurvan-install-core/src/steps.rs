@@ -54,6 +54,10 @@ pub enum Event {
     Start(usize, &'static str),
     Done(usize),
     Note(String),
+    /// One line of what the current step is doing (a command it runs, a
+    /// line that command printed, a file it writes): the installer's
+    /// details view. Never written to the journal.
+    Detail(String),
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
@@ -274,7 +278,7 @@ fn unpack<E: Exec>(
     use crate::image::{BOOT_TAR, ROOT_TAR, ZSTD_LONG};
     let dir = f.dir();
     let root_cmd = format!(
-        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xpf - --xattrs --xattrs-include='*' --acls --numeric-owner -C \"$2\""
+        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xvpf - --xattrs --xattrs-include='*' --acls --numeric-owner -C \"$2\""
     );
     run(
         m,
@@ -292,7 +296,7 @@ fn unpack<E: Exec>(
     )?;
     // FAT keeps no owners or modes: the ESP's own mount options decide.
     let esp_cmd = format!(
-        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xf - --no-same-owner --no-same-permissions -C \"$2\""
+        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xvf - --no-same-owner --no-same-permissions -C \"$2\""
     );
     run(
         m,
@@ -308,11 +312,12 @@ fn unpack<E: Exec>(
             &format!("{mnt}/boot"),
         ],
     )?;
-    let bytes = crate::image::copy_shared(&m.root, &m.path(mnt), &f.shared).map_err(|message| {
-        Error::Step {
-            step: STEPS[6],
-            message: format!("copying from the live system: {message}"),
-        }
+    let bytes = crate::image::copy_shared(&m.root, &m.path(mnt), &f.shared, &mut |p| {
+        progress(Event::Detail(format!("/{p}")));
+    })
+    .map_err(|message| Error::Step {
+        step: STEPS[6],
+        message: format!("copying from the live system: {message}"),
     })?;
     progress(Event::Note(format!(
         "{} files ({} MiB) copied from the live system and checked",
@@ -446,6 +451,62 @@ fn keeping_live_shutdown_conf<E: Exec, T>(m: &Machine<E>, f: impl FnOnce() -> T)
     r
 }
 
+/// The runner the steps use during an install: the machine's own, and each
+/// command, then each line it prints, as an [`Event::Detail`]. A password's
+/// hash never shows: `openssl`'s output is not shown, and an argument that
+/// is a crypt hash, or follows `-p`, is masked.
+struct Shown<'a, E: Exec> {
+    inner: &'a E,
+    emit: &'a dyn Fn(Event),
+}
+
+/// The details view's line for a command about to run.
+fn command_line(program: &str, args: &[&str]) -> String {
+    let mut line = format!("$ {program}");
+    let mut mask = false;
+    for a in args {
+        line.push(' ');
+        if mask || a.starts_with("$6$") || a.starts_with("$y$") {
+            line.push_str("\u{2022}\u{2022}\u{2022}");
+        } else {
+            line.push_str(a);
+        }
+        mask = *a == "-p" || *a == "--password";
+    }
+    line
+}
+
+/// Whether a line a command printed may be shown.
+fn showable(program: &str, line: &str) -> bool {
+    program != "openssl" && !line.trim().is_empty() && !line.contains("$6$")
+}
+
+impl<E: Exec> Exec for Shown<'_, E> {
+    fn output(&self, program: &str, args: &[&str]) -> Result<String, simurvan_system::Error> {
+        self.stream(program, args, &mut |_| {})
+    }
+
+    fn live(&self, program: &str, args: &[&str]) -> Result<i32, simurvan_system::Error> {
+        (self.emit)(Event::Detail(command_line(program, args)));
+        self.inner.live(program, args)
+    }
+
+    fn stream(
+        &self,
+        program: &str,
+        args: &[&str],
+        line: &mut dyn FnMut(&str),
+    ) -> Result<String, simurvan_system::Error> {
+        (self.emit)(Event::Detail(command_line(program, args)));
+        self.inner.stream(program, args, &mut |l| {
+            if showable(program, l) {
+                (self.emit)(Event::Detail(l.to_owned()));
+            }
+            line(l);
+        })
+    }
+}
+
 /// Run the whole install. `progress` gets each step's start and end.
 ///
 /// # Errors
@@ -480,12 +541,27 @@ pub fn install<E: Exec>(
         journal.record(&Record::Refused(why.clone()));
         return Err(Error::Preflight(why));
     }
+    let journal = std::cell::RefCell::new(journal);
+    let out = std::cell::RefCell::new(progress);
+    let emit = |event: Event| {
+        journal.borrow_mut().record(&Record::Step(event.clone()));
+        (out.borrow_mut())(event);
+    };
+    // Every command the steps run also shows what it does, line by line
+    // (the installer's details view).
+    let shown = Machine {
+        root: m.root.clone(),
+        exec: Shown {
+            inner: &m.exec,
+            emit: &emit,
+        },
+    };
     let result = keeping_live_shutdown_conf(m, || {
-        install_steps(m, env, c, &medium, hardware.as_ref(), &mut |event| {
-            journal.record(&Record::Step(event.clone()));
-            progress(event);
+        install_steps(&shown, env, c, &medium, hardware.as_ref(), &mut |event| {
+            emit(event);
         })
     });
+    let mut journal = journal.into_inner();
     match &result {
         Ok(()) => {
             journal.record(&Record::Installed);
@@ -1406,6 +1482,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shown_command_masks_a_hash_and_what_follows_p() {
+        assert_eq!(
+            command_line("arch-chroot", &["/mnt", "usermod", "-p", "$6$a$b", "saman"]),
+            "$ arch-chroot /mnt usermod -p \u{2022}\u{2022}\u{2022} saman"
+        );
+        assert_eq!(
+            command_line("chpasswd", &["$y$j9T$x"]),
+            "$ chpasswd \u{2022}\u{2022}\u{2022}"
+        );
+        assert_eq!(
+            command_line("lsblk", &["-n", "/dev/vda"]),
+            "$ lsblk -n /dev/vda"
+        );
+        assert!(!showable("openssl", "$6$salt$hash"));
+        assert!(!showable("bash", "user:$6$salt$hash"));
+        assert!(!showable("tar", "   "));
+        assert!(showable("tar", "./usr/bin/ls"));
+    }
+
+    #[test]
     fn unpins_subvolume_ids_only_on_btrfs_lines() {
         let f = "UUID=a\t/\tbtrfs\trw,noatime,compress=zstd,subvolid=256,subvol=/@\t0 0\nUUID=b\t/boot\tvfat\trw,subvolid=1\t0 2\n";
         let u = unpin(f);
@@ -1805,6 +1901,31 @@ mod install_tests {
             "the password reached a command line"
         );
         assert!(!t.path().join("tmp/simurvan-install/pw").exists());
+        // The details view: each command as it starts, never the password
+        // or its hash (openssl printed "$6$salt$hash" here).
+        let details: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Detail(d) => Some(d.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.starts_with("$ wipefs -a -f /dev/vda")),
+            "{details:?}"
+        );
+        assert!(
+            details.contains(&"$ arch-chroot /mnt usermod -p \u{2022}\u{2022}\u{2022} saman"),
+            "{details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|d| d.contains("secret") || d.contains("$6$")),
+            "{details:?}"
+        );
         // The new system: Limine config, two slots, fstab without ids.
         let tm = Machine {
             root: t.path().join("mnt"),

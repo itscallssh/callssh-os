@@ -307,10 +307,16 @@ pub fn open<E: Exec>(m: &Machine<E>) -> Result<Option<Found<'_, E>>, String> {
 ///
 /// A file missing from the live root, not as built, or not writable: the
 /// install stops (the half-written file is removed).
-pub fn copy_shared(live: &Path, target: &Path, list: &[Shared]) -> Result<u64, String> {
+pub fn copy_shared(
+    live: &Path,
+    target: &Path,
+    list: &[Shared],
+    each: &mut dyn FnMut(&str),
+) -> Result<u64, String> {
     let mut buf = vec![0u8; 1 << 20];
     let mut total = 0u64;
     for s in list {
+        each(&s.path);
         let from = live.join(&s.path);
         let to = target.join(&s.path);
         let r = copy_one(&from, &to, s, &mut buf);
@@ -436,13 +442,16 @@ mod tests {
         let list = dedup(&tg, &lv).unwrap_or_default();
         assert_eq!(list.len(), 1);
         let new = t.path().join("new");
-        assert_eq!(copy_shared(&lv, &new, &list), Ok(big(1).len() as u64));
+        assert_eq!(
+            copy_shared(&lv, &new, &list, &mut |_| {}),
+            Ok(big(1).len() as u64)
+        );
         let md = std::fs::metadata(new.join("usr/lib/firmware/a.bin"));
         assert!(md.is_ok_and(|m| m.mode() & 0o7777 == 0o640));
         // A live file that changed since the build: refused, nothing left.
         put(&lv, "usr/lib/firmware/a.bin", &big(9));
         let other = t.path().join("other");
-        let r = copy_shared(&lv, &other, &list);
+        let r = copy_shared(&lv, &other, &list, &mut |_| {});
         assert!(
             r.as_ref().is_err_and(|e| e.contains("not the one")),
             "{r:?}"
@@ -450,7 +459,7 @@ mod tests {
         assert!(!other.join("usr/lib/firmware/a.bin").exists());
         // A missing one too.
         assert!(std::fs::remove_file(lv.join("usr/lib/firmware/a.bin")).is_ok());
-        assert!(copy_shared(&lv, &t.path().join("third"), &list).is_err());
+        assert!(copy_shared(&lv, &t.path().join("third"), &list, &mut |_| {}).is_err());
     }
 
     /// The medium with an image whose manifest says `sums` for its files.

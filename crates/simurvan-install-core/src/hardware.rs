@@ -401,6 +401,15 @@ pub fn report(root: &Path, x: &Extra) -> Report {
                 "Simurvan's boot loader is not signed yet: turn Secure Boot off in the firmware settings, then start the ISO again",
             ),
             Ok(b) if b.get(4) == Some(&0) => r.push(Level::Ok, "secure boot", "off", ""),
+            // UEFI defines SecureBoot on every firmware that has it: with
+            // the variables readable and no SecureBoot among them, it has
+            // none, and nothing is checked.
+            Err(_) if has_efivars(root) => r.push(
+                Level::Ok,
+                "secure boot",
+                "off (the firmware has no Secure Boot)",
+                "",
+            ),
             _ => r.push(
                 Level::Note,
                 "secure boot",
@@ -625,6 +634,12 @@ pub fn report(root: &Path, x: &Extra) -> Report {
     r
 }
 
+/// Whether the firmware's variables can be read (efivarfs mounted, with
+/// at least one variable).
+fn has_efivars(root: &Path) -> bool {
+    std::fs::read_dir(root.join("sys/firmware/efi/efivars")).is_ok_and(|mut d| d.next().is_some())
+}
+
 fn mib(kib: u64) -> String {
     format!("{} MiB", kib / 1024)
 }
@@ -662,6 +677,7 @@ mod tests {
     ///
     /// ```text
     /// efi | efi secureboot=0|1 | bios
+    /// efivar <name>
     /// mem <KiB>
     /// pci <slot> <class> <vendor>:<device> <driver|->
     /// usb <id> <class>/<sub>/<proto> <vendor>:<product> <driver|->
@@ -703,6 +719,13 @@ mod tests {
                             &[6, 0, 0, 0, b],
                         )?;
                     }
+                }
+                ["efivar", name] => {
+                    let vars = mk("sys/firmware/efi/efivars")?;
+                    put(
+                        vars.join(format!("{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c")),
+                        &[7, 0, 0, 0],
+                    )?;
                 }
                 ["mem", k] => {
                     mk("proc")?;
@@ -816,14 +839,19 @@ C 00  Unclassified device
 
     #[test]
     fn qemu_virtual_machine_is_ready() {
-        let Some(r) = report_of(&fixture("qemu-q35-virtio.txt")) else {
+        let Some(r) = report_of(&fixture("qemu-q35-ovmf.txt")) else {
             return;
         };
         assert_eq!(r.blockers().len(), 0, "{r:?}");
-        assert_eq!(line(&r, "gpu").level, Level::Ok);
-        assert!(line(&r, "gpu").found.contains("virtio"));
+        let gpu = line(&r, "gpu");
+        assert_eq!(gpu.level, Level::Note);
+        assert!(gpu.found.starts_with("virtual GPU without 3D"), "{gpu:?}");
+        assert!(gpu.todo.contains("virtio-gpu"));
         assert_eq!(line(&r, "firmware").found, "UEFI");
-        assert_eq!(line(&r, "secure boot").found, "off");
+        assert_eq!(
+            line(&r, "secure boot").found,
+            "off (the firmware has no Secure Boot)"
+        );
         assert_eq!(line(&r, "wifi").found, "none (a cable works by itself)");
         assert_eq!(line(&r, "disk /dev/vda").level, Level::Ok);
         assert!(r.stops_install_to("/dev/vda").is_none());
@@ -881,6 +909,33 @@ C 00  Unclassified device
     }
 
     #[test]
+    fn virtio_gpu_with_its_driver_is_ok() {
+        let Some(r) = report_of("efi secureboot=0\npci 0000:00:01.0 0300 1af4:1050 virtio-pci\n")
+        else {
+            return;
+        };
+        let gpu = line(&r, "gpu");
+        assert_eq!(gpu.level, Level::Ok);
+        assert_eq!(gpu.found, "virtual GPU (virtio), driver virtio-pci");
+    }
+
+    #[test]
+    fn secure_boot_absent_from_readable_variables_is_off() {
+        // OVMF without Secure Boot: variables, none named SecureBoot.
+        let Some(r) = report_of("efi\nefivar Boot0000\nmem 4000000\n") else {
+            return;
+        };
+        let sb = line(&r, "secure boot");
+        assert_eq!(sb.level, Level::Ok);
+        assert!(sb.found.starts_with("off"), "{sb:?}");
+        // Variables not readable: the report cannot say.
+        let Some(r) = report_of("efi\nmem 4000000\n") else {
+            return;
+        };
+        assert_eq!(line(&r, "secure boot").level, Level::Note);
+    }
+
+    #[test]
     fn the_saved_text_reads_back_the_same() {
         let Some(r) = report_of(&fixture("desktop-amd-secureboot.txt")) else {
             return;
@@ -924,7 +979,7 @@ C 00  Unclassified device
     #[test]
     fn gather_keeps_the_report_for_the_install() {
         let Ok(t) = tempfile::tempdir() else { return };
-        assert!(build(t.path(), &fixture("qemu-q35-virtio.txt")).is_ok());
+        assert!(build(t.path(), &fixture("qemu-q35-ovmf.txt")).is_ok());
         let m = Machine {
             root: t.path().to_owned(),
             exec: crate::fake::Script::default()

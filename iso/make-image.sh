@@ -73,7 +73,7 @@ tar --numeric-owner -C "$tgt/boot" -cf - . | zstd -19 -T0 --long=27 -q -o "$out/
 
 # The tar must not carry what the live system gives, nor /boot.
 listed=$work/image-members
-zstd -dc --long=27 "$out/root.tar.zst" | tar -tf - >"$listed"
+zstd -dc --long=27 "$out/root.tar.zst" | tar --quoting-style=literal -tf - >"$listed"
 if grep -m1 -Fxf "$work/shared.exclude" "$listed"; then
     die "root.tar.zst carries a file shared.list also names"
 fi

@@ -75,6 +75,13 @@ in Libron (ADR 0023 decision 5). The ISO should start the same way.
 - Messages from the initramfs and early boot are hidden; errors still
   show, and Plymouth gives the console back on failure.
 
+## Amendment (2026-12-01)
+Since ADR 0021's ISO amendment the ISO's UEFI loader is Limine, not
+systemd-boot. Decision 2 becomes: Limine waits one second with
+`quiet: yes`, showing nothing; a key pressed in that second opens the
+menu. The entries keep their source (`iso/profile/efiboot/loader/entries`),
+from which `iso/build.sh` writes `limine.conf`.
+
 ## Rollback
 Restore releng's boot directories in `iso/build.sh` and drop the hook;
 nothing on installed systems depends on this ADR.

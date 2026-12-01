@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test of the real thing on x86_64: the simurvan ISO installs
 # itself unattended into a UEFI VM (QEMU + OVMF), the installed system boots
-# from its own disk with systemd-boot, and then proves updates, undo,
+# from its own disk through Limine, and then proves updates, undo,
 # rollback and a power cut mid-update on that real install. See
 # iso-guest.sh for what is checked after the install.
 #
@@ -107,7 +107,7 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
 
 say "installing from the ISO (serial log: $WORK/install.log)"
 # The ISO as a USB stick or DVD boots on UEFI: OVMF starts the ISO's own
-# EFI loader (systemd-boot, from its El Torito image), never QEMU -kernel.
+# EFI loader (Limine, from its El Torito image), never QEMU -kernel.
 # Its menu is hidden (ADR 0026): a copy of the ISO gets the test's script
 # and a serial console in its default entry's options, in the ESP;
 # everything else is the ISO's.

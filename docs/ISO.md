@@ -42,8 +42,9 @@ display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
 
 1. Boot the ISO: it starts with no menu, shows SIMURVAN and opens the
    installer (ADR 0026). For the ISO's menu (to add a kernel option such
-   as `nomodeset` with `e`, or the screen-reader entry), hold Space while
-   the machine starts; on BIOS, hold Shift. Leaving the installer gives a
+   as `nomodeset` with `e`, or the screen-reader entry), press a key
+   (Space) in the first second after the firmware's logo, when Limine
+   starts; on BIOS, hold Shift. Leaving the installer gives a
    shell; `simurvan-install` starts it again (try `--dry-run` first).
 2. *This computer* lists what the machine needs (ADR 0025): only a *stop*
    line (legacy BIOS, Secure Boot on, a failing disk) holds the install

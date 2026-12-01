@@ -16,21 +16,26 @@ for p in t["partitions"]:
     printf '%s@@%s' "$1" "$off"
 }
 
-# esp_add_options ISO WORDS: append WORDS to the options of the ISO's
-# default entry, in the ESP's copy systemd-boot reads. The ISO's menu is
-# hidden (ADR 0026), so the tests put their boot parameters (script=, a
-# serial console) here instead of typing them at the menu.
+# esp_add_options ISO WORDS: append WORDS to the command line of the ISO's
+# Simurvan entry, in the ESP's limine.conf, the copy Limine reads (ADR 0021,
+# amendment of 2026-12-01). The ISO's menu is hidden (ADR 0026), so the
+# tests put their boot parameters (script=, a serial console) here instead
+# of typing them at the menu.
 esp_add_options() {
-    local esp entry
+    local esp conf
     esp=$(esp_of "$1") || return 1
-    entry=$(mktemp)
-    if ! { mtype -i "$esp" ::/loader/entries/01-simurvan.conf >"$entry" &&
-        grep -q '^options ' "$entry" &&
-        sed -i "s|^options .*|& $2|" "$entry" &&
-        mcopy -o -i "$esp" "$entry" ::/loader/entries/01-simurvan.conf; }; then
+    conf=$(mktemp)
+    if ! { mtype -i "$esp" ::/EFI/BOOT/limine.conf >"$conf" &&
+        awk -v add="$2" '
+            /^\/Simurvan$/ { f = 1; print; next }
+            /^\// { f = 0 }
+            f && /^    cmdline: / { sub(/[[:space:]]*$/, ""); $0 = $0 " " add; n++ }
+            { print }
+            END { exit n == 1 ? 0 : 1 }' "$conf" >"$conf.new" &&
+        mcopy -o -i "$esp" "$conf.new" ::/EFI/BOOT/limine.conf; }; then
         printf 'error: cannot add boot options to the Simurvan entry of %s\n' "$1" >&2
-        rm -f -- "$entry"
+        rm -f -- "$conf" "$conf.new"
         return 1
     fi
-    rm -f -- "$entry"
+    rm -f -- "$conf" "$conf.new"
 }

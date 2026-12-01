@@ -121,7 +121,7 @@ open items below are what is still missing.
 - [x] Signed ISO releases: `.sha256` and `.sig` by the release key, checked by the publish step; `docs/INSTALL.md` says how to verify (`packaging/release-iso.sh`: a v* tag's ISO, its medium manifest included, must be signed by the key `repo.conf` names; release files are never replaced; `tests/release_iso_test.sh`)
 - [x] The ISO starts as Simurvan (ADR 0026, asked by Saman before the hardware report): no menu, no Arch name anywhere while it starts, quiet, Simurvan's boot screen in Libron until the installer; live system named Simurvan (os-release, issue, host name)
 - [x] Hardware report before the disk (GPU driver, Wi-Fi/Bluetooth firmware, Secure Boot, UEFI, disk health, RAM), saved to `/var/log/simurvan/hardware.txt`; unit tests from machine fixtures (`tests/fixtures/hardware/`; the two real-machine fixtures are written from real ids and kernel messages, to be replaced by recordings from those machines)
-- [ ] ISO E2E: corrupt-medium scenario (refused, target disk unchanged) and Secure Boot on (stop line, nothing written)
+- [x] ISO E2E: corrupt-medium scenario (refused, target disk unchanged) and Secure Boot on (stop line, nothing written) (`tests/e2e/refuse-x86_64.sh`, job `refuse`: one byte of `airootfs.sfs` changed in the padding after the squashfs; OVMF secboot with test keys enrolled and the kernel signed by them, so Secure Boot is really enforced; the target disk byte-identical by SHA-256 in both; run 46579349289)
 
 ## Phase 0 checklist
 

@@ -1,0 +1,14 @@
+# QEMU q35 with OVMF without Secure Boot, as the ISO end-to-end test starts
+# it (tests/e2e/iso-x86_64.sh): standard VGA, virtio-net, virtio disk
+efi
+efivar Boot0000
+efivar BootOrder
+mem 3993600
+pci 0000:00:00.0 0600 8086:29c0 -
+pci 0000:00:01.0 0300 1234:1111 bochs-drm
+pci 0000:00:02.0 0200 1af4:1000 virtio-pci
+pci 0000:00:03.0 0100 1af4:1001 virtio-pci
+pci 0000:00:1f.0 0601 8086:2918 lpc_ich
+pci 0000:00:1f.2 0106 8086:2922 ahci
+net enp0s2 wired 0000:00:02.0
+disk /dev/vda silent

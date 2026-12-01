@@ -2,10 +2,11 @@
 
 Each file describes one machine as the report reads it (`/sys`, the
 kernel's log, the disks' own health), one fact per line; the format is in
-`crates/simurvan-install-core/src/hardware.rs` (tests, `machine`).
+`crates/simurvan-install-core/src/hardware.rs` (its tests, `build`).
 
-- `qemu-q35-virtio.txt`: the end-to-end test's virtual machine (QEMU q35,
-  OVMF, virtio-gpu, virtio disk), as its live ISO sees it.
+- `qemu-q35-ovmf.txt`: the end-to-end test's virtual machine (QEMU q35,
+  OVMF without Secure Boot, standard VGA, virtio disk), as its live ISO
+  saw it in CI.
 - `laptop-intel-nvidia.txt`: an Intel Tiger Lake laptop with an NVIDIA
   RTX 3060 (hybrid graphics), Intel AX201 Wi-Fi whose firmware file is
   missing, Intel Bluetooth.

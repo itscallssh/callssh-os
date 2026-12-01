@@ -208,6 +208,17 @@ tui "E2E-KEYS /dev/vda" 3
 tui "E2E-SHOT installer-7-look-again-confirmed" 2
 tui "E2E-KEYS {ret}"
 tui "E2E-SHOT installer-8-installing" 25
+# Enter opens the details (each command, each file written) and Enter
+# closes them again; only while the install still runs, so no Enter
+# reaches Done (where Enter restarts the machine).
+if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+    tui "E2E-KEYS {ret}" 1
+    tui "E2E-SHOT installer-8-details" 3
+    if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
+        tui "E2E-KEYS {ret}" 1
+        tui "E2E-SHOT installer-8-details-hidden" 2
+    fi
+fi
 for _ in $(seq 1 2400); do
     [[ -e /mnt/var/lib/simurvan/installed ]] && break
     pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break

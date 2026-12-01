@@ -97,6 +97,15 @@ if chosen), installs Arch as of the snapshot day and
 Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
 verifies the result before offering the reboot.
 
+The name is drawn large above every screen that has the room. *Installing*
+shows a bar, each step with its state and how long it took, and under the
+running step the line it is on now (the file being written, with a count).
+Enter opens the details: every command as it starts and every line it
+prints (each file of the image, each package downloaded); Enter closes them.
+A password's hash never shows there (`openssl`'s output is not shown, an
+argument after `-p` is masked). A stopped install shows its last lines
+without asking. The details are not written to the install journal.
+
 Unattended: `simurvan-install --answers FILE` (`DISK`, `USERNAME`,
 `PASSWORD`, `HOSTNAME`, `TIMEZONE`, `KEYMAP`, and `ERASE` repeating `DISK`);
 `--plan FILE` shows what it would do and changes nothing. Every install

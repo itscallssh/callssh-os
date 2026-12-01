@@ -98,7 +98,7 @@ pub fn next(s: State, r: &Record) -> Result<State, OutOfOrder> {
     let last = STEPS.len() - 1;
     match (s, r) {
         (State::Installed | State::Failed, _) => Err(bad()),
-        (_, Record::Step(Event::Note(_))) => Ok(s),
+        (_, Record::Step(Event::Note(_) | Event::Detail(_))) => Ok(s),
         (State::Ready, Record::Step(Event::Start(0, _))) => Ok(State::Running(0)),
         (State::Between(d), Record::Step(Event::Start(i, _))) if *i == d + 1 => {
             Ok(State::Running(*i))
@@ -183,6 +183,9 @@ impl Journal {
     /// does not move.
     pub fn record(&mut self, r: &Record) {
         let (event, step, name, detail) = match r {
+            // A program's output, line by line, is for the details view
+            // only: thousands of lines would bury the journal's events.
+            Record::Step(Event::Detail(_)) => return,
             Record::Refused(d) => ("refused", None, None, Some(d.as_str())),
             Record::Step(Event::Start(i, n)) => ("start", Some(*i), Some(*n), None),
             Record::Step(Event::Done(i)) => ("done", Some(*i), STEPS.get(*i).copied(), None),

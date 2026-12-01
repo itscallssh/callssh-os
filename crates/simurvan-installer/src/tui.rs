@@ -27,10 +27,11 @@ use simurvan_install_core::preflight::{self, Check};
 use simurvan_install_core::regions::{self, Zone};
 use simurvan_install_core::steps::{self, Env, Event};
 use simurvan_system::Machine;
+use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Night palette (DESIGN.md) by console slot.
 const PALETTE: [(u8, &str); 12] = [
@@ -188,7 +189,24 @@ pub struct App {
     pub pending: Option<simurvan_install_core::plan::Confirmed>,
     /// The hardware report (ADR 0025 decision 3).
     pub hardware: Report,
+    /// *Installing*: Enter shows and hides what each step is doing, line
+    /// by line (the commands, what they print, every file written).
+    pub details: bool,
+    /// The last [`LOG_KEEP`] lines of that.
+    pub log: VecDeque<String>,
+    /// Files the current step has written (the lines that are paths), and
+    /// every detail it sent, its commands too.
+    pub step_files: usize,
+    pub step_seen: usize,
+    /// When the install, and the current step, began; how long each
+    /// finished step took, in seconds.
+    pub began: Option<Instant>,
+    pub step_began: Option<Instant>,
+    pub took: Vec<Option<u64>>,
 }
+
+/// Lines the details view keeps.
+const LOG_KEEP: usize = 400;
 
 impl App {
     pub fn new(checks: Vec<Check>, disks: Vec<Disk>) -> Self {
@@ -231,6 +249,13 @@ impl App {
             medium: Verdict::Checking { done: 0, total: 0 },
             pending: None,
             hardware: Report::default(),
+            details: false,
+            log: VecDeque::new(),
+            step_files: 0,
+            step_seen: 0,
+            began: None,
+            step_began: None,
+            took: vec![None; steps::STEPS.len()],
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
         let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
@@ -550,7 +575,11 @@ impl App {
                 }
                 _ => {}
             },
-            Screen::Installing => {}
+            Screen::Installing => {
+                if k.code == KeyCode::Enter {
+                    self.details = !self.details;
+                }
+            }
             Screen::Done => {
                 if !self.anim_over() {
                     // Any key skips the animation.
@@ -620,9 +649,31 @@ impl App {
 
     pub fn event(&mut self, e: &Event) {
         match e {
-            Event::Start(i, _) => self.step = Some(*i),
-            Event::Done(i) => self.done_steps = *i + 1,
+            Event::Start(i, _) => {
+                self.step = Some(*i);
+                self.step_files = 0;
+                self.step_seen = 0;
+                let now = Instant::now();
+                self.began.get_or_insert(now);
+                self.step_began = Some(now);
+            }
+            Event::Done(i) => {
+                self.done_steps = *i + 1;
+                if let (Some(t), Some(slot)) = (self.step_began, self.took.get_mut(*i)) {
+                    *slot = Some(t.elapsed().as_secs());
+                }
+            }
             Event::Note(n) => self.notes.push(n.clone()),
+            Event::Detail(d) => {
+                self.step_seen += 1;
+                if d.starts_with('/') || d.starts_with("./") {
+                    self.step_files += 1;
+                }
+                if self.log.len() == LOG_KEEP {
+                    self.log.pop_front();
+                }
+                self.log.push_back(d.clone());
+            }
         }
     }
 
@@ -820,6 +871,262 @@ fn wordmark(app: &App, room: u16) -> Vec<Line<'static>> {
             let mut v = vec![Span::raw(pad.clone())];
             v.extend(spans);
             Line::from(v)
+        })
+        .collect()
+}
+
+/// Rows the name takes above a card: a blank, the five rows, a blank.
+const BRAND_ROWS: u16 = 7;
+
+/// The name, large and whole, with a light of turquoise drifting through it
+/// as the screen waits (one column per tick).
+fn brand(app: &App, room: u16) -> Vec<Line<'static>> {
+    // Twice as wide when it fits: each stroke two cells, as solid as the
+    // console's square-ish cells allow.
+    let scale = if usize::from(room) >= WORDMARK[0].chars().count() * 2 + 4 {
+        2
+    } else {
+        1
+    };
+    let width = WORDMARK[0].chars().count() * scale;
+    let pad = " ".repeat(usize::from(room).saturating_sub(width) / 2);
+    let light = app.tick % (width + 24);
+    let mut out = vec![Line::raw("")];
+    for row in WORDMARK {
+        let mut v = vec![Span::raw(pad.clone())];
+        v.extend(
+            row.chars()
+                .flat_map(|c| std::iter::repeat_n(c, scale))
+                .enumerate()
+                .map(|(x, c)| {
+                    let near = (x + 6).abs_diff(light) <= 2 * scale;
+                    Span::styled(
+                        c.to_string(),
+                        Style::default()
+                            .fg(if near { FIRUZE } else { ACCENT })
+                            .add_modifier(Modifier::BOLD),
+                    )
+                }),
+        );
+        out.push(Line::from(v));
+    }
+    out.push(Line::raw(""));
+    out
+}
+
+/// `75s` as the steps show it: `1m 15s`.
+fn fmt_secs(s: u64) -> String {
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
+}
+
+/// A line cut to `room` characters, with an ellipsis when cut.
+fn fit(text: &str, room: usize) -> String {
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let mut t: String = text.chars().take(room.saturating_sub(1)).collect();
+    t.push('\u{2026}');
+    t
+}
+
+/// *Installing* (and a stopped install's *Done*): how far, each step with
+/// its state and time, what the current one is doing now, the notes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the bar, the steps, the current line and the end, top to bottom"
+)]
+fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
+    let n = steps::STEPS.len();
+    // The card's borders and padding take six columns.
+    let room = usize::from(width.saturating_sub(6));
+    let failed = matches!(app.outcome, Some(Err(_)));
+    // How far: the steps done, as a bar.
+    let bar_w = room.saturating_sub(30).clamp(10, 56);
+    let filled = app.done_steps.min(n) * bar_w / n;
+    let mut gauge = vec![
+        Span::raw("  "),
+        Span::styled(
+            "\u{2588}".repeat(filled),
+            Style::default().fg(if failed { DANGER } else { ACCENT }),
+        ),
+        Span::styled(
+            "\u{2591}".repeat(bar_w - filled),
+            Style::default().fg(BORDER),
+        ),
+        Span::styled(
+            format!("  {:>3}%", app.done_steps.min(n) * 100 / n),
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(i) = app
+        .step
+        .filter(|_| app.done_steps < n && app.outcome.is_none())
+    {
+        gauge.push(Span::styled(
+            format!("   step {} of {n}", i + 1),
+            Style::default().fg(SUB),
+        ));
+    }
+    if let Some(t) = app.began.filter(|_| app.outcome.is_none()) {
+        gauge.push(Span::styled(
+            format!("   {}", fmt_secs(t.elapsed().as_secs())),
+            Style::default().fg(SUB),
+        ));
+    }
+    lines.push(Line::from(gauge));
+    lines.push(Line::raw(""));
+    let spin = ["\u{25D0}", "\u{25D3}", "\u{25D1}", "\u{25D2}"][app.tick % 4];
+    // With the details open (or a stopped install showing them), the steps
+    // take two columns so the details get the room.
+    let two = app.details || failed;
+    let col_w = if two { room / 2 } else { room };
+    let (lead, time_w) = if two { (1, 6) } else { (2, 8) };
+    let longest = steps::STEPS
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 3;
+    let name_w = longest.min(col_w.saturating_sub(lead + 3 + time_w));
+    let cell = |i: usize| -> (Vec<Span<'static>>, bool) {
+        let s = steps::STEPS[i];
+        let stopped_here = failed && app.step == Some(i) && app.done_steps <= i;
+        let current = app.step == Some(i) && i >= app.done_steps && !stopped_here;
+        let (mark, col) = if stopped_here {
+            ("\u{2715}", DANGER)
+        } else if i < app.done_steps {
+            ("\u{2713}", OK)
+        } else if current && app.outcome.is_none() {
+            (spin, ACCENT)
+        } else {
+            ("\u{00B7}", MUTED)
+        };
+        let time = if i < app.done_steps {
+            app.took
+                .get(i)
+                .copied()
+                .flatten()
+                .map(fmt_secs)
+                .unwrap_or_default()
+        } else if current {
+            app.step_began
+                .map(|t| fmt_secs(t.elapsed().as_secs()))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let name_style = if current {
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
+        } else if stopped_here {
+            Style::default().fg(DANGER).add_modifier(Modifier::BOLD)
+        } else if i < app.done_steps {
+            Style::default().fg(SUB)
+        } else {
+            Style::default().fg(MUTED)
+        };
+        (
+            vec![
+                Span::styled(
+                    format!("{}{mark}  ", " ".repeat(lead)),
+                    Style::default().fg(col),
+                ),
+                Span::styled(
+                    format!("{:<name_w$}", fit(s, name_w.saturating_sub(1))),
+                    name_style,
+                ),
+                Span::styled(
+                    format!("{time:<time_w$}"),
+                    Style::default().fg(if current { ACCENT } else { MUTED }),
+                ),
+            ],
+            current,
+        )
+    };
+    if two {
+        let half = n.div_ceil(2);
+        for r in 0..half {
+            let mut row = cell(r).0;
+            if r + half < n {
+                row.extend(cell(r + half).0);
+            }
+            lines.push(Line::from(row));
+        }
+    } else {
+        for i in 0..n {
+            let (c, current) = cell(i);
+            lines.push(Line::from(c));
+            // What the current step is doing right now, in one line.
+            if !current {
+                continue;
+            }
+            let mine = app.step_seen.min(app.log.len());
+            let now = app
+                .log
+                .iter()
+                .rev()
+                .take(mine)
+                .find(|l| !l.starts_with("$ "))
+                .or_else(|| app.log.back().filter(|_| mine > 0));
+            if let Some(now) = now {
+                let count = if app.step_files > 0 {
+                    format!("{} files  ", app.step_files)
+                } else {
+                    String::new()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("     \u{2514} ", Style::default().fg(BORDER)),
+                    Span::styled(count.clone(), Style::default().fg(FIRUZE)),
+                    Span::styled(
+                        fit(now, room.saturating_sub(9 + count.chars().count())),
+                        Style::default().fg(SUB),
+                    ),
+                ]));
+            }
+        }
+    }
+    lines.push(Line::raw(""));
+    for note in &app.notes {
+        lines.push(Line::styled(
+            format!("  {note}"),
+            Style::default().fg(FIRUZE),
+        ));
+    }
+    match &app.outcome {
+        Some(Err(e)) => {
+            lines.push(Line::styled(
+                "The install stopped.",
+                Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+            ));
+            lines.push(Line::styled(e.clone(), Style::default().fg(TEXT)));
+            lines.push(Line::styled(
+                app.what_changed().to_owned(),
+                Style::default().fg(SUB),
+            ));
+            lines.push(hint("Press Enter to leave the installer."));
+        }
+        _ if app.details => lines.push(hint("Enter hides the details.")),
+        _ => lines.push(hint("Enter shows what each step is doing, line by line.")),
+    }
+}
+
+/// The details view: the newest lines that fit, commands in the accent.
+fn log_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
+    let rows = usize::from(area.height.saturating_sub(2));
+    let room = usize::from(area.width.saturating_sub(7));
+    let skip = app.log.len().saturating_sub(rows);
+    app.log
+        .iter()
+        .skip(skip)
+        .map(|l| {
+            if l.starts_with("$ ") {
+                Line::styled(format!(" {}", fit(l, room)), Style::default().fg(ACCENT))
+            } else {
+                Line::styled(format!(" {}", fit(l, room)), Style::default().fg(SUB))
+            }
         })
         .collect()
 }
@@ -1155,52 +1462,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             "Done"
         }
         Screen::Installing | Screen::Done => {
-            let spin = ["\u{25D0}", "\u{25D3}", "\u{25D1}", "\u{25D2}"][app.tick % 4];
-            for (i, s) in steps::STEPS.iter().enumerate() {
-                let failed = matches!(app.outcome, Some(Err(_)))
-                    && app.step == Some(i)
-                    && app.done_steps <= i;
-                let (mark, col) = if failed {
-                    ("  x ", DANGER)
-                } else if i < app.done_steps {
-                    ("  \u{2713} ", OK)
-                } else if app.step == Some(i) {
-                    (spin, ACCENT)
-                } else {
-                    ("  \u{00B7} ", MUTED)
-                };
-                let mark = if mark.chars().count() == 1 {
-                    format!("  {mark} ")
-                } else {
-                    mark.to_owned()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(mark, Style::default().fg(col)),
-                    Span::styled(
-                        (*s).to_owned(),
-                        Style::default().fg(if i < app.done_steps { SUB } else { TEXT }),
-                    ),
-                ]));
-            }
-            lines.push(Line::raw(""));
-            for n in &app.notes {
-                lines.push(Line::styled(format!("  {n}"), Style::default().fg(FIRUZE)));
-            }
-            match &app.outcome {
-                Some(Err(e)) => {
-                    lines.push(Line::styled(
-                        "The install stopped.",
-                        Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
-                    ));
-                    lines.push(Line::styled(e.clone(), Style::default().fg(TEXT)));
-                    lines.push(Line::styled(
-                        app.what_changed().to_owned(),
-                        Style::default().fg(SUB),
-                    ));
-                    lines.push(hint("Press Enter to leave the installer."));
-                }
-                _ => lines.push(hint("This takes 10 to 30 minutes, most of it downloading.")),
-            }
+            install_lines(app, inner.width, &mut lines);
             if app.screen == Screen::Done {
                 "Done"
             } else {
@@ -1212,12 +1474,61 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         lines.push(Line::raw(""));
         lines.push(Line::styled(e.clone(), Style::default().fg(DANGER)));
     }
-    f.render_widget(
-        Paragraph::new(lines)
-            .block(card(title))
-            .wrap(Wrap { trim: false }),
-        inner,
-    );
+    // The name, large, above the card whenever the screen has the room
+    // (Done draws its own, moving).
+    let mut card_area = inner;
+    let done_ok = app.screen == Screen::Done && app.outcome == Some(Ok(()));
+    let failed = app.screen == Screen::Done && matches!(app.outcome, Some(Err(_)));
+    let show_log =
+        (app.screen == Screen::Installing && app.details) || (failed && !app.log.is_empty());
+    // Each line as many rows as it wraps to, and one more for a line that
+    // wraps (words break before the last column).
+    let text_w = usize::from(inner.width.saturating_sub(6)).max(1);
+    let rows: usize = lines
+        .iter()
+        .map(|l| {
+            let r = l.width().max(1).div_ceil(text_w);
+            if r > 1 { r + 1 } else { r }
+        })
+        .sum();
+    let need = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(4);
+    if !done_ok && !show_log && inner.height >= need.saturating_add(BRAND_ROWS) {
+        let [b, rest] =
+            Layout::vertical([Constraint::Length(BRAND_ROWS), Constraint::Min(3)]).areas(inner);
+        f.render_widget(
+            Paragraph::new(brand(app, b.width)).style(Style::default().bg(BASE)),
+            b,
+        );
+        card_area = rest;
+    }
+    // Installing: Enter opens what each step is doing under the steps; a
+    // stopped install shows it without asking.
+    if show_log {
+        // Borders and padding: four rows besides the lines.
+        let steps_h = u16::try_from(rows)
+            .unwrap_or(u16::MAX)
+            .saturating_add(4)
+            .min(card_area.height.saturating_sub(5));
+        let [top_card, log_card] =
+            Layout::vertical([Constraint::Length(steps_h), Constraint::Min(5)]).areas(card_area);
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(card(title))
+                .wrap(Wrap { trim: false }),
+            top_card,
+        );
+        f.render_widget(
+            Paragraph::new(log_lines(app, log_card)).block(card("Details")),
+            log_card,
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(card(title))
+                .wrap(Wrap { trim: false }),
+            card_area,
+        );
+    }
     let keys = match (app.screen, app.how, app.region) {
         (Screen::Welcome, ..) => "Enter continue    Esc leave",
         (Screen::Machine, ..) => "Enter continue    Esc back",
@@ -1230,7 +1541,8 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             "type to search    \u{2191}\u{2193} choose    Enter this one    Esc back"
         }
         (Screen::Look, ..) => "type the disk's path    Enter begin    Esc change something",
-        (Screen::Installing, ..) => "please wait",
+        (Screen::Installing, ..) if app.details => "Enter hide the details",
+        (Screen::Installing, ..) => "Enter show the details",
         (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
         (Screen::Done, ..) if app.reboot && app.outcome == Some(Ok(())) => "Enter restart",
         (Screen::Done, ..) => "Enter finish",
@@ -1435,6 +1747,7 @@ fn sample_report() -> Report {
     ))
 }
 
+#[allow(clippy::too_many_lines, reason = "one example per screen")]
 pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     let d = disks::parse(
         r#"{"blockdevices":[
@@ -1522,9 +1835,23 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     a.screen = Screen::Look;
     shot("6-look-again", &a)?;
     a.screen = Screen::Installing;
-    a.step = Some(5);
-    a.done_steps = 5;
+    a.step = Some(6);
+    a.done_steps = 6;
+    a.took = vec![Some(1), Some(2), Some(3), Some(4), Some(1), Some(9)];
+    a.took.resize(steps::STEPS.len(), None);
+    for d in [
+        "$ bash -o pipefail -c zstd -dc --long=27 -- \"$1\" | tar -xvpf - ...",
+        "./usr/lib/libc.so.6",
+        "./usr/lib/libsystemd.so.0.40.0",
+        "./usr/share/icons/hicolor/scalable/apps/simurvan.svg",
+        "./usr/bin/hyprland",
+    ] {
+        a.event(&Event::Detail(d.into()));
+    }
     shot("7-installing", &a)?;
+    a.details = true;
+    shot("7-installing-details", &a)?;
+    a.details = false;
     a.screen = Screen::Done;
     a.done_steps = steps::STEPS.len();
     a.outcome = Some(Ok(()));
@@ -1861,6 +2188,84 @@ mod tests {
         assert!(text.contains("Simurvan is installed") && text.contains("███"));
         let _ = a.key(key(KeyCode::Enter));
         assert!(a.quit);
+    }
+
+    #[test]
+    fn enter_shows_and_hides_what_each_step_is_doing() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Installing;
+        a.event(&Event::Start(0, steps::STEPS[0]));
+        a.event(&Event::Done(0));
+        a.event(&Event::Start(6, steps::STEPS[6]));
+        for d in ["$ tar -xvpf -", "./usr/bin/one", "./usr/bin/two"] {
+            a.event(&Event::Detail(d.into()));
+        }
+        // Closed: the current step's newest file, under it, and the count.
+        let text = render_text(&a, 100, 34);
+        assert!(
+            text.contains("2 files") && text.contains("./usr/bin/two"),
+            "{text}"
+        );
+        assert!(!text.contains("Details") && !text.contains("$ tar"));
+        assert!(text.contains("Enter show the details"));
+        // Enter opens every line, commands too; Enter again closes it.
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        let text = render_text(&a, 100, 34);
+        assert!(
+            text.contains("Details") && text.contains("$ tar -xvpf -"),
+            "{text}"
+        );
+        assert!(text.contains("./usr/bin/one") && text.contains("Enter hide the details"));
+        // Every step is still on screen, in two columns.
+        for s in steps::STEPS {
+            assert!(text.contains(&fit(s, 34)), "{s} missing:\n{text}");
+        }
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(!a.details && !render_text(&a, 100, 34).contains("Details"));
+        assert!(!a.quit, "Enter while installing never leaves");
+    }
+
+    #[test]
+    fn the_details_keep_the_newest_lines_and_a_new_step_starts_clean() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Installing;
+        a.event(&Event::Start(6, steps::STEPS[6]));
+        for i in 0..(LOG_KEEP + 50) {
+            a.event(&Event::Detail(format!("./f{i}")));
+        }
+        assert_eq!(a.log.len(), LOG_KEEP);
+        assert_eq!(a.log.back().map(String::as_str), Some("./f449"));
+        assert_eq!(a.step_files, LOG_KEEP + 50);
+        a.event(&Event::Done(6));
+        a.event(&Event::Start(7, steps::STEPS[7]));
+        assert_eq!(a.step_files, 0);
+        // The new step has shown nothing yet: no line from the last one.
+        assert!(!render_text(&a, 100, 34).contains("./f449"));
+    }
+
+    #[test]
+    fn a_stopped_install_shows_its_last_lines() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.event(&Event::Start(6, steps::STEPS[6]));
+        a.event(&Event::Detail("$ pacstrap -K /mnt base".into()));
+        a.event(&Event::Detail(
+            "error: failed to commit transaction (no space)".into(),
+        ));
+        a.outcome = Some(Err("Install the base system: no space".into()));
+        a.screen = Screen::Done;
+        let text = render_text(&a, 100, 34);
+        assert!(
+            text.contains("The install stopped.") && text.contains("Details"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Press Enter to leave the installer."),
+            "{text}"
+        );
+        assert!(text.contains("failed to commit transaction"), "{text}");
     }
 
     #[test]

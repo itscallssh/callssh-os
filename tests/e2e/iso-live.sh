@@ -133,7 +133,7 @@ tui "E2E-KEYS walkthrough{ret}walkthrough"
 tui "E2E-SHOT installer-3-how" 3
 tui "E2E-KEYS {ret}"
 # You: the name suggests the user name.
-tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}pw{ret}"
+tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}{ret}pw{ret}"
 tui "E2E-SHOT installer-4-you" 3
 tui "E2E-KEYS {ret}"
 # Time zone: typing iran finds Tehran.
@@ -250,7 +250,7 @@ tui "E2E-KEYS {ret}"
 # offered first; the whole disk ({down}) is what this run installs on. No
 # encryption here (the dual-boot run encrypts).
 tui "E2E-KEYS {ret}{down}{ret}{ret}"
-tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
+tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
 tui "E2E-KEYS utc{ret}" 3
 tui "E2E-KEYS /dev/vda" 3
 tui "E2E-SHOT installer-7-look-again-confirmed" 2

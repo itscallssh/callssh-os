@@ -78,6 +78,16 @@ pub enum Screen {
 }
 
 /// What is typed on *You* (ADR 0024 decision 1: typing only for these).
+/// Passwords shorter than this are warned about once.
+const SHORT_PASSWORD: usize = 8;
+
+fn hash_of(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 const YOU: [&str; 5] = [
     "Your name",
     "User name",
@@ -164,6 +174,9 @@ pub struct App {
     /// The host name last suggested: while the field still holds it, it
     /// follows the user name; once typed, it stays.
     pub host_suggested: String,
+    /// A short password the person kept after the warning (its hash, not
+    /// the password).
+    pub short_ok: Option<u64>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
@@ -250,6 +263,7 @@ impl App {
             you_field: 0,
             model: String::new(),
             host_suggested: "simurvan".into(),
+            short_ok: None,
             loadkeys: |_| Ok(()),
             loaded: None,
             closed: None,
@@ -568,6 +582,16 @@ impl App {
                 KeyCode::Enter => {
                     if let Err(e) = self.check_you(self.you_field) {
                         self.error = Some(format!("{}: {e}", YOU[self.you_field]));
+                    } else if self.you_field == 2
+                        && self.you[2].chars().count() < SHORT_PASSWORD
+                        && self.short_ok != Some(hash_of(&self.you[2]))
+                    {
+                        // Short is allowed (it is their computer), but said
+                        // once: a second Enter keeps it.
+                        self.short_ok = Some(hash_of(&self.you[2]));
+                        self.error = Some(format!(
+                            "Password: under {SHORT_PASSWORD} characters is easy to guess. Enter again keeps it."
+                        ));
                     } else {
                         // The user name follows the name until it is typed.
                         if self.you_field == 0 && self.you[1].is_empty() {
@@ -2529,6 +2553,13 @@ mod tests {
         let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "pw");
         let _ = a.key(key(KeyCode::Enter));
+        // Short: warned once, kept on a second Enter.
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("easy to guess"))
+        );
+        let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "px");
         let _ = a.key(key(KeyCode::Enter));
         assert!(a.error.as_deref().is_some_and(|e| e.contains("differ")));
@@ -3155,5 +3186,30 @@ mod tests {
         assert!(a.key(key(KeyCode::Backspace)).is_none());
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert_eq!(a.you[4], "samanx-xps-13-93101");
+    }
+
+    #[test]
+    fn a_short_password_is_warned_about_once_and_kept_on_a_second_enter() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::You;
+        a.you_field = 2;
+        typ(&mut a, "pw");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 2);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("easy to guess"))
+        );
+        let text = render_text(&a, 100, 40);
+        assert!(!text.contains("pw "), "the password is not shown");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 3);
+        // A long one goes on at once.
+        a.you_field = 2;
+        typ(&mut a, "-longer-now");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 3);
     }
 }

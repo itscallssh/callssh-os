@@ -74,7 +74,11 @@ the installer printed (its last screen names the step that stopped).
 
 ## Known limits (alpha)
 
-- Whole-disk install only today; dual boot and installing into free space are decided (ADR 0023) and being built. No disk encryption yet.
+- Whole disk or free space next to another system (ADR 0023), with optional
+  LUKS2 encryption of the root (ADR 0024). Secure Boot must be off (a *stop*
+  line on *This computer*); the ESP itself is never encrypted.
+- Installing needs the network to the snapshot's servers (ADR 0012, 0019);
+  an offline install from an image on the ISO is planned (ADR 0027).
 - The desktop is Hyprland with the Chini theme; the Chini shell (rail,
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.
@@ -86,8 +90,9 @@ snapshot's servers (netcheck), then runs `simurvan-installer`, a terminal
 interface in Rust: *Simurvan* (checks), *Where* (the disk; the USB stick and
 busy disks are never offered), *You* (user, computer name, time zone,
 keyboard), *Look again* (everything that will be erased and written; type the
-disk's path to begin), *Installing*. It partitions (1 GiB ESP + btrfs with
-`@ @home @snapshots @log @pkg`), installs Arch as of the snapshot day and
+disk's path to begin), *Installing*. It partitions (whole disk or free space:
+a 1 GiB ESP of its own + btrfs with `@ @home @snapshots @log @pkg`, LUKS2
+if chosen), installs Arch as of the snapshot day and
 Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
 verifies the result before offering the reboot.
 

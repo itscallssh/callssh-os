@@ -207,6 +207,11 @@ pub struct App {
     /// finished step took, in seconds.
     pub began: Option<Instant>,
     pub step_began: Option<Instant>,
+    /// The medium carries the system image (an offline install): which
+    /// step takes the time, for the bar and the time left.
+    pub source: Source,
+    /// How far the current step is, done of total, when it says.
+    pub part: Option<(u64, u64)>,
     pub took: Vec<Option<u64>>,
 }
 
@@ -262,6 +267,8 @@ impl App {
             step_seen: 0,
             began: None,
             step_began: None,
+            source: Source::Image,
+            part: None,
             took: vec![None; steps::STEPS.len()],
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
@@ -671,12 +678,36 @@ impl App {
         }
     }
 
+    /// The bar and the time left for where the install is now.
+    #[must_use]
+    pub fn estimate(&self) -> Estimate {
+        let n = steps::STEPS.len();
+        if self.done_steps >= n || matches!(self.outcome, Some(Ok(()))) {
+            return Estimate {
+                permille: 1000,
+                left: None,
+            };
+        }
+        estimate(
+            match self.source {
+                Source::Image => &PACE_IMAGE,
+                Source::Online => &PACE_ONLINE,
+            },
+            self.done_steps,
+            self.step,
+            self.step_began.map_or(0, |t| t.elapsed().as_secs()),
+            self.part,
+            self.began.map_or(0, |t| t.elapsed().as_secs()),
+        )
+    }
+
     pub fn event(&mut self, e: &Event) {
         match e {
             Event::Start(i, _) => {
                 self.step = Some(*i);
                 self.step_files = 0;
                 self.step_seen = 0;
+                self.part = None;
                 let now = Instant::now();
                 self.began.get_or_insert(now);
                 self.step_began = Some(now);
@@ -688,6 +719,7 @@ impl App {
                 }
             }
             Event::Note(n) => self.notes.push(n.clone()),
+            Event::Progress(done, total) => self.part = Some((*done, *total)),
             Event::Detail(d) => {
                 self.step_seen += 1;
                 if d.starts_with('/') || d.starts_with("./") {
@@ -1032,6 +1064,80 @@ fn brand(app: &App, room: u16) -> Vec<Line<'static>> {
 }
 
 /// `75s` as the steps show it: `1m 15s`.
+/// Seconds each step takes on the reference machine (ISO E2E: a 4-core
+/// VM, the image on a virtio disk), offline from the image and online. Only
+/// the shares matter: the machine's own pace, measured as the install goes,
+/// scales them into the time left.
+const PACE_IMAGE: [u32; steps::STEPS.len()] = [1, 1, 1, 1, 1, 1, 44, 3, 1, 8, 2, 2];
+const PACE_ONLINE: [u32; steps::STEPS.len()] = [2, 1, 1, 1, 1, 300, 120, 3, 1, 8, 2, 2];
+/// No time left is shown before this much of the work, nor before this
+/// many seconds: too early, the pace is a guess.
+const LEFT_AFTER_PERMILLE: u64 = 100;
+const LEFT_AFTER_SECS: u64 = 8;
+
+/// Where the base system comes from: which step takes the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The system image on the medium (offline).
+    Image,
+    /// Downloaded packages.
+    Online,
+}
+
+/// How far the install is and, once the pace is known, the time left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Estimate {
+    /// 0 to 1000: the work done, each step weighed by the time it takes.
+    pub permille: u16,
+    /// Seconds left, when the pace is known.
+    pub left: Option<u64>,
+}
+
+/// The estimate for steps `done` finished, step `current` running for
+/// `in_step` seconds and `part` of the way through (when it says), the
+/// whole install `elapsed` seconds in.
+#[must_use]
+pub fn estimate(
+    pace: &[u32],
+    done: usize,
+    current: Option<usize>,
+    in_step: u64,
+    part: Option<(u64, u64)>,
+    elapsed: u64,
+) -> Estimate {
+    let total: u64 = pace.iter().map(|&w| u64::from(w)).sum::<u64>().max(1);
+    let done = done.min(pace.len());
+    // In thousandths of a second of reference time.
+    let mut work: u64 = pace[..done].iter().map(|&w| u64::from(w) * 1000).sum();
+    if let Some(i) = current.filter(|&i| i >= done && i < pace.len()) {
+        let w = u64::from(pace[i]) * 1000;
+        // What the step says, else its time so far against the reference,
+        // never the whole step until it is done.
+        let frac = match part {
+            Some((d, t)) if t > 0 => d.min(t) * 1000 / t,
+            _ => (in_step * 1000 * 1000 / w.max(1)).min(900),
+        };
+        work += w * frac.min(990) / 1000;
+    }
+    let permille = (work / total).min(1000);
+    let left = (permille >= LEFT_AFTER_PERMILLE && elapsed >= LEFT_AFTER_SECS && permille < 1000)
+        .then(|| elapsed * (1000 - permille) / permille.max(1));
+    Estimate {
+        permille: u16::try_from(permille).unwrap_or(1000),
+        left,
+    }
+}
+
+/// The time left as the person reads it: whole minutes, never a promise
+/// to the second.
+fn fmt_left(s: u64) -> String {
+    match s {
+        0..=59 => "under a minute left".to_owned(),
+        60..=119 => "about 1 minute left".to_owned(),
+        _ => format!("about {} minutes left", (s + 30) / 60),
+    }
+}
+
 fn fmt_secs(s: u64) -> String {
     if s < 60 {
         format!("{s}s")
@@ -1080,7 +1186,8 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
     let failed = matches!(app.outcome, Some(Err(_)));
     // How far: the steps done, as a bar.
     let bar_w = room.saturating_sub(30).clamp(10, 56);
-    let filled = app.done_steps.min(n) * bar_w / n;
+    let est = app.estimate();
+    let filled = usize::from(est.permille) * bar_w / 1000;
     let mut gauge = vec![
         Span::raw("  "),
         Span::styled(
@@ -1092,7 +1199,7 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
             Style::default().fg(BORDER),
         ),
         Span::styled(
-            format!("  {:>3}%", app.done_steps.min(n) * 100 / n),
+            format!("  {:>3}%", est.permille / 10),
             Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
         ),
     ];
@@ -1110,6 +1217,12 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
             format!("   {}", fmt_secs(t.elapsed().as_secs())),
             Style::default().fg(SUB),
         ));
+        if let Some(left) = est.left {
+            gauge.push(Span::styled(
+                format!("   {}", fmt_left(left)),
+                Style::default().fg(TEXT),
+            ));
+        }
     }
     lines.push(Line::from(gauge));
     lines.push(Line::raw(""));
@@ -1809,6 +1922,11 @@ pub fn run(reboot: bool) -> Result<(), String> {
     app.hardware = report;
     app.reboot = reboot;
     app.loadkeys = loadkeys_now;
+    app.source = if simurvan_install_core::image::present(&m) {
+        Source::Image
+    } else {
+        Source::Online
+    };
     // A panic must not leave the console raw, blank and recoloured: put it
     // back, then let the default hook print the message on a usable screen.
     let default_hook = std::panic::take_hook();
@@ -2697,5 +2815,77 @@ mod tests {
         assert!(!shown.chars().any(char::is_control));
         let cut = fit("a\tb\tc\td", 4);
         assert_eq!(cut, "a b\u{2026}");
+    }
+
+    #[test]
+    fn the_bar_weighs_each_step_by_its_time_and_the_time_left_follows_the_pace() {
+        // Nothing done: no bar, no time left.
+        let e = estimate(&PACE_IMAGE, 0, Some(0), 0, None, 0);
+        assert_eq!(
+            e,
+            Estimate {
+                permille: 0,
+                left: None
+            }
+        );
+        // Nine of twelve steps done is not 75%: the base system is most of it.
+        let e = estimate(&PACE_IMAGE, 6, Some(6), 0, None, 6);
+        assert!(e.permille < 120, "{e:?}");
+        assert_eq!(e.left, None, "too early to say: {e:?}");
+        // Halfway through the copy the step reports, twice the reference pace.
+        let e = estimate(&PACE_IMAGE, 6, Some(6), 44, Some((50, 100)), 50);
+        assert!((400..500).contains(&e.permille), "{e:?}");
+        assert!(matches!(e.left, Some(l) if (50..80).contains(&l)), "{e:?}");
+        // A step that says nothing never shows as finished before it is.
+        let e = estimate(&PACE_IMAGE, 6, Some(6), 10_000, None, 10_000);
+        assert!(e.permille < 1000 && e.left.is_some(), "{e:?}");
+        // A step past the end, or nothing running: no panic, nothing made up.
+        let e = estimate(&PACE_IMAGE, 99, Some(99), 1, None, 100);
+        assert_eq!(
+            e,
+            Estimate {
+                permille: 1000,
+                left: None
+            }
+        );
+        // Online, the download is the long part.
+        let on = estimate(&PACE_ONLINE, 6, Some(6), 0, None, 300);
+        let off = estimate(&PACE_IMAGE, 6, Some(6), 0, None, 300);
+        assert!(on.permille > off.permille, "{on:?} {off:?}");
+    }
+
+    #[test]
+    fn the_time_left_reads_in_whole_minutes() {
+        assert_eq!(fmt_left(5), "under a minute left");
+        assert_eq!(fmt_left(60), "about 1 minute left");
+        assert_eq!(fmt_left(119), "about 1 minute left");
+        assert_eq!(fmt_left(120), "about 2 minutes left");
+        assert_eq!(fmt_left(150), "about 3 minutes left");
+        assert_eq!(fmt_left(600), "about 10 minutes left");
+    }
+
+    #[test]
+    fn a_step_reporting_how_far_it_is_moves_the_bar_and_shows_the_time_left() {
+        let mut a = App::new(Vec::new(), Vec::new());
+        a.screen = Screen::Installing;
+        for i in 0..6 {
+            a.event(&Event::Start(i, steps::STEPS[i]));
+            a.event(&Event::Done(i));
+        }
+        a.event(&Event::Start(6, steps::STEPS[6]));
+        a.event(&Event::Progress(3, 4));
+        assert_eq!(a.part, Some((3, 4)));
+        // A new step forgets the last one's part.
+        a.event(&Event::Done(6));
+        a.event(&Event::Start(7, steps::STEPS[7]));
+        assert_eq!(a.part, None);
+        a.outcome = Some(Ok(()));
+        assert_eq!(
+            a.estimate(),
+            Estimate {
+                permille: 1000,
+                left: None
+            }
+        );
     }
 }

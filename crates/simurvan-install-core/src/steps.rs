@@ -59,6 +59,9 @@ pub enum Event {
     /// line that command printed, a file it writes): the installer's
     /// details view. Never written to the journal.
     Detail(String),
+    /// How far the current step is, done of total in the step's own unit
+    /// (bytes copied): the installer's bar and time left. Never journaled.
+    Progress(u64, u64),
 }
 
 /// Packages installed besides `installer/packages/base.txt`.
@@ -313,8 +316,13 @@ fn unpack<E: Exec>(
             &format!("{mnt}/boot"),
         ],
     )?;
+    let all: u64 = f.shared.iter().map(|s| s.size).sum();
+    let mut sent = 0u64;
+    let mut sizes = f.shared.iter().map(|s| s.size);
     let bytes = crate::image::copy_shared(&m.root, &m.path(mnt), &f.shared, &mut |p| {
         progress(Event::Detail(format!("/{p}")));
+        progress(Event::Progress(sent, all));
+        sent += sizes.next().unwrap_or(0);
     })
     .map_err(|message| Error::Step {
         step: STEPS[6],

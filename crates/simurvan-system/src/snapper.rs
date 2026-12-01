@@ -156,6 +156,20 @@ pub fn parse_list(json: &str) -> Result<Vec<Snapshot>, Error> {
         .collect())
 }
 
+/// The description of the snapshot the installer takes of `/` once the new
+/// system is verified: the system as installed, never cleaned up
+/// (no cleanup algorithm), what `simurvan rollback --factory` goes back to.
+pub const FACTORY: &str = "Simurvan as installed";
+
+/// The newest snapshot of the system as installed.
+pub fn factory(snaps: &[Snapshot]) -> Option<u32> {
+    snaps
+        .iter()
+        .filter(|s| s.description == FACTORY)
+        .map(|s| s.number)
+        .max()
+}
+
 /// Every snapshot of `/`, oldest first.
 ///
 /// # Errors
@@ -211,5 +225,19 @@ mod tests {
         assert!(!l[2].important);
         assert!(parse_list("not json").is_err());
         assert!(parse_list("{}").is_err());
+    }
+
+    #[test]
+    fn the_factory_snapshot_is_found_by_its_description() {
+        let snaps = parse_list(
+            r#"{"root":[
+            {"number":0,"type":"single","description":"current"},
+            {"number":1,"type":"single","description":"Simurvan as installed","cleanup":""},
+            {"number":2,"type":"pre","description":"simurvan update","cleanup":"number"}
+        ]}"#,
+        )
+        .unwrap_or_default();
+        assert_eq!(factory(&snaps), Some(1));
+        assert_eq!(factory(&snaps[1..]), None);
     }
 }

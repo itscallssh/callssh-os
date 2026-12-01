@@ -179,7 +179,7 @@ pub fn recover(reboot_if_needed: bool) -> ExitCode {
     }
 }
 
-pub fn rollback(number: Option<u32>, list: bool) -> ExitCode {
+pub fn rollback(number: Option<u32>, list: bool, factory: bool) -> ExitCode {
     let m = Machine::system();
     if list {
         return match snapper::list(&m.exec) {
@@ -190,6 +190,21 @@ pub fn rollback(number: Option<u32>, list: bool) -> ExitCode {
             Err(e) => fail(&e),
         };
     }
+    let number = if factory {
+        match snapper::list(&m.exec).map(|s| snapper::factory(&s)) {
+            Ok(Some(n)) => Some(n),
+            Ok(None) => {
+                eprintln!(
+                    "error: there is no snapshot \"{}\" (systems installed before it was taken have none); see `simurvan rollback --list`",
+                    snapper::FACTORY
+                );
+                return ExitCode::from(EXIT_FAILED);
+            }
+            Err(e) => return fail(&e),
+        }
+    } else {
+        number
+    };
     let Some(n) = number else {
         eprintln!("error: give a snapshot number, or --list");
         return ExitCode::from(EXIT_USAGE);

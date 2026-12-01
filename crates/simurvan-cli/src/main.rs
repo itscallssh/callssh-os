@@ -108,11 +108,15 @@ enum Command {
     /// The current system is kept and can be restored. Needs root.
     Rollback {
         /// Snapshot number (see --list).
-        #[arg(required_unless_present = "list")]
+        #[arg(required_unless_present_any = ["list", "factory"])]
         number: Option<u32>,
         /// List the snapshots you can roll back to.
-        #[arg(long, conflicts_with = "number")]
+        #[arg(long, conflicts_with_all = ["number", "factory"])]
         list: bool,
+        /// Back to the system as it was installed (its snapshot "Simurvan
+        /// as installed"); /home and the current system are kept.
+        #[arg(long, conflicts_with = "number")]
+        factory: bool,
     },
     /// Kernel files in /boot (run by a pacman hook; rarely by hand).
     #[command(subcommand, hide = true)]
@@ -242,7 +246,11 @@ fn main() -> ExitCode {
         Command::Update {
             dry_run, yes, file, ..
         } => sys_cmds::update(dry_run, yes, file),
-        Command::Rollback { number, list } => sys_cmds::rollback(number, list),
+        Command::Rollback {
+            number,
+            list,
+            factory,
+        } => sys_cmds::rollback(number, list, factory),
         Command::Boot(BootCmd::Backup) => sys_cmds::boot_backup(),
         Command::Boot(BootCmd::Check) => sys_cmds::boot_check(),
         Command::Boot(BootCmd::LimineUpdate) => sys_cmds::limine_update(),

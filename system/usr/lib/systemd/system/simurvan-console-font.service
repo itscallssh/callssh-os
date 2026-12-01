@@ -1,0 +1,16 @@
+# The console's font, sized for this screen (/usr/lib/simurvan/console-font):
+# before any login prompt or the installer is drawn, after /etc is writable
+# and the kernel's own console setup.
+[Unit]
+Description=Simurvan: console font for this screen
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-vconsole-setup.service local-fs.target
+Before=sysinit.target getty-pre.target getty@tty1.service
+ConditionPathExists=/sys/class/graphics/fb0/virtual_size
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/simurvan/console-font
+
+[Install]
+WantedBy=sysinit.target

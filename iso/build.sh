@@ -324,7 +324,9 @@ R=$WORK/readback
 # Every command the medium and rescue-shell hooks run is in the live
 # initramfs: mkinitcpio's busybox lacks some (run 46669241843: no date, no
 # tr, and the medium search ended before the stick appeared).
-ilist=$(lsinitcpio "$R/arch/boot/x86_64/initramfs-linux.img") || die "cannot list the live initramfs"
+# (bsdtar reads the zstd cpio; lsinitcpio is not on the build host.)
+ilist=$(bsdtar -tf "$R/arch/boot/x86_64/initramfs-linux.img" | sed 's|^\./||') || die "cannot list the live initramfs"
+[[ -n $ilist ]] || die "the live initramfs lists empty"
 for c in sh mount umount mkdir sleep find losetup blkid lsblk mountpoint readlink modprobe dmesg tail cat; do
     grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" || die "the live initramfs has no $c, which hooks/simurvan-medium or simurvan-shell runs"
 done

@@ -178,7 +178,10 @@ impl Plan {
         let a = &self.answers;
         let subvols: Vec<&str> = SUBVOLUMES.iter().map(|(s, _)| *s).collect();
         let fs = if a.encrypt {
-            format!("encrypted (LUKS2), btrfs inside with {}", subvols.join(" "))
+            format!(
+                "encrypted (LUKS2, Argon2id; a recovery key shown at the end), btrfs inside with {}",
+                subvols.join(" ")
+            )
         } else {
             format!("btrfs with {}", subvols.join(" "))
         };

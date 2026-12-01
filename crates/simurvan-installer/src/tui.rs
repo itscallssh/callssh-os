@@ -177,6 +177,8 @@ pub struct App {
     /// A short password the person kept after the warning (its hash, not
     /// the password).
     pub short_ok: Option<u64>,
+    /// The encrypted install's recovery key, shown once on *Done*.
+    pub recovery: Option<String>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
@@ -253,7 +255,8 @@ impl App {
             ways: Vec::new(),
             way: 0,
             how: HowStep::Way,
-            encrypt: 0,
+            // Encrypted unless the person says no (ADR 0027 E).
+            encrypt: 1,
             pass: [String::new(), String::new()],
             pass_field: 0,
             you: [
@@ -267,6 +270,7 @@ impl App {
             model: String::new(),
             host_suggested: "simurvan".into(),
             short_ok: None,
+            recovery: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
             loaded: None,
@@ -1684,9 +1688,12 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     }),
                 ));
                 lines.push(Line::raw(""));
-                for (i, t) in ["No", "Yes: a passphrase opens it at every start (LUKS2)"]
-                    .iter()
-                    .enumerate()
+                for (i, t) in [
+                    "No",
+                    "Yes: a passphrase at every start (LUKS2), plus a recovery key",
+                ]
+                .iter()
+                .enumerate()
                 {
                     lines.push(choice(
                         t,
@@ -1695,7 +1702,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ));
                 }
                 lines.push(hint(
-                    "   A forgotten passphrase cannot be recovered: the data stays locked.",
+                    "   Yes is preselected: a lost laptop then gives nothing away.",
                 ));
             }
             if app.how == HowStep::Passphrase {
@@ -1846,6 +1853,21 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     lines.push(Line::styled(centred(n), Style::default().fg(SUB)));
                 }
                 lines.push(Line::raw(""));
+                if let Some(k) = &app.recovery {
+                    lines.push(Line::styled(
+                        centred("Recovery key: write it down now, it is shown only here"),
+                        Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::styled(
+                        centred(k),
+                        Style::default().fg(FIRUZE).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::styled(
+                        centred("Forgot the passphrase? Type this at its prompt, dashes included."),
+                        Style::default().fg(SUB),
+                    ));
+                    lines.push(Line::raw(""));
+                }
                 let leave = match (&app.closed, app.reboot) {
                     (Some(Err(e)), _) => {
                         lines.push(Line::styled(
@@ -2145,6 +2167,11 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
                 }
                 Err((outcome, closed)) => {
                     log.end(&outcome);
+                    app.recovery = outcome
+                        .is_ok()
+                        .then(|| std::fs::read_to_string(steps::RECOVERY_KEY).ok())
+                        .flatten()
+                        .map(|k| k.trim().to_owned());
                     app.outcome = Some(outcome);
                     app.closed = closed;
                     app.screen = Screen::Done;
@@ -2421,6 +2448,8 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     a.anim = ANIM_FRAMES;
     a.closed = Some(Ok(()));
     shot("9-done", &a)?;
+    a.recovery = Some("123456-234567-345678-456789-567890-678901-789012-890123".into());
+    shot("9-done-recovery-key", &a)?;
     Ok(())
 }
 
@@ -3266,5 +3295,23 @@ mod tests {
         };
         let _ = a.key(key(KeyCode::Enter));
         assert!(!a.error.as_deref().is_some_and(|e| e.contains("battery")));
+    }
+
+    #[test]
+    fn done_shows_the_recovery_key_only_after_a_good_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        a.recovery = Some("111111-222222-333333-444444-555555-666666-777777-888888".into());
+        // The installer's 1280x800 console is 160 columns; 100 still fits.
+        let text = render_text(&a, 100, 40);
+        assert!(text.contains("Recovery key: write it down now"), "{text}");
+        assert!(text.contains("Forgot the passphrase? Type this at its prompt, dashes included."));
+        assert!(text.contains("111111-222222-333333-444444-555555-666666-777777-888888"));
+        a.recovery = None;
+        assert!(!render_text(&a, 120, 40).contains("Recovery key"));
     }
 }

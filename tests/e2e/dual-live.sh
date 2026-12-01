@@ -34,6 +34,22 @@ fi
 # The test's service into the installed, encrypted system.
 pass=$(sed -n 's/^PASSPHRASE=//p' /root/answers)
 root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
+# The recovery key (ADR 0027 E): 8 groups of 6 digits, a second key slot,
+# never in the install's journal or log.
+rk=$(cat /run/simurvan/recovery-key 2>/dev/null)
+if [[ $rk =~ ^[0-9]{6}(-[0-9]{6}){7}$ ]] &&
+    printf '%s' "$rk" | cryptsetup open --test-passphrase --key-file - "$root" &&
+    [[ $(cryptsetup luksDump "$root" | grep -cE '^ +[0-9]+: luks2') -ge 2 ]] &&
+    ! grep -rqF -- "$rk" /run/simurvan/install.log /run/simurvan/*.journal /var/log/simurvan 2>/dev/null; then
+    say "PASS the recovery key opens the encrypted root and is in no log"
+else
+    say "FAIL the recovery key: '${rk:0:7}...' $(cryptsetup luksDump "$root" 2>&1 | grep -E 'luks2|pbkdf' | tr '\n' ' ')"
+fi
+if cryptsetup luksDump "$root" | grep -qE 'PBKDF: +argon2id'; then
+    say "PASS the passphrase's key slot uses Argon2id"
+else
+    say "FAIL no Argon2id key slot: $(cryptsetup luksDump "$root" | grep PBKDF | tr '\n' ' ')"
+fi
 if ! printf '%s' "$pass" | cryptsetup open --key-file - "$root" simurvan-e2e ||
     ! mount -o subvol=@ /dev/mapper/simurvan-e2e /mnt || ! mount -o subvol=@log /dev/mapper/simurvan-e2e /mnt/var/log; then
     say "FAIL open and mount the installed system ($root)"

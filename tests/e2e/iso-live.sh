@@ -248,8 +248,8 @@ tui "E2E-LAYOUT de" 0
 tui "E2E-KEYS {ret}"
 # The disk of the cut-off run: its Simurvan partitions count as free space,
 # offered first; the whole disk ({down}) is what this run installs on. No
-# encryption here (the dual-boot run encrypts).
-tui "E2E-KEYS {ret}{down}{ret}{ret}"
+# encryption here (the dual-boot run encrypts): Yes is preselected, so {up}.
+tui "E2E-KEYS {ret}{down}{ret}{up}{ret}"
 tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
 tui "E2E-KEYS utc{ret}" 3
 tui "E2E-KEYS /dev/vda" 3

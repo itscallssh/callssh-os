@@ -151,6 +151,12 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     finish(&m)?;
+    if let Ok(k) = std::fs::read_to_string(steps::RECOVERY_KEY) {
+        println!(
+            " ok Recovery key (write it down; it opens the disk if the passphrase is forgotten): {}",
+            k.trim()
+        );
+    }
     println!(
         " ok Simurvan is installed. Remove the USB stick (in the VM: eject the ISO) and reboot."
     );

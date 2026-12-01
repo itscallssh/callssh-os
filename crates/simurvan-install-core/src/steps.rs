@@ -106,6 +106,39 @@ pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.sho
 /// The name the encrypted root is opened as (ADR 0024).
 pub const MAPPER: &str = "simurvan";
 
+/// The recovery key of the install just made (encrypted installs only),
+/// on the live system's tmpfs: the installer shows it once, at the end; it
+/// is never journaled, logged or written to the new system.
+pub const RECOVERY_KEY: &str = "/run/simurvan/recovery-key";
+
+/// A recovery key: 8 groups of 6 digits (about 159 bits), typed at the
+/// passphrase prompt exactly as shown, dashes included.
+///
+/// # Errors
+///
+/// Says why the kernel's random numbers could not be read.
+pub fn new_recovery_key() -> Result<String, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    let mut digits = String::with_capacity(48);
+    let mut buf = [0u8; 64];
+    while digits.len() < 48 {
+        f.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        // 250 = 25 * 10: no digit more likely than another.
+        for b in buf.iter().filter(|b| **b < 250) {
+            if digits.len() < 48 {
+                digits.push(char::from(b'0' + b % 10));
+            }
+        }
+    }
+    Ok(digits
+        .as_bytes()
+        .chunks(6)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("-"))
+}
+
 /// The initramfs (ADR 0023 decision 5, ADR 0024 decision 4): mkinitcpio's
 /// systemd-based default with Plymouth, and `sd-encrypt` for an encrypted
 /// root. Written as a drop-in, so the package's own mkinitcpio.conf stays.
@@ -703,6 +736,8 @@ fn install_steps<E: Exec>(
 
     // 0. The snapshot's servers, from the simurvan-snapshot package on the ISO.
     begin(0, progress);
+    // A recovery key shown at the end belongs to this install only.
+    let _ = std::fs::remove_file(m.path(RECOVERY_KEY));
     let snap = iso_pkg(m, env, "simurvan-snapshot-")?;
     let list = run(
         m,
@@ -873,6 +908,8 @@ fn install_steps<E: Exec>(
                 "--type",
                 "luks2",
                 "--batch-mode",
+                "--pbkdf",
+                "argon2id",
                 "--label",
                 ROOT_NAME,
                 "--key-file",
@@ -880,6 +917,37 @@ fn install_steps<E: Exec>(
                 &root,
             ],
         )
+        .and_then(|_| {
+            // A second key slot for the recovery key. It has ~159 bits of
+            // its own, so a quick PBKDF2 is enough and opening with it
+            // does not wait seconds.
+            let rk = new_recovery_key().map_err(|e| Error::Step {
+                step: STEPS[3],
+                message: format!("no recovery key: {e}"),
+            })?;
+            let shown = m.path(RECOVERY_KEY);
+            write_secret(&shown, &rk).map_err(|e| Error::Step {
+                step: STEPS[3],
+                message: e,
+            })?;
+            run(
+                m,
+                STEPS[3],
+                "cryptsetup",
+                &[
+                    "luksAddKey",
+                    "--batch-mode",
+                    "--pbkdf",
+                    "pbkdf2",
+                    "--iter-time",
+                    "200",
+                    "--key-file",
+                    &k,
+                    &root,
+                    &shown.to_string_lossy(),
+                ],
+            )
+        })
         .and_then(|_| {
             run(
                 m,
@@ -1753,6 +1821,18 @@ mod install_tests {
     }
 
     #[test]
+    fn recovery_keys_are_eight_groups_of_six_digits_and_differ() {
+        let a = new_recovery_key().unwrap_or_default();
+        let b = new_recovery_key().unwrap_or_default();
+        assert_eq!(a.len(), 55);
+        assert_ne!(a, b);
+        assert!(
+            a.split('-')
+                .all(|g| g.len() == 6 && g.bytes().all(|x| x.is_ascii_digit()))
+        );
+    }
+
+    #[test]
     fn old_volumes_on_the_disk_are_stopped_innermost_first() {
         let list = "disk /dev/vdb\npart /dev/vdb1\ncrypt /dev/mapper/old\nlvm /dev/mapper/vg-root\nlvm /dev/mapper/vg-swap\n";
         let m = Machine {
@@ -2250,8 +2330,30 @@ mod install_tests {
         // LUKS2 from a key file that is gone afterwards; btrfs inside.
         assert!(
             seen.iter().any(|c| c.starts_with(
-                "cryptsetup luksFormat --type luks2 --batch-mode --label Simurvan --key-file "
+                "cryptsetup luksFormat --type luks2 --batch-mode --pbkdf argon2id --label Simurvan --key-file "
             ) && c.ends_with("/tmp/simurvan-install/luks-key /dev/nvme0n1p6"))
+        );
+        // The recovery key: a second slot, from a file only the live
+        // system's tmpfs holds, never on a command line.
+        assert!(
+            seen.iter().any(|c| c.starts_with(
+                "cryptsetup luksAddKey --batch-mode --pbkdf pbkdf2 --iter-time 200 --key-file "
+            ) && c.ends_with(
+                &("/dev/nvme0n1p6 ".to_owned()
+                    + &t.path().join("run/simurvan/recovery-key").to_string_lossy())
+            )),
+            "{seen:?}"
+        );
+        let rk =
+            std::fs::read_to_string(t.path().join("run/simurvan/recovery-key")).unwrap_or_default();
+        assert_eq!(rk.len(), 8 * 6 + 7, "{rk}");
+        assert!(
+            rk.split('-')
+                .all(|g| g.len() == 6 && g.bytes().all(|b| b.is_ascii_digit()))
+        );
+        assert!(
+            !seen.iter().any(|c| c.contains(&rk)),
+            "the recovery key reached a command line"
         );
         assert!(
             seen.iter()

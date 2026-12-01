@@ -189,3 +189,16 @@ at the next Enter (the unattended install refuses the same way). A
 partition with a BitLocker signature is named on *Look again*: next to it,
 how to suspend protection or keep the recovery key at hand; erasing it, that
 its files are gone for good.
+
+## Encryption by default, with a recovery key
+
+*How* preselects encryption (ADR 0027 E); No is one key away. The
+passphrase's key slot is LUKS2 with Argon2id, calibrated by cryptsetup on
+this machine. A second key slot holds a recovery key: 8 groups of 6 digits
+(about 159 bits, PBKDF2 since it needs no stretching), made from
+`/dev/urandom`, written only to `/run/simurvan/recovery-key` on the live
+system's tmpfs and passed to cryptsetup as a file, never on a command line,
+in the journal, or in the install log. *Done* shows it once with how to use
+it (typed at the passphrase prompt, dashes included); the unattended
+install prints it. The dual-boot E2E opens the root with it, checks two key
+slots and Argon2id, and checks no log holds it.

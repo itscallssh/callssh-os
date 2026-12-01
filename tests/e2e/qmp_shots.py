@@ -39,7 +39,7 @@ MAX_FRAMES = 400
 QCODES = {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
 QCODES.update({"-": "minus", ".": "dot", " ": "spc", "_": None, "/": "slash", "=": "equal", ",": "comma"})
 # Characters typed with Shift on a US keyboard.
-SHIFTED = {":": "semicolon"}
+SHIFTED = {":": "semicolon", ">": "dot"}
 NAMED = {"ret": "ret", "esc": "esc", "up": "up", "down": "down", "tab": "tab", "bksp": "backspace", "end": "end"}
 
 

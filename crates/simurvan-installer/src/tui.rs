@@ -78,6 +78,39 @@ pub enum Screen {
 }
 
 /// What is typed on *You* (ADR 0024 decision 1: typing only for these).
+/// `text` as a QR code in half blocks, two modules a cell, with the
+/// standard quiet zone of 4: light modules are drawn (the console is dark), so a phone
+/// reads dark on light. Empty when it does not fit a QR code.
+fn qr_rows(text: &str) -> Vec<String> {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) else {
+        return Vec::new();
+    };
+    let w = code.width();
+    let colors = code.to_colors();
+    let quiet = 4;
+    let n = w + 2 * quiet;
+    let light = |x: usize, y: usize| {
+        x < quiet
+            || y < quiet
+            || x >= w + quiet
+            || y >= w + quiet
+            || colors[(y - quiet) * w + (x - quiet)] == qrcode::Color::Light
+    };
+    (0..n)
+        .step_by(2)
+        .map(|y| {
+            (0..n)
+                .map(|x| match (light(x, y), y + 1 < n && light(x, y + 1)) {
+                    (true, true) => '\u{2588}',
+                    (true, false) => '\u{2580}',
+                    (false, true) => '\u{2584}',
+                    (false, false) => ' ',
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Passwords shorter than this are warned about once.
 const SHORT_PASSWORD: usize = 8;
 
@@ -1867,6 +1900,15 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                         Style::default().fg(SUB),
                     ));
                     lines.push(Line::raw(""));
+                    // The same key as a QR code a phone can keep, when the
+                    // screen has room for it and the line under it.
+                    let qr = qr_rows(k);
+                    if !qr.is_empty() && usize::from(inner.height) >= lines.len() + qr.len() + 6 {
+                        for r in &qr {
+                            lines.push(Line::styled(centred(r), Style::default().fg(TEXT)));
+                        }
+                        lines.push(Line::raw(""));
+                    }
                 }
                 let leave = match (&app.closed, app.reboot) {
                     (Some(Err(e)), _) => {
@@ -3313,5 +3355,59 @@ mod tests {
         assert!(text.contains("111111-222222-333333-444444-555555-666666-777777-888888"));
         a.recovery = None;
         assert!(!render_text(&a, 120, 40).contains("Recovery key"));
+    }
+
+    #[test]
+    fn the_recovery_key_qr_code_is_half_blocks_with_a_quiet_zone() {
+        let k = "111111-222222-333333-444444-555555-666666-777777-888888";
+        let rows = qr_rows(k);
+        // Version 3 (29 modules) + 2 x 4 quiet: 37 wide, 19 rows.
+        assert_eq!(rows.len(), 19);
+        assert!(rows.iter().all(|r| r.chars().count() == 37));
+        // The quiet zone is light all round: full blocks on top.
+        assert!(rows[0].chars().all(|c| c == '\u{2588}'));
+        assert!(
+            rows[..16]
+                .iter()
+                .all(|r| r.starts_with("\u{2588}") && r.ends_with('\u{2588}'))
+        );
+        assert!(rows[18].chars().all(|c| c == '\u{2580}'));
+        // What a phone sees: each cell back to two modules, light drawn,
+        // 4 pixels a module; it decodes to the key.
+        let n = 37;
+        let px = 4;
+        let mut light = vec![vec![false; n]; n];
+        for (i, r) in rows.iter().enumerate() {
+            for (x, c) in r.chars().enumerate() {
+                let (top, bottom) = match c {
+                    '\u{2588}' => (true, true),
+                    '\u{2580}' => (true, false),
+                    '\u{2584}' => (false, true),
+                    _ => (false, false),
+                };
+                light[2 * i][x] = top;
+                if 2 * i + 1 < n {
+                    light[2 * i + 1][x] = bottom;
+                }
+            }
+        }
+        let mut img = rqrr::PreparedImage::prepare_from_greyscale(n * px, n * px, |x, y| {
+            if light[y / px][x / px] { 255 } else { 0 }
+        });
+        let grids = img.detect_grids();
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].decode().map(|(_, s)| s).ok().as_deref(), Some(k));
+        // On a tall screen it is shown; on a short one only the text.
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        a.recovery = Some(k.into());
+        // The installer's console: 1280x800 in the 16 px font.
+        assert!(render_text(&a, 160, 50).contains(&rows[5]));
+        let short = render_text(&a, 160, 30);
+        assert!(short.contains(k) && !short.contains(&rows[5]), "{short}");
     }
 }

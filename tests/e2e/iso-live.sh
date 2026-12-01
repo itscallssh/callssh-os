@@ -133,7 +133,7 @@ tui "E2E-KEYS walkthrough{ret}walkthrough"
 tui "E2E-SHOT installer-3-how" 3
 tui "E2E-KEYS {ret}"
 # You: the name suggests the user name.
-tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}pw{ret}"
+tui "E2E-KEYS Saman Shirdel{ret}{ret}pw{ret}{ret}pw{ret}"
 tui "E2E-SHOT installer-4-you" 3
 tui "E2E-KEYS {ret}"
 # Time zone: typing iran finds Tehran.
@@ -166,6 +166,23 @@ else
     say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
 
+# An old system left on the disk (gap 9 of the installer comparison): LVM
+# inside an unlocked LUKS container, active and not mounted. The disk is
+# offered (not refused as before); the erase below stops both, innermost
+# first, then wipes their signatures.
+old_ok=0
+if sgdisk -n 1:0:0 -t 1:8309 /dev/vda >/dev/null && partprobe /dev/vda && udevadm settle &&
+    printf 'old-secret' | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file - /dev/vda1 &&
+    printf 'old-secret' | cryptsetup open --key-file - /dev/vda1 old-e2e &&
+    pvcreate -q /dev/mapper/old-e2e && vgcreate -q oldvg /dev/mapper/old-e2e &&
+    lvcreate -q -y -n root -l 100%FREE oldvg && udevadm settle &&
+    lsblk -n -o TYPE /dev/vda | grep -qx lvm; then
+    old_ok=1
+    say "PASS an old LVM-on-LUKS system is active on /dev/vda: $(lsblk -n -l -o NAME,TYPE /dev/vda | tr '\n' ' ')"
+else
+    say "FAIL setting up an old LVM-on-LUKS system on /dev/vda: $(lsblk -n -l -o NAME,TYPE /dev/vda 2>&1 | tr '\n' ' ')"
+fi
+
 # An install cut off half way (ADR 0022): stopped while pacstrap installs
 # the base system, mounts and pacstrap's gpg-agent left behind. The next
 # run must release them, offer the disk again and install from scratch.
@@ -178,6 +195,12 @@ pkill -KILL -f '^/usr/local/bin/simurvan-installer'; pkill -KILL -x pacstrap; pk
 wait "$first" 2>/dev/null
 if grep -q '\[7/12\] Install the base system' /root/first.log && ! grep -q 'Simurvan is installed' /root/first.log && findmnt /mnt >/dev/null; then
     say "PASS a first install was cut off during the base system, its mounts left behind"
+    if ((old_ok)) && ! dmsetup ls 2>/dev/null | grep -qE '^(old-e2e|oldvg-root)\b' &&
+        ! lsblk -n -o TYPE /dev/vda | grep -qE '^(lvm|crypt)$'; then
+        say "PASS the erase stopped the old LVM volume and LUKS container on /dev/vda"
+    else
+        say "FAIL the old volumes on /dev/vda: $(dmsetup ls 2>&1 | tr '\n' ' ') $(lsblk -n -l -o NAME,TYPE /dev/vda | tr '\n' ' ')"
+    fi
 else
     say "FAIL cutting off the first install: $(tail -n 3 /root/first.log | tr '\n' ' ')"
 fi
@@ -225,14 +248,38 @@ tui "E2E-LAYOUT de" 0
 tui "E2E-KEYS {ret}"
 # The disk of the cut-off run: its Simurvan partitions count as free space,
 # offered first; the whole disk ({down}) is what this run installs on. No
-# encryption here (the dual-boot run encrypts).
-tui "E2E-KEYS {ret}{down}{ret}{ret}"
-tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
+# encryption here (the dual-boot run encrypts): Yes is preselected, so {up}.
+tui "E2E-KEYS {ret}{down}{ret}{up}{ret}"
+tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}{bksp}$host{ret}"
 tui "E2E-KEYS utc{ret}" 3
 tui "E2E-KEYS /dev/vda" 3
 tui "E2E-SHOT installer-7-look-again-confirmed" 2
+# A run that stops half way, then R (step 3 of the installer work): genfstab
+# is taken away, so the install stops at the end of the base system, after
+# the disk was erased, the image unpacked and everything mounted. The
+# failure screen names the full log; R runs the same plan again from its
+# first step (which releases the mounts), with genfstab back.
+mv /usr/bin/genfstab /usr/bin/genfstab.e2e-off
 tui "E2E-KEYS {ret}"
-tui "E2E-SHOT installer-8-installing" 25
+for _ in $(seq 1 900); do
+    grep -q '^\[ *[0-9]*s\] === stopped' /run/simurvan/install.log 2>/dev/null && break
+    pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break
+    sleep 1
+done
+mv /usr/bin/genfstab.e2e-off /usr/bin/genfstab
+tui "E2E-SHOT installer-9-stopped-once" 3
+lines=$(grep -c '^\[ *[0-9]*s\]       \./\|^\[ *[0-9]*s\]       /' /run/simurvan/install.log 2>/dev/null || true)
+if grep -q '=== stopped: .*genfstab' /run/simurvan/install.log 2>/dev/null &&
+    pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null && ((${lines:-0} > 400)) &&
+    ! grep -qP '[\x00-\x08\x0b-\x1f\x7f]' /run/simurvan/install.log; then
+    say "PASS a stopped install: the full log ($lines file lines, no control characters) names genfstab, the installer waits"
+else
+    say "FAIL a stopped install: $(grep -m3 '===' /run/simurvan/install.log 2>&1 | tr '\n' ' ') lines=$lines"
+    tui_postmortem /root/tui-2.err
+fi
+tui "E2E-KEYS r"
+# The install time counts the run that finished.
+t0=$(date +%s)
 # Enter opens the details (each command, each file written) and Enter
 # closes them again; only while the install still runs, so no Enter
 # reaches Done (where Enter restarts the machine).

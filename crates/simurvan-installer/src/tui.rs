@@ -78,6 +78,49 @@ pub enum Screen {
 }
 
 /// What is typed on *You* (ADR 0024 decision 1: typing only for these).
+/// `text` as a QR code in half blocks, two modules a cell, with the
+/// standard quiet zone of 4: light modules are drawn (the console is dark), so a phone
+/// reads dark on light. Empty when it does not fit a QR code.
+fn qr_rows(text: &str) -> Vec<String> {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) else {
+        return Vec::new();
+    };
+    let w = code.width();
+    let colors = code.to_colors();
+    let quiet = 4;
+    let n = w + 2 * quiet;
+    let light = |x: usize, y: usize| {
+        x < quiet
+            || y < quiet
+            || x >= w + quiet
+            || y >= w + quiet
+            || colors[(y - quiet) * w + (x - quiet)] == qrcode::Color::Light
+    };
+    (0..n)
+        .step_by(2)
+        .map(|y| {
+            (0..n)
+                .map(|x| match (light(x, y), y + 1 < n && light(x, y + 1)) {
+                    (true, true) => '\u{2588}',
+                    (true, false) => '\u{2580}',
+                    (false, true) => '\u{2584}',
+                    (false, false) => ' ',
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Passwords shorter than this are warned about once.
+const SHORT_PASSWORD: usize = 8;
+
+fn hash_of(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 const YOU: [&str; 5] = [
     "Your name",
     "User name",
@@ -159,9 +202,22 @@ pub struct App {
     pub pass_field: usize,
     pub you: [String; 5],
     pub you_field: usize,
+    /// The computer's model (DMI) for the suggested host name.
+    pub model: String,
+    /// The host name last suggested: while the field still holds it, it
+    /// follows the user name; once typed, it stays.
+    pub host_suggested: String,
+    /// A short password the person kept after the warning (its hash, not
+    /// the password).
+    pub short_ok: Option<u64>,
+    /// The encrypted install's recovery key, shown once on *Done*.
+    pub recovery: Option<String>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
+    /// Reads the machine's power when the install is confirmed (tests
+    /// replace it).
+    pub power: fn() -> Option<hardware::Power>,
     /// The keymap last loaded on this console.
     pub loaded: Option<String>,
     pub zones: Vec<Zone>,
@@ -192,6 +248,9 @@ pub struct App {
     /// An install confirmed while the medium was still being checked: it
     /// begins on a good verdict and is dropped on any other.
     pub pending: Option<simurvan_install_core::plan::Confirmed>,
+    /// The plan the running (or stopped) install took: a stopped install
+    /// runs it again on R, without asking every question again.
+    pub ran: Option<simurvan_install_core::plan::Confirmed>,
     /// The hardware report (ADR 0025 decision 3).
     pub hardware: Report,
     /// *Installing*: Enter shows and hides what each step is doing, line
@@ -229,7 +288,8 @@ impl App {
             ways: Vec::new(),
             way: 0,
             how: HowStep::Way,
-            encrypt: 0,
+            // Encrypted unless the person says no (ADR 0027 E).
+            encrypt: 1,
             pass: [String::new(), String::new()],
             pass_field: 0,
             you: [
@@ -240,7 +300,12 @@ impl App {
                 "simurvan".into(),
             ],
             you_field: 0,
+            model: String::new(),
+            host_suggested: "simurvan".into(),
+            short_ok: None,
+            recovery: None,
             loadkeys: |_| Ok(()),
+            power: || hardware::power(Path::new("/")),
             loaded: None,
             closed: None,
             zones: Vec::new(),
@@ -260,6 +325,7 @@ impl App {
             reboot: true,
             medium: Verdict::Checking { done: 0, total: 0 },
             pending: None,
+            ran: None,
             hardware: Report::default(),
             details: false,
             log: VecDeque::new(),
@@ -299,6 +365,26 @@ impl App {
             shown: regions::filter_keymaps(&self.maps, ""),
             sel: 0,
         };
+    }
+
+    /// Entering *Region* with nothing searched: the zone the keyboard's
+    /// country means is selected (offline, nothing asked of the network);
+    /// typing searches as before.
+    fn guess_zone(&mut self) {
+        if !self.zone.query.is_empty() {
+            return;
+        }
+        let Some(name) = regions::guess_zone(&self.keymap()) else {
+            return;
+        };
+        if let Some(pos) = self
+            .zone
+            .shown
+            .iter()
+            .position(|&i| self.zones.get(i).is_some_and(|z| z.zone == name))
+        {
+            self.zone.sel = pos;
+        }
     }
 
     fn timezone(&self) -> String {
@@ -344,7 +430,11 @@ impl App {
         let v = &self.you[i];
         match i {
             0 => answers::check_fullname(v),
-            1 => answers::check_username(v),
+            1 => answers::check_username_free(
+                v,
+                &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+                &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+            ),
             2 => answers::check_password(v),
             3 if *v != self.you[2] => Err("the two passwords differ".into()),
             4 => answers::check_hostname(v),
@@ -533,10 +623,27 @@ impl App {
                 KeyCode::Enter => {
                     if let Err(e) = self.check_you(self.you_field) {
                         self.error = Some(format!("{}: {e}", YOU[self.you_field]));
+                    } else if self.you_field == 2
+                        && self.you[2].chars().count() < SHORT_PASSWORD
+                        && self.short_ok != Some(hash_of(&self.you[2]))
+                    {
+                        // Short is allowed (it is their computer), but said
+                        // once: a second Enter keeps it.
+                        self.short_ok = Some(hash_of(&self.you[2]));
+                        self.error = Some(format!(
+                            "Password: under {SHORT_PASSWORD} characters is easy to guess. Enter again keeps it."
+                        ));
                     } else {
                         // The user name follows the name until it is typed.
                         if self.you_field == 0 && self.you[1].is_empty() {
                             self.you[1] = answers::suggest_username(&self.you[0]);
+                        }
+                        // The host name follows the user name and the
+                        // computer's model until it is typed.
+                        if self.you_field <= 1 && self.you[4] == self.host_suggested {
+                            self.host_suggested =
+                                answers::suggest_hostname(&self.you[1], &self.model);
+                            self.you[4].clone_from(&self.host_suggested);
                         }
                         if self.you_field + 1 < YOU.len() {
                             self.you_field += 1;
@@ -548,6 +655,7 @@ impl App {
                         } else {
                             self.screen = Screen::Region;
                             self.error = None;
+                            self.guess_zone();
                         }
                     }
                 }
@@ -576,6 +684,15 @@ impl App {
                 }
                 KeyCode::Enter => {
                     let plan = self.plan.clone()?;
+                    // Read now, not at the start: plugging the charger in
+                    // and pressing Enter again is the way on.
+                    if let Some(p) = (self.power)().filter(|p| p.too_low()) {
+                        self.error = Some(format!(
+                            "The battery is at {}%: plug in the charger, then press Enter again. A laptop that dies half way leaves a disk that starts nothing.",
+                            p.percent.unwrap_or(0)
+                        ));
+                        return None;
+                    }
                     match plan.confirm(&self.typed) {
                         // ADR 0025: only from a medium that proved itself.
                         Ok(c) if self.medium.allows_install() => {
@@ -597,6 +714,12 @@ impl App {
                 if k.code == KeyCode::Enter {
                     self.details = !self.details;
                 }
+            }
+            Screen::Done
+                if matches!(self.outcome, Some(Err(_)))
+                    && matches!(k.code, KeyCode::Char('r' | 'R')) =>
+            {
+                return self.again();
             }
             Screen::Done => {
                 if !self.anim_over() {
@@ -736,6 +859,30 @@ impl App {
     /// What a stopped install changed on the disk, in words (ADR 0023
     /// decision 8): before the partition step nothing; a free-space
     /// install never touched the other partitions.
+    /// R on a stopped install: the same plan from its first step, the
+    /// screen as it was when it began. Step 1 releases what the stopped run
+    /// left mounted or open and removes an unfinished free-space install
+    /// (ADR 0023), so running it again is the documented way back.
+    pub fn again(&mut self) -> Option<simurvan_install_core::plan::Confirmed> {
+        let c = self.ran.clone()?;
+        self.screen = Screen::Installing;
+        self.step = None;
+        self.done_steps = 0;
+        self.notes.clear();
+        self.outcome = None;
+        self.closed = None;
+        self.details = false;
+        self.log.clear();
+        self.step_files = 0;
+        self.step_seen = 0;
+        self.began = None;
+        self.step_began = None;
+        self.part = None;
+        self.took = vec![None; steps::STEPS.len()];
+        self.anim = 0;
+        Some(c)
+    }
+
     pub fn what_changed(&self) -> &'static str {
         let free = self
             .plan
@@ -1353,7 +1500,17 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
                 app.what_changed().to_owned(),
                 Style::default().fg(SUB),
             ));
-            lines.push(hint("Press Enter to leave the installer."));
+            lines.push(Line::styled(
+                format!("Everything it did, line by line: {INSTALL_LOG}"),
+                Style::default().fg(SUB),
+            ));
+            if app.ran.is_some() {
+                lines.push(hint(
+                    "Press R to run the same install again, or Enter to leave the installer.",
+                ));
+            } else {
+                lines.push(hint("Press Enter to leave the installer."));
+            }
         }
         _ if app.details => lines.push(hint("Enter hides the details.")),
         _ => lines.push(hint("Enter shows what each step is doing, line by line.")),
@@ -1510,6 +1667,16 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                         Style::default().fg(FIRUZE),
                     ));
                 }
+                for h in &d.held {
+                    lines.push(Line::styled(
+                        format!(
+                            "      {} {} is active: erasing this disk stops it",
+                            h.what(),
+                            h.path
+                        ),
+                        Style::default().fg(WARN),
+                    ));
+                }
             }
             if app.disks.is_empty() {
                 lines.push(Line::styled(
@@ -1554,9 +1721,12 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     }),
                 ));
                 lines.push(Line::raw(""));
-                for (i, t) in ["No", "Yes: a passphrase opens it at every start (LUKS2)"]
-                    .iter()
-                    .enumerate()
+                for (i, t) in [
+                    "No",
+                    "Yes: a passphrase at every start (LUKS2), plus a recovery key",
+                ]
+                .iter()
+                .enumerate()
                 {
                     lines.push(choice(
                         t,
@@ -1565,7 +1735,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ));
                 }
                 lines.push(hint(
-                    "   A forgotten passphrase cannot be recovered: the data stays locked.",
+                    "   Yes is preselected: a lost laptop then gives nothing away.",
                 ));
             }
             if app.how == HowStep::Passphrase {
@@ -1662,6 +1832,13 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     ));
                 }
                 lines.push(Line::raw(""));
+                for w in p.warnings() {
+                    lines.push(Line::styled(
+                        format!("! {w}"),
+                        Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::raw(""));
+                }
                 if app.pending.is_some() {
                     lines.push(Line::styled(
                         format!(
@@ -1709,6 +1886,30 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     lines.push(Line::styled(centred(n), Style::default().fg(SUB)));
                 }
                 lines.push(Line::raw(""));
+                if let Some(k) = &app.recovery {
+                    lines.push(Line::styled(
+                        centred("Recovery key: write it down now, it is shown only here"),
+                        Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::styled(
+                        centred(k),
+                        Style::default().fg(FIRUZE).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::styled(
+                        centred("Forgot the passphrase? Type this at its prompt, dashes included."),
+                        Style::default().fg(SUB),
+                    ));
+                    lines.push(Line::raw(""));
+                    // The same key as a QR code a phone can keep, when the
+                    // screen has room for it and the line under it.
+                    let qr = qr_rows(k);
+                    if !qr.is_empty() && usize::from(inner.height) >= lines.len() + qr.len() + 6 {
+                        for r in &qr {
+                            lines.push(Line::styled(centred(r), Style::default().fg(TEXT)));
+                        }
+                        lines.push(Line::raw(""));
+                    }
+                }
                 let leave = match (&app.closed, app.reboot) {
                     (Some(Err(e)), _) => {
                         lines.push(Line::styled(
@@ -1856,6 +2057,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         (Screen::Installing, ..) => "Enter show the details",
         (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
         (Screen::Done, ..) if app.reboot && app.outcome == Some(Ok(())) => "Enter restart",
+        (Screen::Done, ..) if matches!(app.outcome, Some(Err(_))) && app.ran.is_some() => {
+            "R run it again    Enter leave"
+        }
         (Screen::Done, ..) => "Enter finish",
     };
     f.render_widget(
@@ -1919,6 +2123,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let report = hardware::gather(&m, &report_disks(&found, boot.as_deref()))?;
     let mut app = App::new(checks, found);
+    app.model = answers::machine_model(Path::new("/"));
     app.hardware = report;
     app.reboot = reboot;
     app.loadkeys = loadkeys_now;
@@ -1988,15 +2193,27 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
     let (tx, rx) = mpsc::channel::<Result<Event, Finished>>();
     let m = Machine::system();
     let since = std::time::Instant::now();
+    let mut log = InstallLog::new(Path::new(INSTALL_LOG));
     loop {
         if let Some(confirmed) = app.set_medium(medium::observed(&m, since)) {
+            app.ran = Some(confirmed.clone());
+            log.begin();
             start_install(&tx, confirmed);
         }
         term.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                Ok(e) => app.event(&e),
+                Ok(e) => {
+                    log.event(&e);
+                    app.event(&e);
+                }
                 Err((outcome, closed)) => {
+                    log.end(&outcome);
+                    app.recovery = outcome
+                        .is_ok()
+                        .then(|| std::fs::read_to_string(steps::RECOVERY_KEY).ok())
+                        .flatten()
+                        .map(|k| k.trim().to_owned());
                     app.outcome = Some(outcome);
                     app.closed = closed;
                     app.screen = Screen::Done;
@@ -2016,6 +2233,8 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             if let Ev::Key(k) = event::read().map_err(|e| e.to_string())?
                 && let Some(confirmed) = app.key(k)
             {
+                app.ran = Some(confirmed.clone());
+                log.begin();
                 start_install(&tx, confirmed);
             }
         } else {
@@ -2023,6 +2242,71 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             if animating {
                 app.anim += 1;
             }
+        }
+    }
+}
+
+/// Every line of every install run since the live system started, for the
+/// person and for a bug report: the details view keeps only the newest
+/// [`LOG_KEEP`]. In RAM on the live system; never the password's hash (the
+/// steps mask it before it is an event).
+pub const INSTALL_LOG: &str = "/run/simurvan/install.log";
+
+/// [`INSTALL_LOG`], appended to as events arrive. A log that cannot be
+/// written never stops an install: it is only left out.
+pub struct InstallLog {
+    file: Option<std::fs::File>,
+    began: Instant,
+}
+
+impl InstallLog {
+    pub fn new(path: &Path) -> Self {
+        let file = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .and_then(Result::ok)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()
+            });
+        Self {
+            file,
+            began: Instant::now(),
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        use std::io::Write as _;
+        let t = self.began.elapsed().as_secs();
+        if let Some(f) = &mut self.file
+            && writeln!(f, "[{:>4}s] {}", t, printable(text)).is_err()
+        {
+            self.file = None;
+        }
+    }
+
+    pub fn begin(&mut self) {
+        self.began = Instant::now();
+        self.line("=== install begins");
+    }
+
+    pub fn event(&mut self, e: &Event) {
+        match e {
+            Event::Start(i, name) => self.line(&format!("==> [{}] {name}", i + 1)),
+            Event::Done(i) => self.line(&format!(" ok [{}]", i + 1)),
+            Event::Note(n) => self.line(&format!("    {n}")),
+            Event::Detail(d) => self.line(&format!("      {d}")),
+            Event::Progress(..) => {}
+        }
+    }
+
+    pub fn end(&mut self, outcome: &Result<(), String>) {
+        match outcome {
+            Ok(()) => self.line("=== installed"),
+            Err(e) => self.line(&format!("=== stopped: {e}")),
         }
     }
 }
@@ -2107,7 +2391,7 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
             ok("live ISO", "started from the Simurvan ISO"),
             ok("UEFI", "UEFI firmware"),
             ok("x86_64", "this machine is x86_64"),
-            ok("memory", "16012 MiB (2048 MiB needed)"),
+            ok("memory", "16012 MiB usable (2 GiB of RAM needed)"),
         ],
         d,
     );
@@ -2206,6 +2490,8 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     a.anim = ANIM_FRAMES;
     a.closed = Some(Ok(()));
     shot("9-done", &a)?;
+    a.recovery = Some("123456-234567-345678-456789-567890-678901-789012-890123".into());
+    shot("9-done-recovery-key", &a)?;
     Ok(())
 }
 
@@ -2247,6 +2533,23 @@ mod tests {
         for c in s.chars() {
             let _ = app.key(key(KeyCode::Char(c)));
         }
+    }
+    /// A plan confirmed for the test disk, as the Look screen makes one.
+    fn confirmed_plan() -> Option<simurvan_install_core::plan::Confirmed> {
+        let d = disks::parse(
+            r#"{"blockdevices":[
+              {"path":"/dev/vda","type":"disk","size":42949672960,"model":"QEMU HARDDISK","serial":"QM1","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],"children":[]}]}"#,
+            None,
+        )
+        .ok()?;
+        let answers = simurvan_install_core::answers::Answers {
+            disk: "/dev/vda".into(),
+            fullname: "Saman Shirdel".into(),
+            username: "saman".into(),
+            password: "pw".into(),
+            ..Default::default()
+        };
+        Plan::new(&d, answers).ok()?.confirm("/dev/vda").ok()
     }
     fn app(t: &Path) -> App {
         let d = disks::parse(
@@ -2341,6 +2644,13 @@ mod tests {
         let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "pw");
         let _ = a.key(key(KeyCode::Enter));
+        // Short: warned once, kept on a second Enter.
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("easy to guess"))
+        );
+        let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "px");
         let _ = a.key(key(KeyCode::Enter));
         assert!(a.error.as_deref().is_some_and(|e| e.contains("differ")));
@@ -2349,6 +2659,8 @@ mod tests {
         let _ = a.key(key(KeyCode::Enter));
         let _ = a.key(key(KeyCode::Enter));
         assert_eq!(a.screen, Screen::Region, "{:?}", a.error);
+        // The German keyboard already selected Berlin, offline.
+        assert_eq!(a.timezone(), "Europe/Berlin");
         // Typing "iran" puts Tehran first.
         typ(&mut a, "iran");
         assert_eq!(a.timezone(), "Asia/Tehran");
@@ -2887,5 +3199,215 @@ mod tests {
                 left: None
             }
         );
+    }
+
+    #[test]
+    fn a_stopped_install_runs_the_same_plan_again_on_r() {
+        let mut a = App::new(Vec::new(), Vec::new());
+        a.screen = Screen::Done;
+        a.outcome = Some(Err("Install the base system: no space".into()));
+        // No plan kept (never started here): R does nothing, Enter leaves.
+        assert!(a.key(key(KeyCode::Char('r'))).is_none());
+        assert_eq!(a.screen, Screen::Done);
+        assert!(!a.quit);
+        // With the plan it ran: R starts it again from a clean screen.
+        let c = confirmed_plan();
+        assert!(c.is_some(), "no plan for the test disk");
+        let Some(c) = c else { return };
+        a.ran = Some(c.clone());
+        a.done_steps = 6;
+        a.step = Some(6);
+        a.notes.push("x".into());
+        a.log.push_back("y".into());
+        assert_eq!(a.key(key(KeyCode::Char('r'))), Some(c));
+        assert_eq!(a.screen, Screen::Installing);
+        assert_eq!((a.step, a.done_steps, a.outcome.clone()), (None, 0, None));
+        assert!(a.notes.is_empty() && a.log.is_empty());
+        // A finished install never runs again.
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        assert!(a.key(key(KeyCode::Char('r'))).is_none());
+    }
+
+    #[test]
+    fn the_install_log_keeps_every_line_without_control_characters() {
+        let d = tempfile::tempdir();
+        assert!(d.is_ok());
+        let Ok(d) = d else { return };
+        let p = d.path().join("run/simurvan/install.log");
+        let mut l = InstallLog::new(&p);
+        l.begin();
+        l.event(&Event::Start(0, steps::STEPS[0]));
+        for i in 0..(LOG_KEEP + 10) {
+            l.event(&Event::Detail(format!("./f{i}\tx\u{1b}[0m")));
+        }
+        l.event(&Event::Progress(1, 2));
+        l.end(&Err("Partition: sfdisk failed".into()));
+        let t = std::fs::read_to_string(&p).unwrap_or_default();
+        assert!(t.contains("=== install begins"));
+        assert!(t.contains(&format!("./f{} x[0m", LOG_KEEP + 9)), "{t}");
+        assert!(!t.contains('\u{1b}') && !t.contains('\t'));
+        assert!(
+            t.trim_end()
+                .ends_with("=== stopped: Partition: sfdisk failed")
+        );
+        // A log that cannot be written is left out, nothing more.
+        let mut none = InstallLog::new(Path::new("/proc/no/such/install.log"));
+        none.begin();
+    }
+
+    #[test]
+    fn the_host_name_follows_the_user_name_until_it_is_typed() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.model = "XPS 13 9310".into();
+        a.screen = Screen::You;
+        typ(&mut a, "Saman Shirdel");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "saman-xps-13-9310");
+        // A typed user name moves it too.
+        typ(&mut a, "x");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "samanx-xps-13-9310");
+        // Typed by hand: it stays.
+        a.you_field = 4;
+        typ(&mut a, "1");
+        a.you_field = 1;
+        assert!(a.key(key(KeyCode::Backspace)).is_none());
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you[4], "samanx-xps-13-93101");
+    }
+
+    #[test]
+    fn a_short_password_is_warned_about_once_and_kept_on_a_second_enter() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::You;
+        a.you_field = 2;
+        typ(&mut a, "pw");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 2);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("easy to guess"))
+        );
+        let text = render_text(&a, 100, 40);
+        assert!(!text.contains("pw "), "the password is not shown");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 3);
+        // A long one goes on at once.
+        a.you_field = 2;
+        typ(&mut a, "-longer-now");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.you_field, 3);
+    }
+
+    #[test]
+    fn a_low_battery_waits_for_the_charger_at_the_confirmation() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.power = || {
+            Some(hardware::Power {
+                on_ac: false,
+                percent: Some(12),
+            })
+        };
+        a.plan = Plan::new(&a.disks, a.answers()).ok();
+        a.screen = Screen::Look;
+        let target = a
+            .plan
+            .as_ref()
+            .map(|p| p.disk.path.clone())
+            .unwrap_or_default();
+        typ(&mut a, &target);
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.screen, Screen::Look);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("battery is at 12%"))
+        );
+        a.power = || {
+            Some(hardware::Power {
+                on_ac: true,
+                percent: Some(12),
+            })
+        };
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(!a.error.as_deref().is_some_and(|e| e.contains("battery")));
+    }
+
+    #[test]
+    fn done_shows_the_recovery_key_only_after_a_good_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        a.recovery = Some("111111-222222-333333-444444-555555-666666-777777-888888".into());
+        // The installer's 1280x800 console is 160 columns; 100 still fits.
+        let text = render_text(&a, 100, 40);
+        assert!(text.contains("Recovery key: write it down now"), "{text}");
+        assert!(text.contains("Forgot the passphrase? Type this at its prompt, dashes included."));
+        assert!(text.contains("111111-222222-333333-444444-555555-666666-777777-888888"));
+        a.recovery = None;
+        assert!(!render_text(&a, 120, 40).contains("Recovery key"));
+    }
+
+    #[test]
+    fn the_recovery_key_qr_code_is_half_blocks_with_a_quiet_zone() {
+        let k = "111111-222222-333333-444444-555555-666666-777777-888888";
+        let rows = qr_rows(k);
+        // Version 3 (29 modules) + 2 x 4 quiet: 37 wide, 19 rows.
+        assert_eq!(rows.len(), 19);
+        assert!(rows.iter().all(|r| r.chars().count() == 37));
+        // The quiet zone is light all round: full blocks on top.
+        assert!(rows[0].chars().all(|c| c == '\u{2588}'));
+        assert!(
+            rows[..16]
+                .iter()
+                .all(|r| r.starts_with("\u{2588}") && r.ends_with('\u{2588}'))
+        );
+        assert!(rows[18].chars().all(|c| c == '\u{2580}'));
+        // What a phone sees: each cell back to two modules, light drawn,
+        // 4 pixels a module; it decodes to the key.
+        let n = 37;
+        let px = 4;
+        let mut light = vec![vec![false; n]; n];
+        for (i, r) in rows.iter().enumerate() {
+            for (x, c) in r.chars().enumerate() {
+                let (top, bottom) = match c {
+                    '\u{2588}' => (true, true),
+                    '\u{2580}' => (true, false),
+                    '\u{2584}' => (false, true),
+                    _ => (false, false),
+                };
+                light[2 * i][x] = top;
+                if 2 * i + 1 < n {
+                    light[2 * i + 1][x] = bottom;
+                }
+            }
+        }
+        let mut img = rqrr::PreparedImage::prepare_from_greyscale(n * px, n * px, |x, y| {
+            if light[y / px][x / px] { 255 } else { 0 }
+        });
+        let grids = img.detect_grids();
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].decode().map(|(_, s)| s).ok().as_deref(), Some(k));
+        // On a tall screen it is shown; on a short one only the text.
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        a.recovery = Some(k.into());
+        // The installer's console: 1280x800 in the 16 px font.
+        assert!(render_text(&a, 160, 50).contains(&rows[5]));
+        let short = render_text(&a, 160, 30);
+        assert!(short.contains(k) && !short.contains(&rows[5]), "{short}");
     }
 }

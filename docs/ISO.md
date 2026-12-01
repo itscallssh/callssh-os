@@ -145,7 +145,14 @@ text the interface never drew): a tab becomes a space, other control
 characters go.
 Enter opens the details: every command as it starts and every line it
 prints (each file of the image, each package downloaded); Enter closes them.
-A password's hash never shows there (`openssl`'s output is not shown, an
+Every line of every run also goes to `/run/simurvan/install.log` (the
+details view keeps only the newest 400), each with its second, with no
+control characters. A stopped install names that file, says what on the disk
+changed, and offers R: the same plan again from its first step, without the
+questions (step 1 releases what the stopped run left mounted or open and
+removes an unfinished free-space install, ADR 0023). ISO E2E stops a real
+install at the end of the base system (genfstab taken away), checks the log,
+then presses R and installs. A password's hash never shows there (`openssl`'s output is not shown, an
 argument after `-p` is masked). A stopped install shows its last lines
 without asking. The details are not written to the install journal.
 
@@ -158,3 +165,40 @@ virtio-serial port `org.simurvan.install.0` when a VM offers one: the ISO
 end-to-end test decides on those events (`tests/e2e/check_events.py`). The ISO
 end-to-end test drives the interface to its last screen (screenshots in the
 `e2e/iso-<run>` branch, `shots/installer-*.png`), then installs unattended.
+
+## A disk with an old system still active
+
+An old LVM volume, RAID array or unlocked LUKS container on one disk, active
+but not mounted, no longer makes the disk unavailable. *Where* names it in
+amber ("erasing this disk stops it"), free space next to it is not offered,
+and *Look again* lists "Stop ..." before the erase. Step 1 stops them
+innermost first (`dmsetup remove`, `cryptsetup close`, `mdadm --stop`),
+fails naming any that stays active, then wipes each old partition's
+signatures before the disk's. A volume group or array that also uses another
+disk is refused on both, each naming the other: stopping it would break the
+other disk. Mounted volumes and active swap stay refused. ISO E2E builds LVM
+inside an open LUKS container on the test disk and checks the erase stopped
+both.
+
+## Battery and BitLocker
+
+The hardware report has a *power* line on laptops (on the charger, or on
+battery with its charge). On battery under 30%, the typed confirmation does
+not start the install: it asks for the charger and reads the battery again
+at the next Enter (the unattended install refuses the same way). A
+partition with a BitLocker signature is named on *Look again*: next to it,
+how to suspend protection or keep the recovery key at hand; erasing it, that
+its files are gone for good.
+
+## Encryption by default, with a recovery key
+
+*How* preselects encryption (ADR 0027 E); No is one key away. The
+passphrase's key slot is LUKS2 with Argon2id, calibrated by cryptsetup on
+this machine. A second key slot holds a recovery key: 8 groups of 6 digits
+(about 159 bits, PBKDF2 since it needs no stretching), made from
+`/dev/urandom`, written only to `/run/simurvan/recovery-key` on the live
+system's tmpfs and passed to cryptsetup as a file, never on a command line,
+in the journal, or in the install log. *Done* shows it once with how to use
+it (typed at the passphrase prompt, dashes included); the unattended
+install prints it. The dual-boot E2E opens the root with it, checks two key
+slots and Argon2id, and checks no log holds it.

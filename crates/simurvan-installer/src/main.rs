@@ -35,6 +35,9 @@ fn main() -> ExitCode {
         ["--plan", f] => unattended(f, false),
         ["--render", dir] => tui::render_all(std::path::Path::new(dir)),
         ["--medium-check"] => medium_check(),
+        // Build time (iso/make-image.sh): exit 0 when NAME may be chosen as
+        // a user name (the image's own users and groups must not be).
+        ["--check-username", name] => simurvan_install_core::answers::check_username(name),
         // Build time (iso/build.sh, ADR 0027): what the image installs, and
         // the files it leaves to the live root.
         ["--packages", base] => std::fs::read_to_string(base)
@@ -115,6 +118,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     for l in plan.actions() {
         println!("      {l}");
     }
+    for w in plan.warnings() {
+        println!("    ! {w}");
+    }
     println!("    This computer (ADR 0025):");
     for i in &report.items {
         let todo = if i.todo.is_empty() {
@@ -132,6 +138,14 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let c = plan
         .confirm(&erase)
         .map_err(|e| format!("{file}: ERASE: {e}"))?;
+    if let Some(p) =
+        simurvan_install_core::hardware::power(std::path::Path::new("/")).filter(|p| p.too_low())
+    {
+        return Err(format!(
+            "the battery is at {}%: plug in the charger and run this again",
+            p.percent.unwrap_or(0)
+        ));
+    }
     let n = steps::STEPS.len();
     forget_released(&m);
     steps::install(&m, &Env::default(), &c, &mut |e| match e {
@@ -143,6 +157,12 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     finish(&m)?;
+    if let Ok(k) = std::fs::read_to_string(steps::RECOVERY_KEY) {
+        println!(
+            " ok Recovery key (write it down; it opens the disk if the passphrase is forgotten): {}",
+            k.trim()
+        );
+    }
     println!(
         " ok Simurvan is installed. Remove the USB stick (in the VM: eject the ISO) and reboot."
     );

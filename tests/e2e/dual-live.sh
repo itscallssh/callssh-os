@@ -23,6 +23,20 @@ else
     say "FAIL the plan for the free space"
 fi
 
+# BitLocker next to the free space (gap 5): the plan names it and how to
+# keep Windows' key at hand.
+if grep -q '/dev/vda7 is encrypted with BitLocker' <<<"$plan" && grep -q 'Suspend protection' <<<"$plan"; then
+    say "PASS the plan names the BitLocker partition and what to do first"
+else
+    say "FAIL the plan does not name the BitLocker partition"
+fi
+# 2 GiB of RAM (gap 13): the installer's memory check passes.
+if simurvan-installer --plan /root/answers >/dev/null 2>&1 && awk '/MemTotal/ {exit !($2 < 2097152)}' /proc/meminfo; then
+    say "PASS installing with $(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) MiB usable (a 2 GiB machine)"
+else
+    say "FAIL the 2 GiB case: $(grep MemTotal /proc/meminfo)"
+fi
+
 t0=$(date +%s)
 if simurvan-install --answers /root/answers; then
     say "PASS installed into the free space in $(($(date +%s) - t0))s"
@@ -34,6 +48,22 @@ fi
 # The test's service into the installed, encrypted system.
 pass=$(sed -n 's/^PASSPHRASE=//p' /root/answers)
 root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
+# The recovery key (ADR 0027 E): 8 groups of 6 digits, a second key slot,
+# never in the install's journal or log.
+rk=$(cat /run/simurvan/recovery-key 2>/dev/null)
+if [[ $rk =~ ^[0-9]{6}(-[0-9]{6}){7}$ ]] &&
+    printf '%s' "$rk" | cryptsetup open --test-passphrase --key-file - "$root" &&
+    [[ $(cryptsetup luksDump "$root" | grep -cE '^ +[0-9]+: luks2') -ge 2 ]] &&
+    ! grep -rqF -- "$rk" /run/simurvan/install.log /run/simurvan/*.journal /var/log/simurvan 2>/dev/null; then
+    say "PASS the recovery key opens the encrypted root and is in no log"
+else
+    say "FAIL the recovery key: '${rk:0:7}...' $(cryptsetup luksDump "$root" 2>&1 | grep -E 'luks2|pbkdf' | tr '\n' ' ')"
+fi
+if cryptsetup luksDump "$root" | grep -qE 'PBKDF: +argon2id'; then
+    say "PASS the passphrase's key slot uses Argon2id"
+else
+    say "FAIL no Argon2id key slot: $(cryptsetup luksDump "$root" | grep PBKDF | tr '\n' ' ')"
+fi
 if ! printf '%s' "$pass" | cryptsetup open --key-file - "$root" simurvan-e2e ||
     ! mount -o subvol=@ /dev/mapper/simurvan-e2e /mnt || ! mount -o subvol=@log /dev/mapper/simurvan-e2e /mnt/var/log; then
     say "FAIL open and mount the installed system ($root)"

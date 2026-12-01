@@ -154,16 +154,54 @@ impl Plan {
         out
     }
 
+    /// What the person must know before typing the disk's name.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(b) = self.disk.bitlocker() {
+            out.push(if self.erases() {
+                format!(
+                    "{} is encrypted with BitLocker (Windows): erasing it loses its files for good, recovery key or not.",
+                    b.path
+                )
+            } else {
+                format!(
+                    "{} is encrypted with BitLocker (Windows). Before installing, in Windows: Manage BitLocker, Suspend protection; or have its recovery key at hand. Windows may ask for it once the boot order changes.",
+                    b.path
+                )
+            });
+        }
+        out
+    }
+
     /// What will be written, in order.
     pub fn actions(&self) -> Vec<String> {
         let a = &self.answers;
         let subvols: Vec<&str> = SUBVOLUMES.iter().map(|(s, _)| *s).collect();
         let fs = if a.encrypt {
-            format!("encrypted (LUKS2), btrfs inside with {}", subvols.join(" "))
+            format!(
+                "encrypted (LUKS2, Argon2id; a recovery key shown at the end), btrfs inside with {}",
+                subvols.join(" ")
+            )
         } else {
             format!("btrfs with {}", subvols.join(" "))
         };
-        let mut out = match &self.target {
+        let mut out: Vec<String> = match &self.target {
+            Target::Disk => self
+                .disk
+                .held
+                .iter()
+                .rev()
+                .map(|h| {
+                    format!(
+                        "Stop {} {} (its data is erased with the disk)",
+                        h.what(),
+                        h.path
+                    )
+                })
+                .collect(),
+            Target::Free { .. } => Vec::new(),
+        };
+        out.extend(match &self.target {
             Target::Disk => vec![
                 format!(
                     "Erase all of {} and write a new GPT partition table",
@@ -211,7 +249,7 @@ impl Plan {
                 ));
                 v
             }
-        };
+        });
         out.extend([
             "Install Arch Linux as of Simurvan's snapshot day, then Simurvan".into(),
             "Install the Limine boot loader with a fallback to the previous kernel".into(),
@@ -272,6 +310,7 @@ mod tests {
             }],
             refused: None,
             table: None,
+            held: vec![],
         }
     }
     fn answers() -> Answers {
@@ -282,6 +321,46 @@ mod tests {
             erase: "/dev/vda".into(),
             ..Answers::default()
         }
+    }
+
+    #[test]
+    fn bitlocker_is_named_before_the_confirmation() {
+        let mut d = disk();
+        d.parts[0].fstype = Some("BitLocker".into());
+        let Ok(p) = Plan::new(&[d], answers()) else {
+            return;
+        };
+        let w = p.warnings();
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("/dev/vda1 is encrypted with BitLocker") && w[0].contains("for good")
+        );
+        assert!(Plan::new(&[disk()], answers()).is_ok_and(|p| p.warnings().is_empty()));
+    }
+
+    #[test]
+    fn an_erase_says_it_stops_the_old_volumes_first() {
+        let mut d = disk();
+        d.held = vec![
+            crate::disks::Holder {
+                path: "/dev/mapper/old".into(),
+                kind: "crypt".into(),
+            },
+            crate::disks::Holder {
+                path: "/dev/mapper/vg-root".into(),
+                kind: "lvm".into(),
+            },
+        ];
+        let p = Plan::new(&[d], answers());
+        assert!(p.is_ok());
+        let Ok(p) = p else { return };
+        let a = p.actions();
+        assert!(
+            a[0].starts_with("Stop an old LVM volume /dev/mapper/vg-root"),
+            "{a:?}"
+        );
+        assert!(a[1].starts_with("Stop an unlocked encrypted volume /dev/mapper/old"));
+        assert!(a[2].starts_with("Erase all of /dev/vda"));
     }
 
     #[test]

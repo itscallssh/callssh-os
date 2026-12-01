@@ -29,6 +29,58 @@ pub const INSTALLED_RECORD: &str = "/var/log/simurvan/hardware.txt";
 const SECURE_BOOT: &str =
     "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
+/// Battery charge under which, on battery, the install does not start.
+pub const LOW_BATTERY: u8 = 30;
+
+/// A laptop's power, from `/sys/class/power_supply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Power {
+    /// A charger is connected (or the battery says it is charging or full).
+    pub on_ac: bool,
+    /// The lowest charge of its batteries, when they say.
+    pub percent: Option<u8>,
+}
+
+impl Power {
+    /// On battery and below [`LOW_BATTERY`]: the install waits.
+    pub fn too_low(self) -> bool {
+        !self.on_ac && self.percent.is_some_and(|p| p < LOW_BATTERY)
+    }
+}
+
+/// The machine's power; `None` without a system battery (a desktop, a VM).
+pub fn power(root: &Path) -> Option<Power> {
+    let dir = root.join("sys/class/power_supply");
+    let read = |p: &Path, f: &str| {
+        std::fs::read_to_string(p.join(f))
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let mut battery = false;
+    let mut on_ac = false;
+    let mut percent: Option<u8> = None;
+    let mut entries: Vec<_> = std::fs::read_dir(&dir).ok()?.flatten().collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for e in entries {
+        let p = e.path();
+        match read(&p, "type").as_str() {
+            // A mouse's or headset's battery says "Device" in scope.
+            "Battery" if read(&p, "scope") != "Device" => {
+                battery = true;
+                if matches!(read(&p, "status").as_str(), "Charging" | "Full") {
+                    on_ac = true;
+                }
+                if let Ok(n) = read(&p, "capacity").parse::<u8>() {
+                    percent = Some(percent.map_or(n, |m| m.min(n)));
+                }
+            }
+            "Mains" | "USB" | "USB_C" | "USB_PD" if read(&p, "online") == "1" => on_ac = true,
+            _ => {}
+        }
+    }
+    battery.then_some(Power { on_ac, percent })
+}
+
 /// How much a line matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -424,6 +476,21 @@ pub fn report(root: &Path, x: &Extra) -> Report {
             "legacy BIOS",
             "Simurvan needs UEFI: switch the firmware to UEFI mode (CSM or Legacy off), then start the ISO again",
         );
+    }
+
+    // Power: a laptop that dies half way leaves a disk that starts nothing.
+    if let Some(p) = power(root) {
+        let pct = p.percent.map(|n| format!(", {n}%")).unwrap_or_default();
+        if p.on_ac {
+            r.push(Level::Ok, "power", format!("on the charger{pct}"), "");
+        } else {
+            r.push(
+                Level::Note,
+                "power",
+                format!("on battery{pct}"),
+                &format!("plug in the charger; under {LOW_BATTERY}% the install waits for it"),
+            );
+        }
     }
 
     // Graphics.
@@ -996,5 +1063,43 @@ C 00  Unclassified device
             m.exec.seen()[1],
             "sh -c smartctl -H -j -- \"$1\" || : sh /dev/vda"
         );
+    }
+
+    #[test]
+    fn power_from_power_supply() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let ps = t.path().join("sys/class/power_supply");
+        let w = |d: &str, f: &str, v: &str| {
+            assert!(std::fs::create_dir_all(ps.join(d)).is_ok());
+            assert!(std::fs::write(ps.join(d).join(f), format!("{v}\n")).is_ok());
+        };
+        // No battery: a desktop.
+        w("AC", "type", "Mains");
+        w("AC", "online", "0");
+        assert_eq!(power(t.path()), None);
+        w("BAT0", "type", "Battery");
+        w("BAT0", "status", "Discharging");
+        w("BAT0", "capacity", "25");
+        // A mouse's battery does not count.
+        w("hidpp_battery_0", "type", "Battery");
+        w("hidpp_battery_0", "scope", "Device");
+        w("hidpp_battery_0", "capacity", "5");
+        let p = power(t.path());
+        assert_eq!(
+            p,
+            Some(Power {
+                on_ac: false,
+                percent: Some(25)
+            })
+        );
+        assert!(p.is_some_and(Power::too_low));
+        let text = report(t.path(), &Extra::default()).render();
+        assert!(text.contains("on battery, 25%"), "{text}");
+        w("AC", "online", "1");
+        let p = power(t.path());
+        assert!(p.is_some_and(|p| p.on_ac && !p.too_low()));
+        w("AC", "online", "0");
+        w("BAT0", "capacity", "60");
+        assert!(power(t.path()).is_some_and(|p| !p.too_low()));
     }
 }

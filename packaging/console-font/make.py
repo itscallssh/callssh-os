@@ -195,6 +195,14 @@ def extra(glyphs, w, h, uni):
     def lower_eighth(x, y):
         return y >= h - max(1, round(h / 8))
 
+    # Half blocks, exact to the pixel row: two QR modules per cell, one
+    # over the other (the recovery key's code on the installer's console).
+    def upper_half(x, y):
+        return y < h / 2
+
+    def lower_half(x, y):
+        return y >= h / 2
+
     def heavy(x, y):
         return abs(y - lmid) <= t
 
@@ -211,6 +219,8 @@ def extra(glyphs, w, h, uni):
         0x25D3: half("u"),  # ◓
         0x25CF: disk,  # ●
         0x25CB: ring,  # ○
+        0x2580: upper_half,  # ▀
+        0x2584: lower_half,  # ▄
         0x2581: lower_eighth,  # ▁
         0x2501: heavy,  # ━
         0x25B8: tri,  # ▸

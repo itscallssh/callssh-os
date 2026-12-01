@@ -106,6 +106,11 @@ CONF
 stage1() {
     root_on_luks && pass "the root is the LUKS2 container, opened with the passphrase at boot" ||
         fail "encrypted root" "$(findmnt -n -o SOURCE /); $(cryptsetup status simurvan 2>&1)"
+    # The passphrase was typed as on a German keyboard (KEYMAP=de): the boot
+    # screen read it with the keyboard chosen at install.
+    grep -qx 'KEYMAP=de' /etc/vconsole.conf && grep -q 'kb_layout = "de,ir"' /etc/simurvan/keyboard.lua &&
+        pass "the keyboard chosen at install, at the boot screen and for the desktop (de)" ||
+        fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
     local parts
     parts=$(lsblk -n -P -o NAME,PARTLABEL,FSTYPE "$DISK")
     echo "$parts" >"$STATE/partitions"

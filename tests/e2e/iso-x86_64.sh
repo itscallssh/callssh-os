@@ -91,8 +91,12 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
     shift
     rm -f -- "$sock"
     # When the guest says its login screen is up, type the password on it
-    # (iso-guest.sh checks the desktop starts).
-    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+    # (iso-guest.sh checks the desktop starts). The live system starts on
+    # US English; the installed one reads keys with the German keyboard the
+    # install chose (iso-live.sh).
+    local layout=de
+    [[ $name == install ]] && layout=us
+    QMP_LAYOUT=$layout python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \

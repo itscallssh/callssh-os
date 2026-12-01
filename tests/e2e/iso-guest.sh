@@ -248,6 +248,13 @@ login_screen() {
         fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; tail -n 25 "/run/user/$gid/simurvan-greeter/hyprland.log" 2>&1)"
         return
     fi
+    # The keyboard chosen at install (German, iso-live.sh) on the console
+    # and for the login screen and the desktop; the password below is typed
+    # as on a German keyboard, so it only logs in when the login screen reads
+    # German too.
+    grep -qx 'KEYMAP=de' /etc/vconsole.conf && grep -q 'kb_layout = "de,ir"' /etc/simurvan/keyboard.lua &&
+        pass "the keyboard chosen at install: console de, login screen and desktop de,ir" ||
+        fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
     sleep 3   # the field takes focus
     say "E2E-GREETER-READY"
     for i in $(seq 1 120); do
@@ -272,6 +279,10 @@ login_screen() {
     else
         fail "desktop on screen" "$mons; $(tail -n 30 "$run/hypr/$sig/hyprland.log" 2>&1); $(journalctl -b -t simurvan-session --no-pager 2>&1 | tail -n 20)"
     fi
+    local kb
+    kb=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl getoption input:kb_layout 2>&1)
+    grep -q 'de,ir' <<<"$kb" && pass "the desktop types with the keyboard chosen at install (de,ir)" ||
+        fail "desktop keyboard" "$kb"
     # The shell must be on it too: its island and rail are layer surfaces.
     local layers
     for _ in $(seq 1 30); do

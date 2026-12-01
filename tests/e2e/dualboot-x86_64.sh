@@ -105,6 +105,7 @@ USERNAME=saman
 PASSWORD=$SECRET
 HOSTNAME=simurvan-dual
 TIMEZONE=Asia/Tehran
+KEYMAP=de
 ERASE=/dev/vda
 ANS
 python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
@@ -145,7 +146,9 @@ grep -aq 'DUAL-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did no
 stages_ok=1
 for n in 1 2; do
     say "boot $n from the disk: the passphrase at Simurvan's boot screen (serial log: $WORK/boot$n.log)"
-    QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
+    # German keyboard (KEYMAP above): the keys sent type the passphrase on
+    # it, so the disk opens only if the boot screen reads German.
+    QMP_LAYOUT=de QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; stages_ok=0; break; }
     grep -aq 'E2E: FAIL' "$WORK/boot$n.log" && { say "boot $n: a check failed"; stages_ok=0; break; }
 done

@@ -133,6 +133,7 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
         .confirm(&erase)
         .map_err(|e| format!("{file}: ERASE: {e}"))?;
     let n = steps::STEPS.len();
+    forget_released(&m);
     steps::install(&m, &Env::default(), &c, &mut |e| match e {
         Event::Start(i, name) => println!("==> [{}/{n}] {name}", i + 1),
         Event::Done(i) => println!(" ok [{}/{n}] {}", i + 1, steps::STEPS[i]),
@@ -232,8 +233,30 @@ fn wait_for_medium(m: &Machine<simurvan_system::System>) -> Result<(), String> {
     }
 }
 
+/// Where [`finish`] says the new system's disk was let go of.
+const RELEASED: &str = "/run/simurvan/released";
+
+/// An earlier install's word on letting go of its disk, gone before a new
+/// install starts.
+pub(crate) fn forget_released(m: &Machine<simurvan_system::System>) {
+    let _ = std::fs::remove_file(m.path(RELEASED));
+}
+
 /// Unmount the new system, after a last sync.
 pub(crate) fn finish(m: &Machine<simurvan_system::System>) -> Result<(), String> {
+    let r = release_new_system(m);
+    // For whatever waits on the install (a test VM, a script): written
+    // once the disk is let go of, with how that went.
+    let said = match &r {
+        Ok(()) => "ok\n".to_owned(),
+        Err(e) => format!("error: {e}\n"),
+    };
+    let _ = std::fs::create_dir_all(m.path("/run/simurvan"));
+    let _ = std::fs::write(m.path(RELEASED), said);
+    r
+}
+
+fn release_new_system(m: &Machine<simurvan_system::System>) -> Result<(), String> {
     use simurvan_system::Exec;
     m.exec.output("sync", &[]).map_err(|e| e.to_string())?;
     m.exec

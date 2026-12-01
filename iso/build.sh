@@ -239,6 +239,15 @@ mapfile -t lim < <(find "$A/var/lib/pacman/local" -maxdepth 1 -type d -name 'lim
 "$ROOT/iso/limine-iso.sh" "$T" "$WORK/work/efiboot.img" "$A/usr/share/limine" \
     "$ROOT/system/usr/share/simurvan/boot/limine.png"
 
+# The system image (ADR 0027 decision 3): an install unpacks it, needing no
+# network. In the ISO's tree, so the signed manifest below covers it.
+# SIMURVAN_ISO_IMAGE=0 builds an ISO without it (installs then download).
+if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
+    say "building the system image"
+    "$ROOT/iso/make-image.sh" "$A" "$T" "$INSTALLER" "$ROOT/installer/packages/base.txt" \
+        "$P/pacman.conf" "$WORK" "$S/pkgs"
+fi
+
 say "writing the medium's manifest"
 install -d "$T/simurvan"
 rm -f -- "$T/simurvan/medium.sha256" "$T/simurvan/medium.sha256.sig"
@@ -308,7 +317,16 @@ done
 if live etc/pacman.d/hooks/80-simurvan-live.hook >/dev/null; then
     die "the build-time hook 80-simurvan-live.hook was left on the live system"
 fi
+if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
+    for f in root.tar.zst boot.tar.zst shared.list; do
+        [[ -s $R/simurvan/image/$f ]] || die "the ISO lacks simurvan/image/$f"
+    done
+fi
 rm -rf -- "$WORK/readback"
+# GitHub refuses a release file of 2 GiB or more (ADR 0027).
+size=$(stat -c %s -- "$iso")
+((size < 2147483648)) || die "the ISO is $size bytes: over GitHub's 2 GiB limit for a release file"
+say "the ISO is $((size >> 20)) MiB"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"
 cat "$iso.sha256"

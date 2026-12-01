@@ -35,6 +35,21 @@ fn main() -> ExitCode {
         ["--plan", f] => unattended(f, false),
         ["--render", dir] => tui::render_all(std::path::Path::new(dir)),
         ["--medium-check"] => medium_check(),
+        // Build time (iso/build.sh, ADR 0027): what the image installs, and
+        // the files it leaves to the live root.
+        ["--packages", base] => std::fs::read_to_string(base)
+            .map_err(|e| format!("{base}: {e}"))
+            .map(|t| println!("{}", steps::package_list(&t).join("\n"))),
+        ["--image-shared", target, live, out] => image_shared(target, live, out),
+        // Exit status 0 when this medium carries the system image (the
+        // install then needs no network; iso simurvan-install).
+        ["--has-image"] => {
+            if simurvan_install_core::image::present(&Machine::system()) {
+                Ok(())
+            } else {
+                return ExitCode::from(1);
+            }
+        }
         ["--medium-manifest", dir] => medium::write_manifest(Path::new(dir)).map(|t| print!("{t}")),
         ["--medium-verify", dir, keyring] => medium_verify(dir, keyring),
         ["-h" | "--help"] => {
@@ -127,6 +142,26 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     finish(&m)?;
     println!(
         " ok Simurvan is installed. Remove the USB stick (in the VM: eject the ISO) and reboot."
+    );
+    Ok(())
+}
+
+/// `--image-shared TARGET LIVE OUT`: the files of the built system TARGET
+/// that the live root LIVE holds byte for byte, as `OUT/shared.list` and
+/// `OUT/shared.exclude` (tar's `-X` list).
+fn image_shared(target: &str, live: &str, out: &str) -> Result<(), String> {
+    use simurvan_install_core::image;
+    let list = image::dedup(Path::new(target), Path::new(live))?;
+    let text: String = list.iter().map(image::Shared::render).collect();
+    let o = Path::new(out);
+    std::fs::write(o.join(image::SHARED), text).map_err(|e| format!("{out}: {e}"))?;
+    std::fs::write(o.join("shared.exclude"), image::excludes(&list))
+        .map_err(|e| format!("{out}: {e}"))?;
+    let bytes: u64 = list.iter().map(|s| s.size).sum();
+    println!(
+        "{} files, {} MiB, shared with the live root",
+        list.len(),
+        bytes >> 20
     );
     Ok(())
 }

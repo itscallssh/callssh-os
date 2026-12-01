@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# The system image on the ISO (ADR 0027 decision 3): the base system,
+# installed once here from the same snapshot, so an install unpacks it
+# instead of downloading it.
+#
+#   iso/make-image.sh LIVE TREE INSTALLER BASE_TXT PACMAN_CONF WORK PKGS
+#
+# LIVE      the live root mkarchiso built (work/x86_64/airootfs)
+# TREE      the ISO's tree (work/iso); the image goes to TREE/simurvan/image
+# INSTALLER simurvan-installer (--packages, --image-shared)
+# BASE_TXT  installer/packages/base.txt
+# PACMAN_CONF the live system's pacman.conf (its servers: this host's
+#           mirrorlist, the snapshot's after packaging/use-snapshot.sh)
+# WORK      scratch space (about 3 GB)
+# PKGS      the ISO's own packages (simurvan, its keyring and snapshot,
+#           quickshell): installed into the image with what they need, so
+#           the install's step 9 finds them there and downloads nothing
+#
+# Writes root.tar.zst (the root without /boot and without the files LIVE
+# holds byte for byte), boot.tar.zst, shared.list (those files, by
+# SHA-256, copied from the live system at install) and packages.txt.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly HERE
+(($# == 7)) || { echo "usage: $0 LIVE TREE INSTALLER BASE_TXT PACMAN_CONF WORK PKGS" >&2; exit 2; }
+live=$1 tree=$2 installer=$3 base=$4 conf=$5 work=$6 own=$7
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'make-image: %s\n' "$*" >&2; exit 1; }
+
+[[ -d $live/usr && -d $tree ]] || die "no live root at $live or no ISO tree at $tree"
+out=$tree/simurvan/image tgt=$work/image-root
+mapfile -t pkgs < <("$installer" --packages "$base")
+((${#pkgs[@]} > 10)) || die "the package list is too short: ${pkgs[*]}"
+
+say "image: downloading ${#pkgs[@]} packages and their dependencies"
+bash "$HERE/../packaging/pacman-fetch.sh" --config "$conf" "${pkgs[@]}"
+rm -rf -- "$tgt"
+install -d -- "$tgt" "$out"
+say "image: installing the base system into $tgt"
+pacstrap -C "$conf" -c -G -M "$tgt" "${pkgs[@]}" >"$work/image-pacstrap.log" 2>&1 ||
+    { tail -n 40 "$work/image-pacstrap.log" >&2; die "pacstrap failed"; }
+own_files=()
+for p in simurvan-keyring simurvan-snapshot quickshell simurvan; do
+    f=$(compgen -G "$own/$p-[0-9]*.pkg.tar.zst" | sort | tail -n1) || die "no $p package in $own"
+    own_files+=("$f")
+done
+pacstrap -C "$conf" -c -G -M -U "$tgt" "${own_files[@]}" >>"$work/image-pacstrap.log" 2>&1 ||
+    { tail -n 40 "$work/image-pacstrap.log" >&2; die "installing the ISO's own packages failed"; }
+pacman --root "$tgt" -Q >"$out/packages.txt"
+for p in simurvan simurvan-keyring simurvan-snapshot quickshell; do
+    grep -q "^$p " "$out/packages.txt" || die "$p is not in the image"
+done
+
+# What each machine makes for itself at install (steps::unpack): its pacman
+# keyring and machine id. The cache and logs of this build, the initramfs
+# built against this host, and scratch files are not the new system's.
+rm -rf -- "$tgt/etc/pacman.d/gnupg" "$tgt/etc/machine-id"
+find "$tgt/var/cache/pacman/pkg" "$tgt/var/log" "$tgt/tmp" "$tgt/var/tmp" -mindepth 1 -delete
+rm -f -- "$tgt"/boot/initramfs-*.img
+[[ -n $(compgen -G "$tgt/boot/vmlinuz-*") ]] || die "no kernel in $tgt/boot"
+
+say "image: finding the files the live root already has"
+"$installer" --image-shared "$tgt" "$live" "$work"
+install -m644 "$work/shared.list" "$out/shared.list"
+
+say "image: packing (zstd -19, long window)"
+tar --xattrs --xattrs-include='*' --acls --numeric-owner \
+    --anchored --no-wildcards -X "$work/shared.exclude" --exclude=./boot \
+    -C "$tgt" -cf - . | zstd -19 -T0 --long=27 -q -o "$out/root.tar.zst"
+tar --numeric-owner -C "$tgt/boot" -cf - . | zstd -19 -T0 --long=27 -q -o "$out/boot.tar.zst"
+
+# The tar must not carry what the live system gives, nor /boot.
+listed=$work/image-members
+zstd -dc --long=27 "$out/root.tar.zst" | tar --quoting-style=literal -tf - >"$listed"
+if grep -m1 -Fxf "$work/shared.exclude" "$listed"; then
+    die "root.tar.zst carries a file shared.list also names"
+fi
+if grep -m1 -E '^\./boot(/|$)' "$listed"; then
+    die "root.tar.zst carries /boot"
+fi
+# Every file of the built system is in exactly one of the two: the tar or
+# shared.list. A file both lack would be missing from the installed system.
+(cd "$tgt" && find . -mindepth 1 ! -type d ! -path './boot/*' | LC_ALL=C sort) >"$work/image-all"
+LC_ALL=C sort -u "$listed" "$work/shared.exclude" | grep -v '/$' >"$work/image-covered"
+missing=$(LC_ALL=C comm -23 "$work/image-all" "$work/image-covered" | head -n5)
+[[ -z $missing ]] || die "files in neither root.tar.zst nor shared.list: $missing"
+grep -qx './usr/bin/pacman' "$work/image-covered" || die "the image has no usr/bin/pacman"
+say "image: $(du -h "$out/root.tar.zst" | cut -f1) root, $(du -h "$out/boot.tar.zst" | cut -f1) boot, $(wc -l <"$out/shared.list") files from the live root, $(wc -l <"$out/packages.txt") packages"
+rm -rf -- "$tgt" "$listed" "$work/image-all" "$work/image-covered"

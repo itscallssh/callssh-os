@@ -111,6 +111,9 @@ tui_postmortem() {
 on_tty2 /root/tui-1.err
 tui "E2E-SHOT installer-1-simurvan" 6
 tui "E2E-KEYS {ret}"
+# This computer (ADR 0025 decision 3): the hardware report, before the disk.
+tui "E2E-SHOT installer-2-machine"
+tui "E2E-KEYS {ret}"
 tui "E2E-SHOT installer-2-where"
 # How: the one way for an empty disk, then encryption yes and a passphrase
 # (ADR 0023, 0024; every choice a list).
@@ -139,6 +142,15 @@ if [[ -z $(lsblk -no PTTYPE /dev/vda 2>/dev/null | tr -d '[:space:]') ]]; then
     say "PASS the guided installer wrote nothing to /dev/vda before the typed confirmation"
 else
     say "FAIL the guided installer wrote to /dev/vda: $(lsblk -no PTTYPE /dev/vda)"
+fi
+# The report the guided installer showed (ADR 0025 decision 3): this VM is
+# UEFI with Secure Boot off and virtio-gpu; nothing on it stops the install.
+hw=/run/simurvan/hardware.txt
+if grep -qP '^ok\tfirmware\tUEFI$' "$hw" && grep -qP '^ok\tgpu\tvirtual GPU \(virtio\)' "$hw" &&
+    grep -qP '^ok\tdisk /dev/vda\t' "$hw" && ! grep -q '^stop' "$hw"; then
+    say "PASS the hardware report: UEFI, virtio GPU, /dev/vda, no stop line"
+else
+    say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
 
 # An install cut off half way (ADR 0022): stopped while pacstrap installs

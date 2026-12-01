@@ -374,6 +374,11 @@ stage1() {
     # ADR 0025: what the system was installed from, and that it was good.
     head -n1 /var/log/simurvan/medium.txt 2>/dev/null | grep -qx 'state=good' &&
         pass "the install medium's good verdict went with the system" || fail "medium record" "$(cat /var/log/simurvan/medium.txt 2>&1)"
+    # ADR 0025 decision 3: the hardware report went with it, with no stop line.
+    head -n1 /var/log/simurvan/hardware.txt 2>/dev/null | grep -q '^# Simurvan hardware report' &&
+        grep -qP '^ok\tfirmware\tUEFI$' /var/log/simurvan/hardware.txt &&
+        ! grep -q '^stop' /var/log/simurvan/hardware.txt &&
+        pass "the hardware report went with the system (UEFI, no stop)" || fail "hardware record" "$(cat /var/log/simurvan/hardware.txt 2>&1)"
     doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&

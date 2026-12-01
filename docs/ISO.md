@@ -97,9 +97,11 @@ if chosen), installs Arch as of the snapshot day and
 Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
 verifies the result before offering the reboot.
 
-The name is drawn large above every screen that has the room, with the
-stepper under it (each step done checked, the current one lit; marks only
-where the screen is narrow); there is no small name in a corner.
+The name is drawn large above every screen that has the room; there is no
+small name in a corner. The steps sit as a rail at the card's left on
+screens of 118 columns and 24 rows or more (each step on its own row, done
+ones checked, the current one lit, "step N of 8" under them), and as one
+line above the card on smaller ones (marks only where it is narrow).
 
 The console (live and installed) uses Simurvan's own font, sized for the
 screen by `simurvan-console-font.service` (`/usr/lib/simurvan/console-font`:

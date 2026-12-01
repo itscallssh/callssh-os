@@ -165,3 +165,17 @@ virtio-serial port `org.simurvan.install.0` when a VM offers one: the ISO
 end-to-end test decides on those events (`tests/e2e/check_events.py`). The ISO
 end-to-end test drives the interface to its last screen (screenshots in the
 `e2e/iso-<run>` branch, `shots/installer-*.png`), then installs unattended.
+
+## A disk with an old system still active
+
+An old LVM volume, RAID array or unlocked LUKS container on one disk, active
+but not mounted, no longer makes the disk unavailable. *Where* names it in
+amber ("erasing this disk stops it"), free space next to it is not offered,
+and *Look again* lists "Stop ..." before the erase. Step 1 stops them
+innermost first (`dmsetup remove`, `cryptsetup close`, `mdadm --stop`),
+fails naming any that stays active, then wipes each old partition's
+signatures before the disk's. A volume group or array that also uses another
+disk is refused on both, each naming the other: stopping it would break the
+other disk. Mounted volumes and active swap stay refused. ISO E2E builds LVM
+inside an open LUKS container on the test disk and checks the erase stopped
+both.

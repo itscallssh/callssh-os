@@ -410,6 +410,58 @@ fn named_partitions<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(String, Stri
 /// Let go of what an earlier, interrupted run of the installer left in its
 /// own mount point: the gpg-agent pacstrap started for the new keyring, and
 /// the mounts under [`Env::mnt`] (lazily when a process still holds one).
+/// Stops the LVM volumes, RAID arrays and unlocked LUKS containers built on
+/// `disk`, innermost first, as the erase the person confirmed needs (the
+/// *Where* screen named them; a holder shared with another disk was refused
+/// there). Fails when one is still active afterwards.
+fn stop_holders<E: Exec>(m: &Machine<E>, disk: &str) -> Result<(), Error> {
+    let list = m
+        .exec
+        .output("lsblk", &["-l", "-n", "-p", "-o", "TYPE,PATH", disk])
+        .unwrap_or_default();
+    // lsblk lists parents before children: stop from the end.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for l in list.lines() {
+        let mut w = l.split_whitespace();
+        if let (Some(k), Some(p)) = (w.next(), w.next())
+            && (k == "lvm" || k == "crypt" || k.starts_with("raid"))
+            && !seen.iter().any(|(q, _)| q == p)
+        {
+            seen.push((p.to_owned(), k.to_owned()));
+        }
+    }
+    for (p, k) in seen.iter().rev() {
+        let r = if k.starts_with("raid") {
+            m.exec.output("mdadm", &["--stop", p])
+        } else if k == "crypt" {
+            m.exec.output("cryptsetup", &["close", p])
+        } else {
+            m.exec.output("dmsetup", &["remove", "--retry", p])
+        };
+        if let Err(e) = r {
+            return Err(Error::Step {
+                step: STEPS[1],
+                message: format!("could not stop {p} ({k}) on {disk}: {e}"),
+            });
+        }
+    }
+    let after = m
+        .exec
+        .output("lsblk", &["-l", "-n", "-p", "-o", "TYPE,PATH", disk])
+        .unwrap_or_default();
+    if let Some(l) = after.lines().find(|l| {
+        l.split_whitespace()
+            .next()
+            .is_some_and(|k| k == "lvm" || k == "crypt" || k.starts_with("raid"))
+    }) {
+        return Err(Error::Step {
+            step: STEPS[1],
+            message: format!("still active on {disk}: {}", l.trim()),
+        });
+    }
+    Ok(())
+}
+
 /// Run before the disks are read, so the disk of that run is offered again.
 /// Touches nothing outside the installer's mount point.
 pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
@@ -709,6 +761,20 @@ fn install_steps<E: Exec>(
     }
     match &plan.target {
         Target::Disk => {
+            stop_holders(m, disk)?;
+            // Each old partition's own signatures (an LVM label, a RAID
+            // superblock, LUKS) first, so nothing reassembles them when
+            // the new table is read.
+            let parts = m
+                .exec
+                .output("lsblk", &["-l", "-n", "-p", "-o", "TYPE,PATH", disk])
+                .unwrap_or_default();
+            for l in parts.lines() {
+                let mut w = l.split_whitespace();
+                if let (Some("part"), Some(p)) = (w.next(), w.next()) {
+                    run(m, STEPS[1], "wipefs", &["-a", "-f", p])?;
+                }
+            }
             run(m, STEPS[1], "wipefs", &["-a", "-f", disk])?;
             run(m, STEPS[1], "sgdisk", &["--zap-all", disk])?;
         }
@@ -1684,6 +1750,56 @@ mod install_tests {
                 "BootOrder: 0001\nBoot0001* UEFI QEMU HARDDISK\n",
             )
             .lenient()
+    }
+
+    #[test]
+    fn old_volumes_on_the_disk_are_stopped_innermost_first() {
+        let list = "disk /dev/vdb\npart /dev/vdb1\ncrypt /dev/mapper/old\nlvm /dev/mapper/vg-root\nlvm /dev/mapper/vg-swap\n";
+        let m = Machine {
+            root: std::path::PathBuf::from("/"),
+            exec: Script::default()
+                .ok("lsblk -l -n -p -o TYPE,PATH /dev/vdb", list)
+                .ok("dmsetup remove --retry /dev/mapper/vg-swap", "")
+                .ok("dmsetup remove --retry /dev/mapper/vg-root", "")
+                .ok("cryptsetup close /dev/mapper/old", "")
+                .ok(
+                    "lsblk -l -n -p -o TYPE,PATH /dev/vdb",
+                    "disk /dev/vdb\npart /dev/vdb1\n",
+                ),
+        };
+        assert!(stop_holders(&m, "/dev/vdb").is_ok());
+        assert!(m.exec.calls.borrow().is_empty());
+        // One that stays: the install stops, naming it.
+        let m = Machine {
+            root: std::path::PathBuf::from("/"),
+            exec: Script::default()
+                .ok(
+                    "lsblk -l -n -p -o TYPE,PATH /dev/vdb",
+                    "part /dev/vdb1\nraid1 /dev/md0\n",
+                )
+                .ok("mdadm --stop /dev/md0", "")
+                .ok(
+                    "lsblk -l -n -p -o TYPE,PATH /dev/vdb",
+                    "part /dev/vdb1\nraid1 /dev/md0\n",
+                ),
+        };
+        assert!(stop_holders(&m, "/dev/vdb").is_err_and(|e| {
+            e.to_string()
+                .contains("still active on /dev/vdb: raid1 /dev/md0")
+        }));
+        let m = Machine {
+            root: std::path::PathBuf::from("/"),
+            exec: Script::default()
+                .ok(
+                    "lsblk -l -n -p -o TYPE,PATH /dev/vdb",
+                    "part /dev/vdb1\nraid1 /dev/md0\n",
+                )
+                .fail("mdadm --stop /dev/md0", "busy"),
+        };
+        assert!(
+            stop_holders(&m, "/dev/vdb")
+                .is_err_and(|e| e.to_string().contains("could not stop /dev/md0"))
+        );
     }
 
     #[test]

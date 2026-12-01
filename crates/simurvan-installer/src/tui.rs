@@ -1579,6 +1579,16 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                         Style::default().fg(FIRUZE),
                     ));
                 }
+                for h in &d.held {
+                    lines.push(Line::styled(
+                        format!(
+                            "      {} {} is active: erasing this disk stops it",
+                            h.what(),
+                            h.path
+                        ),
+                        Style::default().fg(WARN),
+                    ));
+                }
             }
             if app.disks.is_empty() {
                 lines.push(Line::styled(

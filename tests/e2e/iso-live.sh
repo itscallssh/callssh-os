@@ -166,6 +166,23 @@ else
     say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
 
+# An old system left on the disk (gap 9 of the installer comparison): LVM
+# inside an unlocked LUKS container, active and not mounted. The disk is
+# offered (not refused as before); the erase below stops both, innermost
+# first, then wipes their signatures.
+old_ok=0
+if sgdisk -n 1:0:0 -t 1:8309 /dev/vda >/dev/null && partprobe /dev/vda && udevadm settle &&
+    printf 'old-secret' | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file - /dev/vda1 &&
+    printf 'old-secret' | cryptsetup open --key-file - /dev/vda1 old-e2e &&
+    pvcreate -q /dev/mapper/old-e2e && vgcreate -q oldvg /dev/mapper/old-e2e &&
+    lvcreate -q -y -n root -l 100%FREE oldvg && udevadm settle &&
+    lsblk -n -o TYPE /dev/vda | grep -qx lvm; then
+    old_ok=1
+    say "PASS an old LVM-on-LUKS system is active on /dev/vda: $(lsblk -n -l -o NAME,TYPE /dev/vda | tr '\n' ' ')"
+else
+    say "FAIL setting up an old LVM-on-LUKS system on /dev/vda: $(lsblk -n -l -o NAME,TYPE /dev/vda 2>&1 | tr '\n' ' ')"
+fi
+
 # An install cut off half way (ADR 0022): stopped while pacstrap installs
 # the base system, mounts and pacstrap's gpg-agent left behind. The next
 # run must release them, offer the disk again and install from scratch.
@@ -178,6 +195,12 @@ pkill -KILL -f '^/usr/local/bin/simurvan-installer'; pkill -KILL -x pacstrap; pk
 wait "$first" 2>/dev/null
 if grep -q '\[7/12\] Install the base system' /root/first.log && ! grep -q 'Simurvan is installed' /root/first.log && findmnt /mnt >/dev/null; then
     say "PASS a first install was cut off during the base system, its mounts left behind"
+    if ((old_ok)) && ! dmsetup ls 2>/dev/null | grep -qE '^(old-e2e|oldvg-root)\b' &&
+        ! lsblk -n -o TYPE /dev/vda | grep -qE '^(lvm|crypt)$'; then
+        say "PASS the erase stopped the old LVM volume and LUKS container on /dev/vda"
+    else
+        say "FAIL the old volumes on /dev/vda: $(dmsetup ls 2>&1 | tr '\n' ' ') $(lsblk -n -l -o NAME,TYPE /dev/vda | tr '\n' ' ')"
+    fi
 else
     say "FAIL cutting off the first install: $(tail -n 3 /root/first.log | tr '\n' ' ')"
 fi

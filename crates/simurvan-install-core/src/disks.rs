@@ -66,6 +66,32 @@ pub struct Disk {
     pub refused: Option<String>,
     /// Its partition table, when it has one.
     pub table: Option<Table>,
+    /// Old LVM volumes, RAID arrays and unlocked LUKS containers on this
+    /// disk alone, active but not mounted: they keep its partitions open.
+    /// An erase stops them first (outermost last); a free-space install
+    /// cannot use the disk while they run.
+    pub held: Vec<Holder>,
+}
+
+/// A device-mapper or RAID device built on a disk's partitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// `/dev/mapper/vg-root`, `/dev/md127`.
+    pub path: String,
+    /// lsblk's type: `lvm`, `crypt`, `raid1`, ...
+    pub kind: String,
+}
+
+impl Holder {
+    /// What it is, in words.
+    pub fn what(&self) -> &'static str {
+        match self.kind.as_str() {
+            "lvm" => "an old LVM volume",
+            "crypt" => "an unlocked encrypted volume",
+            k if k.starts_with("raid") => "an old RAID array",
+            _ => "a device-mapper volume",
+        }
+    }
 }
 
 impl Disk {
@@ -80,6 +106,13 @@ impl Disk {
     pub fn free_space(&self) -> Result<Gap, String> {
         if let Some(r) = &self.refused {
             return Err(r.clone());
+        }
+        if let Some(h) = self.held.first() {
+            return Err(format!(
+                "{} ({}) is active on it; only erasing the whole disk can use it",
+                h.what(),
+                h.path
+            ));
         }
         let Some(t) = &self.table else {
             return Err(if self.parts.is_empty() {
@@ -229,6 +262,7 @@ pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
     for d in tops.into_iter().filter(|d| d.kind == "disk") {
         let mut parts = Vec::new();
         let mut busy = None;
+        let mut held: Vec<Holder> = Vec::new();
         let mut flat = Vec::new();
         collect(&d.children, &mut flat);
         for c in &flat {
@@ -239,13 +273,17 @@ pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
                 .filter(|p| !p.is_empty())
                 .cloned()
                 .collect();
+            if c.kind == "crypt" || c.kind == "lvm" || c.kind.starts_with("raid") {
+                // lsblk repeats a holder under each of its members.
+                if !held.iter().any(|h| h.path == c.path) {
+                    held.push(Holder {
+                        path: c.path.clone(),
+                        kind: c.kind.clone(),
+                    });
+                }
+            }
             if busy.is_none() {
-                if c.kind == "crypt" || c.kind == "lvm" || c.kind.starts_with("raid") {
-                    busy = Some(format!(
-                        "{} is in use as {} (device mapper or RAID)",
-                        c.path, c.kind
-                    ));
-                } else if c.fstype.as_deref() == Some("swap") && !mps.is_empty() {
+                if c.fstype.as_deref() == Some("swap") && !mps.is_empty() {
                     busy = Some(format!("{} is active swap", c.path));
                 } else if !mps.is_empty() {
                     busy = Some(format!("{} is mounted at {}", c.path, mps.join(", ")));
@@ -293,9 +331,36 @@ pub fn parse(json: &str, boot_disk: Option<&str>) -> Result<Vec<Disk>, Error> {
             parts,
             refused,
             table: None,
+            held,
         });
     }
+    refuse_shared(&mut disks);
     Ok(disks)
+}
+
+/// A holder that also sits on another disk (a volume group or array over
+/// two disks) cannot be stopped for one of them: both are refused, each
+/// naming the other disk.
+fn refuse_shared(disks: &mut [Disk]) {
+    let owners: Vec<(String, String)> = disks
+        .iter()
+        .flat_map(|d| d.held.iter().map(|h| (h.path.clone(), d.path.clone())))
+        .collect();
+    for d in disks.iter_mut() {
+        if d.refused.is_some() {
+            continue;
+        }
+        if let Some((h, other)) = d.held.iter().find_map(|h| {
+            owners
+                .iter()
+                .find(|(p, o)| *p == h.path && *o != d.path)
+                .map(|(_, o)| (h.path.clone(), o.clone()))
+        }) {
+            d.refused = Some(format!(
+                "{h} also uses {other}; stop it on purpose (vgchange -an, mdadm --stop) to install here"
+            ));
+        }
+    }
 }
 
 /// A disk's table from `sfdisk --json DISK`: its free gaps (1 MiB aligned,
@@ -490,7 +555,7 @@ pub(crate) mod tests {
             )
         );
         let nvme = get("/dev/nvme0n1");
-        assert!(nvme.as_ref().is_some_and(Disk::installable));
+        assert!(nvme.as_ref().is_some_and(|x| x.refused.is_none()));
         assert_eq!(nvme.as_ref().map(|x| x.parts.len()), Some(2));
         assert_eq!(
             nvme.as_ref()
@@ -512,14 +577,66 @@ pub(crate) mod tests {
                 .as_deref()
                 .is_some_and(|r| r.contains("active swap"))
         }));
-        assert!(get("/dev/sdc").is_some_and(|x| {
-            x.refused
-                .as_deref()
-                .is_some_and(|r| r.contains("device mapper"))
-        }));
+        // An unlocked LUKS container, not mounted: erasing may stop it;
+        // free space may not be used next to it.
+        let sdc = get("/dev/sdc");
+        assert!(sdc.as_ref().is_some_and(|x| x.refused.is_none()));
+        assert_eq!(
+            sdc.as_ref().map(|x| x.held.clone()).unwrap_or_default(),
+            vec![Holder {
+                path: "/dev/mapper/x".into(),
+                kind: "crypt".into()
+            }]
+        );
+        assert!(
+            sdc.as_ref()
+                .is_some_and(|x| x.free_space().is_err_and(|e| e.contains("only erasing")))
+        );
         assert!(get("/dev/zram0").is_some_and(|x| !x.installable()));
         assert!(get("/dev/loop0").is_none());
-        assert_eq!(d.iter().filter(|x| x.installable()).count(), 1);
+        assert_eq!(d.iter().filter(|x| x.installable()).count(), 2);
+    }
+
+    #[test]
+    fn old_volumes_on_one_disk_are_held_on_two_refused_and_mounted_refused() {
+        let json = r#"{"blockdevices":[
+          {"path":"/dev/vdb","type":"disk","size":42949672960,"model":"A","serial":"1","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],
+           "children":[{"path":"/dev/vdb1","type":"part","size":42949672960,"fstype":"crypto_LUKS","label":null,"mountpoints":[null],
+             "children":[{"path":"/dev/mapper/old","type":"crypt","size":42949672960,"fstype":"LVM2_member","label":null,"mountpoints":[null],
+               "children":[{"path":"/dev/mapper/vg-root","type":"lvm","size":42949672960,"fstype":"ext4","label":null,"mountpoints":[null]}]}]}]},
+          {"path":"/dev/vdc","type":"disk","size":42949672960,"model":"B","serial":"2","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],
+           "children":[{"path":"/dev/vdc1","type":"part","size":42949672960,"fstype":"linux_raid_member","label":null,"mountpoints":[null],
+             "children":[{"path":"/dev/md0","type":"raid1","size":42949672960,"fstype":"ext4","label":null,"mountpoints":[null]}]}]},
+          {"path":"/dev/vdd","type":"disk","size":42949672960,"model":"C","serial":"3","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],
+           "children":[{"path":"/dev/vdd1","type":"part","size":42949672960,"fstype":"linux_raid_member","label":null,"mountpoints":[null],
+             "children":[{"path":"/dev/md0","type":"raid1","size":42949672960,"fstype":"ext4","label":null,"mountpoints":[null]}]}]},
+          {"path":"/dev/vde","type":"disk","size":42949672960,"model":"D","serial":"4","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],
+           "children":[{"path":"/dev/vde1","type":"part","size":42949672960,"fstype":"LVM2_member","label":null,"mountpoints":[null],
+             "children":[{"path":"/dev/mapper/data-home","type":"lvm","size":42949672960,"fstype":"ext4","label":null,"mountpoints":["/mnt/x"]}]}]}
+        ]}"#;
+        let d = parse(json, None).unwrap_or_default();
+        let get = |p: &str| d.iter().find(|x| x.path == p);
+        let vdb = get("/dev/vdb");
+        assert!(vdb.is_some_and(Disk::installable));
+        assert_eq!(
+            vdb.map(|x| x.held.iter().map(Holder::what).collect::<Vec<_>>())
+                .unwrap_or_default(),
+            vec!["an unlocked encrypted volume", "an old LVM volume"]
+        );
+        for p in ["/dev/vdc", "/dev/vdd"] {
+            assert!(
+                get(p).is_some_and(|x| x
+                    .refused
+                    .as_deref()
+                    .is_some_and(|r| r.contains("/dev/md0 also uses"))),
+                "{p}"
+            );
+        }
+        assert!(get("/dev/vde").is_some_and(|x| {
+            x.refused
+                .as_deref()
+                .is_some_and(|r| r.contains("mounted at /mnt/x"))
+        }));
     }
 
     #[test]

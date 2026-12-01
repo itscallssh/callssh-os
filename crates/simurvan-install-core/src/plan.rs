@@ -163,7 +163,23 @@ impl Plan {
         } else {
             format!("btrfs with {}", subvols.join(" "))
         };
-        let mut out = match &self.target {
+        let mut out: Vec<String> = match &self.target {
+            Target::Disk => self
+                .disk
+                .held
+                .iter()
+                .rev()
+                .map(|h| {
+                    format!(
+                        "Stop {} {} (its data is erased with the disk)",
+                        h.what(),
+                        h.path
+                    )
+                })
+                .collect(),
+            Target::Free { .. } => Vec::new(),
+        };
+        out.extend(match &self.target {
             Target::Disk => vec![
                 format!(
                     "Erase all of {} and write a new GPT partition table",
@@ -211,7 +227,7 @@ impl Plan {
                 ));
                 v
             }
-        };
+        });
         out.extend([
             "Install Arch Linux as of Simurvan's snapshot day, then Simurvan".into(),
             "Install the Limine boot loader with a fallback to the previous kernel".into(),
@@ -272,6 +288,7 @@ mod tests {
             }],
             refused: None,
             table: None,
+            held: vec![],
         }
     }
     fn answers() -> Answers {
@@ -282,6 +299,31 @@ mod tests {
             erase: "/dev/vda".into(),
             ..Answers::default()
         }
+    }
+
+    #[test]
+    fn an_erase_says_it_stops_the_old_volumes_first() {
+        let mut d = disk();
+        d.held = vec![
+            crate::disks::Holder {
+                path: "/dev/mapper/old".into(),
+                kind: "crypt".into(),
+            },
+            crate::disks::Holder {
+                path: "/dev/mapper/vg-root".into(),
+                kind: "lvm".into(),
+            },
+        ];
+        let p = Plan::new(&[d], answers());
+        assert!(p.is_ok());
+        let Ok(p) = p else { return };
+        let a = p.actions();
+        assert!(
+            a[0].starts_with("Stop an old LVM volume /dev/mapper/vg-root"),
+            "{a:?}"
+        );
+        assert!(a[1].starts_with("Stop an unlocked encrypted volume /dev/mapper/old"));
+        assert!(a[2].starts_with("Erase all of /dev/vda"));
     }
 
     #[test]

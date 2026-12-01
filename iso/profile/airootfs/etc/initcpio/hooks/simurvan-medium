@@ -66,7 +66,8 @@ _sm_scan() { # one pass over every partition: steps 2 and 3
             archisodevice=$dev
             return 0
         fi
-        rm=$(lsblk -ndo RM "$dev" 2>/dev/null | tr -d ' ')
+        rm=$(lsblk -ndo RM "$dev" 2>/dev/null)
+        rm=${rm##* }
         depth=2
         [ "$rm" = 1 ] && depth=6
         f=$(find /run/simurvan/host -maxdepth "$depth" -type f \( -iname '*.iso' -o -iname '*.img' \) 2>/dev/null |
@@ -94,21 +95,24 @@ _sm_log() {
 }
 
 simurvan_medium_mount_handler() {
-    local wait end pass=0
+    # Passes are counted, not timed: mkinitcpio's busybox has no date, and
+    # an unset end time once ended the wait before the stick had shown up.
+    local wait passes pass=0
     wait=$(getarg simurvan.medium_wait 45)
-    end=$(($(date +%s) + wait))
+    case "$wait" in '' | *[!0-9]*) wait=45 ;; esac
+    passes=$((wait / 2 + 1))
     msg ":: Simurvan: looking for the live medium"
     _sm_log "looking for the medium with UUID $archisosearchuuid (file $archisosearchfilename), up to ${wait}s"
     while :; do
         pass=$((pass + 1))
-        _sm_log "pass $pass: $(lsblk -npo PATH,TYPE,RM,FSTYPE,UUID 2>&1 | tr '\n' ';')"
+        _sm_log "pass $pass: $(lsblk -npo PATH,TYPE,RM,FSTYPE,UUID 2>&1 | while IFS= read -r l; do printf '%s; ' "$l"; done)"
         if _sm_by_uuid || _sm_scan; then
             _sm_log "found: $archisodevice"
             archisosearchfilename=''
             archiso_mount_handler "$@"
             return
         fi
-        [ "$(date +%s)" -lt "$end" ] || break
+        [ "$pass" -lt "$passes" ] || break
         sleep 2
     done
     echo "ERROR: the Simurvan medium (UUID $archisosearchuuid) was not found on any disk."

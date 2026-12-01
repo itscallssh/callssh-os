@@ -321,6 +321,19 @@ bsdtar -xf "$iso" -C "$WORK/readback"
 # What the ISO shows while it starts (ADR 0026): Simurvan's entries, no
 # menu, and a live system that calls itself Simurvan with its boot screen.
 R=$WORK/readback
+# Every command the medium and rescue-shell hooks run is in the live
+# initramfs: mkinitcpio's busybox lacks some (run 46669241843: no date, no
+# tr, and the medium search ended before the stick appeared).
+ilist=$(lsinitcpio "$R/arch/boot/x86_64/initramfs-linux.img") || die "cannot list the live initramfs"
+for c in sh mount umount mkdir sleep find losetup blkid lsblk mountpoint readlink modprobe dmesg tail cat; do
+    grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" || die "the live initramfs has no $c, which hooks/simurvan-medium or simurvan-shell runs"
+done
+for c in date tr; do
+    if ! grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" && grep -qE "(^|[^a-z_.-])$c( |\$)" \
+        "$P/airootfs/etc/initcpio/hooks/simurvan-medium" "$P/airootfs/etc/initcpio/hooks/simurvan-shell"; then
+        die "a Simurvan initcpio hook runs $c, which the live initramfs does not have"
+    fi
+done
 # UEFI starts Limine (ADR 0021): the pinned binaries, Simurvan's two
 # entries from iso/profile/efiboot, nothing of systemd-boot; in the tree and
 # in the ESP image firmware starts.

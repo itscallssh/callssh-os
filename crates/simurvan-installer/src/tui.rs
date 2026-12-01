@@ -288,6 +288,8 @@ pub struct App {
     pub short_ok: Option<u64>,
     /// The encrypted install's recovery key, shown once on *Done*.
     pub recovery: Option<String>,
+    /// The recovery key's last group, typed back on *Done*.
+    pub key_back: String,
     /// The repair of an installed system, while on *Rescue*.
     pub rescue: Option<Rescue>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
@@ -382,6 +384,7 @@ impl App {
             host_suggested: "simurvan".into(),
             short_ok: None,
             recovery: None,
+            key_back: String::new(),
             rescue: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
@@ -807,9 +810,35 @@ impl App {
                 return self.again();
             }
             Screen::Done => {
+                let last = self
+                    .recovery
+                    .as_deref()
+                    .filter(|_| self.outcome == Some(Ok(())))
+                    .and_then(|k| k.rsplit('-').next())
+                    .map(str::to_owned);
                 if !self.anim_over() {
                     // Any key skips the animation.
                     self.anim = ANIM_FRAMES;
+                } else if let Some(last) = last {
+                    // ADR 0027 decision 4: its last group typed back, so
+                    // nobody leaves without having written it down.
+                    match k.code {
+                        KeyCode::Char(c) if c.is_ascii_digit() && self.key_back.len() < 6 => {
+                            self.key_back.push(c);
+                            self.error = None;
+                        }
+                        KeyCode::Backspace => {
+                            self.key_back.pop();
+                        }
+                        KeyCode::Enter | KeyCode::Esc if self.key_back == last => self.quit = true,
+                        KeyCode::Enter | KeyCode::Esc => {
+                            self.error = Some(
+                                "Type the recovery key's last 6 digits first: if the passphrase is lost, it is the only way in."
+                                    .into(),
+                            );
+                        }
+                        _ => {}
+                    }
                 } else if matches!(k.code, KeyCode::Enter | KeyCode::Esc) {
                     self.quit = true;
                 }
@@ -2157,12 +2186,22 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     // The same key as a QR code a phone can keep, when the
                     // screen has room for it and the line under it.
                     let qr = qr_rows(k);
-                    if !qr.is_empty() && usize::from(inner.height) >= lines.len() + qr.len() + 6 {
+                    if !qr.is_empty() && usize::from(inner.height) >= lines.len() + qr.len() + 8 {
                         for r in &qr {
                             lines.push(Line::styled(centred(r), Style::default().fg(TEXT)));
                         }
                         lines.push(Line::raw(""));
                     }
+                    let typed = format!(
+                        "{}{}",
+                        app.key_back,
+                        "_".repeat(6usize.saturating_sub(app.key_back.len()))
+                    );
+                    lines.push(Line::styled(
+                        centred(&format!("Its last 6 digits, typed back: {typed}")),
+                        Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    ));
+                    lines.push(Line::raw(""));
                 }
                 let leave = match (&app.closed, app.reboot) {
                     (Some(Err(e)), _) => {
@@ -2316,6 +2355,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         (Screen::Installing, ..) if app.details => "Enter hide the details",
         (Screen::Installing, ..) => "Enter show the details",
         (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
+        (Screen::Done, ..) if app.recovery.is_some() && app.outcome == Some(Ok(())) => {
+            "type the key's last 6 digits    Enter go on"
+        }
         (Screen::Done, ..) if app.reboot && app.outcome == Some(Ok(())) => "Enter restart",
         (Screen::Done, ..) if matches!(app.outcome, Some(Err(_))) && app.ran.is_some() => {
             "R run it again    Enter leave"
@@ -3909,5 +3951,38 @@ mod tests {
         a.rescue_step(&m);
         assert_eq!(a.screen, Screen::Welcome);
         assert!(m.exec.0.borrow().iter().any(|c| c == "umount -R /mnt"));
+    }
+
+    #[test]
+    fn done_waits_for_the_recovery_keys_last_group_typed_back() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        a.recovery = Some("111111-222222-333333-444444-555555-666666-777777-888888".into());
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(!a.quit);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("last 6 digits"))
+        );
+        typ(&mut a, "888887");
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(!a.quit);
+        let _ = a.key(key(KeyCode::Backspace));
+        typ(&mut a, "8");
+        assert!(render_text(&a, 120, 40).contains("typed back: 888888"));
+        let _ = a.key(key(KeyCode::Enter));
+        assert!(a.quit);
+        // Without a recovery key, Enter goes on at once.
+        let mut b = ready(t.path());
+        b.screen = Screen::Done;
+        b.outcome = Some(Ok(()));
+        b.anim = ANIM_FRAMES;
+        let _ = b.key(key(KeyCode::Enter));
+        assert!(b.quit);
     }
 }

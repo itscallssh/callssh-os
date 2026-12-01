@@ -324,9 +324,21 @@ R=$WORK/readback
 # Every command the medium and rescue-shell hooks run is in the live
 # initramfs: mkinitcpio's busybox lacks some (run 46669241843: no date, no
 # tr, and the medium search ended before the stick appeared).
-# (bsdtar reads the zstd cpio; lsinitcpio is not on the build host.)
-ilist=$(bsdtar -tf "$R/arch/boot/x86_64/initramfs-linux.img" | sed 's|^\./||') || die "cannot list the live initramfs"
-[[ -n $ilist ]] || die "the live initramfs lists empty"
+# lsinitcpio is not on the build host, and bsdtar reads only the first
+# archive: archiso's microcode hook puts an uncompressed early cpio (CPU
+# microcode) in front of the main zstd one (run 46682624161 saw no sh).
+# Try the start, then every zstd frame start, and take the first listing
+# that holds busybox and init.
+img=$R/arch/boot/x86_64/initramfs-linux.img
+ilist=
+for off in 0 $(LC_ALL=C grep -obUaP '\x28\xb5\x2f\xfd' -- "$img" | cut -d: -f1); do
+    l=$(tail -c +$((off + 1)) -- "$img" | bsdtar -tf - 2>/dev/null | sed 's|^\./||') || true
+    if grep -qx 'init' <<<"$l" && grep -qE '^(usr/)?bin/busybox$' <<<"$l"; then
+        ilist=$l
+        break
+    fi
+done
+[[ -n $ilist ]] || die "cannot find the main archive (init, busybox) in the live initramfs"
 for c in sh mount umount mkdir sleep find losetup blkid lsblk mountpoint readlink modprobe dmesg tail cat; do
     grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" || die "the live initramfs has no $c, which hooks/simurvan-medium or simurvan-shell runs"
 done

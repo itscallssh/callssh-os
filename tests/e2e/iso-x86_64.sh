@@ -116,9 +116,13 @@ esp_add_options "$WORK/under-test.iso" "script=http://10.0.2.2:8000/live.sh cons
     die "cannot prepare the ISO's entry"
 vm install -cdrom "$WORK/under-test.iso" -boot d
 rm -f -- "$WORK/under-test.iso"
-# What the firmware and the loader showed, before the live system's first word.
-if sed -n '1,/ISO-E2E:/p' "$WORK/install.log" | grep -aiE 'arch linux|install medium' | head -n 3 | grep .; then
-    die "the ISO's boot still names Arch (ADR 0026)"
+# What the firmware, the loader and the live system's start printed (the
+# serial console shows lines the screen hides), before the test's first
+# word: no Arch Linux. (systemd's own greeting is hidden by quiet; the
+# names it takes it from are checked on the live system, iso-live.sh.)
+started=$(sed -n '1,/ISO-E2E:/p' "$WORK/install.log" | tr -d '\r' | sed 's/\x1b\[[0-9;]*m//g')
+if grep -aiE 'arch linux|welcome to arch' <<<"$started" | head -n 3 | grep .; then
+    die "the ISO's start still names Arch (ADR 0026)"
 fi
 say "PASS nothing named Arch while the ISO started"
 grep -a 'ISO-E2E' "$WORK/install.log" || true

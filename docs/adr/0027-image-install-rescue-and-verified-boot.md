@@ -1,6 +1,6 @@
 # 0027. Next-generation ISO: image install, rescue medium, verified boot
 
-- Status: proposed (2026-12-01); waiting on Saman's approval before any code
+- Status: accepted (2026-12-01, Saman: "choose what install really needs and do it"); decision 6 stays proposed until its probe passes
 - Date: 2026-12-01
 - Amends: [0022](0022-native-installer.md) (how the installer writes the
   system), [0024](0024-disk-encryption-and-choices-by-keyboard.md)
@@ -157,8 +157,10 @@ Repository hygiene found in the audit:
   A hygiene, B phase machine and events, C image install, D rescue,
   E encryption default and recovery key and preflight, F verified boot
   (probe first). Each one is useful on its own.
-- Phase 1's 30-day count is about the installed system, not the installer
-  (decision for Saman: see the PR).
+- Phase 1's 30-day count is about the installed system, not the
+  installer: it continues on the machine already installed, no reinstall.
+  `v0.1.0` ships the installer that is on `main` and green in ISO E2E on
+  the day the count ends.
 
 ## Rollback
 Each part is separate. The image install keeps the `pacstrap` path as the

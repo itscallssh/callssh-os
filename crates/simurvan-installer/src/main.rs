@@ -35,6 +35,9 @@ fn main() -> ExitCode {
         ["--plan", f] => unattended(f, false),
         ["--render", dir] => tui::render_all(std::path::Path::new(dir)),
         ["--medium-check"] => medium_check(),
+        // Build time (iso/make-image.sh): exit 0 when NAME may be chosen as
+        // a user name (the image's own users and groups must not be).
+        ["--check-username", name] => simurvan_install_core::answers::check_username(name),
         // Build time (iso/build.sh, ADR 0027): what the image installs, and
         // the files it leaves to the live root.
         ["--packages", base] => std::fs::read_to_string(base)

@@ -61,6 +61,16 @@ find "$tgt/var/cache/pacman/pkg" "$tgt/var/log" "$tgt/tmp" "$tgt/var/tmp" -minde
 rm -f -- "$tgt"/boot/initramfs-*.img
 [[ -n $(compgen -G "$tgt/boot/vmlinuz-*") ]] || die "no kernel in $tgt/boot"
 
+# Every user and group the image makes must be a user name the installer
+# refuses: useradd makes a group named like the person, so a taken name
+# stops the install at Create the user, after the disk was erased.
+taken=()
+while IFS=: read -r name _; do
+    [[ -n $name ]] || continue
+    "$installer" --check-username "$name" >/dev/null 2>&1 && taken+=("$name")
+done < <(cat -- "$tgt/etc/passwd" "$tgt/etc/group")
+((${#taken[@]} == 0)) || die "user names the image uses but the installer allows (add to answers::RESERVED): ${taken[*]}"
+
 say "image: finding the files the live root already has"
 "$installer" --image-shared "$tgt" "$live" "$work"
 install -m644 "$work/shared.list" "$out/shared.list"

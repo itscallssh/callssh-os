@@ -193,6 +193,16 @@ if curl -fsS -m 5 -o /dev/null https://geo.mirror.pkgbuild.com/ 2>/dev/null; the
 else
     say "PASS the network is cut: the next install is offline"
 fi
+# The console font (packaging/console-font): chosen for this screen and
+# loaded, so the installer's checks and spinner are drawn as themselves.
+systemctl start simurvan-console-font.service 2>/dev/null
+cf=$(sed -n 's/^FONT=//p' /etc/vconsole.conf 2>/dev/null)
+if systemctl is-active --quiet simurvan-console-font.service && [[ $cf == simurvan-* ]]; then
+    say "PASS console font $cf ($(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null))"
+else
+    say "FAIL console font: unit $(systemctl is-active simurvan-console-font.service), FONT=${cf:-none}"
+    journalctl -b --no-pager -u simurvan-console-font.service -u systemd-vconsole-setup.service | tail -n 10 | sed 's/^/    journal: /'
+fi
 t0=$(date +%s)
 on_tty2 /root/tui-2.err
 tui "E2E-KEYS {ret}" 6

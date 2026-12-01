@@ -698,22 +698,21 @@ impl App {
     }
 }
 
-#[allow(
-    clippy::comparison_chain,
-    reason = "before, at and after the current screen"
-)]
-fn header(app: &App) -> Paragraph<'static> {
-    let names = [
-        "Simurvan",
-        "Machine",
-        "Where",
-        "How",
-        "You",
-        "Region",
-        "Look again",
-        "Installing",
-    ];
-    let at = match app.screen {
+/// The steps of the guided install, as the stepper names them.
+const STEPPER: [&str; 8] = [
+    "Welcome",
+    "Machine",
+    "Where",
+    "How",
+    "You",
+    "Region",
+    "Look again",
+    "Installing",
+];
+
+/// Where the stepper is: the index of the current screen in [`STEPPER`].
+fn stepper_at(screen: Screen) -> usize {
+    match screen {
         Screen::Welcome => 0,
         Screen::Machine => 1,
         Screen::Where => 2,
@@ -722,26 +721,52 @@ fn header(app: &App) -> Paragraph<'static> {
         Screen::Region => 5,
         Screen::Look => 6,
         Screen::Installing | Screen::Done => 7,
-    };
-    let mut spans = vec![Span::styled(
-        "  S I M U R V A N   ",
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-    )];
-    for (i, n) in names.iter().enumerate() {
-        let st = if i == at {
-            Style::default()
-                .fg(BASE)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD)
-        } else if i < at {
-            Style::default().fg(FIRUZE)
-        } else {
-            Style::default().fg(MUTED)
-        };
-        spans.push(Span::styled(format!(" {n} "), st));
-        spans.push(Span::raw(" "));
     }
-    Paragraph::new(vec![Line::raw(""), Line::from(spans)]).style(Style::default().bg(BASE))
+}
+
+/// The stepper under the name: each step done with a check, the current
+/// one lit, the rest dim, joined by a line that fills as they are done.
+/// Where the width is short, only the marks and the current step's name.
+fn stepper(app: &App, room: u16) -> Line<'static> {
+    let at = stepper_at(app.screen);
+    let finished = app.screen == Screen::Done && app.outcome == Some(Ok(()));
+    // "✓ Name" each, " ─ " between, two more for the lit one's padding.
+    let full: usize =
+        STEPPER.iter().map(|n| n.chars().count() + 2).sum::<usize>() + 3 * (STEPPER.len() - 1) + 2;
+    let names = full <= usize::from(room);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (i, n) in STEPPER.iter().enumerate() {
+        if i > 0 {
+            let col = if i <= at { FIRUZE } else { BORDER };
+            let join = if names { " \u{2500} " } else { "\u{2500}" };
+            spans.push(Span::styled(join, Style::default().fg(col)));
+        }
+        let done = i < at || finished;
+        let (mark, st) = if done {
+            ("\u{2713}", Style::default().fg(FIRUZE))
+        } else if i == at {
+            (
+                "\u{25CF}",
+                Style::default()
+                    .fg(BASE)
+                    .bg(ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("\u{25CB}", Style::default().fg(MUTED))
+        };
+        let lit = i == at && !done;
+        let text = match (names || lit, lit) {
+            (true, true) => format!(" {mark} {n} "),
+            (true, false) => format!("{mark} {n}"),
+            (false, _) => mark.to_owned(),
+        };
+        spans.push(Span::styled(text, st));
+    }
+    let width: usize = spans.iter().map(Span::width).sum();
+    let pad = usize::from(room).saturating_sub(width) / 2;
+    spans.insert(0, Span::raw(" ".repeat(pad)));
+    Line::from(spans)
 }
 
 fn card(title: &str) -> Block<'static> {
@@ -845,7 +870,8 @@ const WORDMARK: [&str; 5] = [
 /// The name, drawn column by column as the animation goes, with a light of
 /// turquoise passing through it.
 fn wordmark(app: &App, room: u16) -> Vec<Line<'static>> {
-    let width = WORDMARK[0].chars().count();
+    let scale = scale_for(room);
+    let width = WORDMARK[0].chars().count() * scale;
     let pad = " ".repeat(usize::from(room).saturating_sub(width) / 2);
     let shown = (app.anim * width * 2 / ANIM_FRAMES).min(width);
     let light = (app.anim * (width + 12) / ANIM_FRAMES).saturating_sub(6);
@@ -854,12 +880,13 @@ fn wordmark(app: &App, room: u16) -> Vec<Line<'static>> {
         .map(|row| {
             let spans: Vec<Span> = row
                 .chars()
+                .flat_map(|c| std::iter::repeat_n(c, scale))
                 .enumerate()
                 .map(|(x, c)| {
                     if x >= shown {
                         return Span::raw(" ");
                     }
-                    let near = x.abs_diff(light) <= 2 && !app.anim_over();
+                    let near = x.abs_diff(light) <= 2 * scale && !app.anim_over();
                     Span::styled(
                         c.to_string(),
                         Style::default()
@@ -875,19 +902,23 @@ fn wordmark(app: &App, room: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// The name twice as wide when it fits: each stroke two cells, as solid
+/// as the console's cells (half as wide as tall) allow.
+fn scale_for(room: u16) -> usize {
+    if usize::from(room) >= WORDMARK[0].chars().count() * 2 + 4 {
+        2
+    } else {
+        1
+    }
+}
+
 /// Rows the name takes above a card: a blank, the five rows, a blank.
 const BRAND_ROWS: u16 = 7;
 
 /// The name, large and whole, with a light of turquoise drifting through it
 /// as the screen waits (one column per tick).
 fn brand(app: &App, room: u16) -> Vec<Line<'static>> {
-    // Twice as wide when it fits: each stroke two cells, as solid as the
-    // console's square-ish cells allow.
-    let scale = if usize::from(room) >= WORDMARK[0].chars().count() * 2 + 4 {
-        2
-    } else {
-        1
-    };
+    let scale = scale_for(room);
     let width = WORDMARK[0].chars().count() * scale;
     let pad = " ".repeat(usize::from(room).saturating_sub(width) / 2);
     let light = app.tick % (width + 24);
@@ -1136,13 +1167,13 @@ fn log_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
 pub fn draw(f: &mut ratatui::Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::default().style(Style::default().bg(BASE)), area);
-    let [top, body, foot] = Layout::vertical([
-        Constraint::Length(3),
+    let [_, body, foot] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Min(5),
         Constraint::Length(2),
     ])
     .areas(area);
-    f.render_widget(header(app), top);
+    // The stepper's two rows (its line and a blank) come off the top.
     let inner = centre(body, 96);
     let list_h = usize::from(inner.height.saturating_sub(12)).clamp(3, 14);
     let mut lines: Vec<Line> = Vec::new();
@@ -1476,7 +1507,16 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     }
     // The name, large, above the card whenever the screen has the room
     // (Done draws its own, moving).
-    let mut card_area = inner;
+    // The stepper, always; the name, large, above it whenever the screen
+    // has the room (Done draws its own, moving).
+    let [step_row, _, rest] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+    ])
+    .areas(inner);
+    let mut card_area = rest;
+    let mut step_area = step_row;
     let done_ok = app.screen == Screen::Done && app.outcome == Some(Ok(()));
     let failed = app.screen == Screen::Done && matches!(app.outcome, Some(Err(_)));
     let show_log =
@@ -1492,15 +1532,25 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         })
         .sum();
     let need = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(4);
-    if !done_ok && !show_log && inner.height >= need.saturating_add(BRAND_ROWS) {
-        let [b, rest] =
-            Layout::vertical([Constraint::Length(BRAND_ROWS), Constraint::Min(3)]).areas(inner);
+    if !done_ok && !show_log && rest.height >= need.saturating_add(BRAND_ROWS) {
+        let [b, s, _, r] = Layout::vertical([
+            Constraint::Length(BRAND_ROWS - 1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+        ])
+        .areas(inner);
         f.render_widget(
             Paragraph::new(brand(app, b.width)).style(Style::default().bg(BASE)),
             b,
         );
-        card_area = rest;
+        step_area = s;
+        card_area = r;
     }
+    f.render_widget(
+        Paragraph::new(stepper(app, step_area.width)).style(Style::default().bg(BASE)),
+        step_area,
+    );
     // Installing: Enter opens what each step is doing under the steps; a
     // stopped install shows it without asking.
     if show_log {
@@ -2191,6 +2241,44 @@ mod tests {
     }
 
     #[test]
+    fn the_stepper_checks_what_is_done_and_lights_where_it_is() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::How;
+        let line: String = stepper(&a, 96)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            line.contains("\u{2713} Where \u{2500}  \u{25CF} How "),
+            "{line}"
+        );
+        assert!(line.contains("\u{25CB} Installing"), "{line}");
+        // Narrow: marks only, and the current step's name.
+        let line: String = stepper(&a, 60)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            line.contains("\u{25CF} How") && !line.contains("Where"),
+            "{line}"
+        );
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        let line: String = stepper(&a, 96)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            line.contains("\u{2713} Installing") && !line.contains('\u{25CB}'),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn enter_shows_and_hides_what_each_step_is_doing() {
         let Ok(t) = tempfile::tempdir() else { return };
         let mut a = ready(t.path());
@@ -2342,7 +2430,13 @@ mod tests {
             a.screen = s;
             for (w, h) in [(80, 25), (100, 37), (160, 50)] {
                 let text = render_text(&a, w, h);
-                assert!(text.contains("S I M U R V A N"), "{s:?} {w}x{h}");
+                // The stepper names where the install is; the small name in
+                // the corner is gone (the large one is the only one).
+                assert!(
+                    text.contains(STEPPER[stepper_at(s)]),
+                    "{s:?} {w}x{h}\n{text}"
+                );
+                assert!(!text.contains("S I M U R V A N"), "{s:?} {w}x{h}");
             }
         }
         a.step = Some(6);

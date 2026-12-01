@@ -97,7 +97,19 @@ if chosen), installs Arch as of the snapshot day and
 Simurvan, and installs Limine (ADR 0021) with both fallback slots, then
 verifies the result before offering the reboot.
 
-The name is drawn large above every screen that has the room. *Installing*
+The name is drawn large above every screen that has the room, with the
+stepper under it (each step done checked, the current one lit; marks only
+where the screen is narrow); there is no small name in a corner.
+
+The console (live and installed) uses Simurvan's own font, sized for the
+screen by `simurvan-console-font.service` (`/usr/lib/simurvan/console-font`:
+the largest of 16/20/24/28/32 px that leaves 45 rows and 120 columns,
+written as `FONT=` in `/etc/vconsole.conf` unless the owner set another
+font). It is Terminus Bold with the glyphs the installer draws that
+Terminus lacks (check, cross, spinner, dots); `packaging/console-font/make.py`
+makes it from the pinned Terminus package and `tests/console_font_test.sh`
+checks the shipped files are its output and hold every character the
+installer uses. *Installing*
 shows a bar, each step with its state and how long it took, and under the
 running step the line it is on now (the file being written, with a count).
 Enter opens the details: every command as it starts and every line it

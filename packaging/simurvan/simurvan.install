@@ -9,6 +9,9 @@ post_install() {
     # nothing on a machine without a trial pending.
     systemctl enable --quiet simurvan-boot-check.service 2>/dev/null ||
         echo "simurvan: enable simurvan-boot-check.service by hand"
+    # The console's font for the screen (packaging/console-font).
+    systemctl enable --quiet simurvan-console-font.service 2>/dev/null ||
+        echo "simurvan: enable simurvan-console-font.service by hand"
     repo_section
 }
 
@@ -28,5 +31,5 @@ post_upgrade() {
 }
 
 pre_remove() {
-    systemctl disable --quiet simurvan-update-recover.service simurvan-boot-check.service 2>/dev/null || true
+    systemctl disable --quiet simurvan-update-recover.service simurvan-boot-check.service simurvan-console-font.service 2>/dev/null || true
 }

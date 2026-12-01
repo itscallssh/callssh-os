@@ -19,7 +19,7 @@
 #   tests/e2e/refuse-x86_64.sh ISO WORK_DIR [SCENARIO...]
 #
 # Needs qemu-system-x86 qemu-utils ovmf libarchive-tools xorriso
-# sbsigntool openssl python3 and virt-fw-vars (pip: virt-firmware), and
+# sbsigntool openssl python3 and virt-fw-vars (pip: tests/e2e/requirements.txt), and
 # /dev/kvm for a run of minutes. Never touches a real disk.
 
 set -Eeuo pipefail

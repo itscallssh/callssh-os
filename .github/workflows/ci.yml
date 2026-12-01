@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
       - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh tests/limine/*.sh
-      - run: shellcheck iso/build.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity system/usr/lib/simurvan/*
+      - run: shellcheck iso/build.sh iso/limine-iso.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity system/usr/lib/simurvan/*
       - run: shellcheck -x -P packaging packaging/*.sh packaging/*/*.install && shellcheck -x -P . packaging/*/PKGBUILD
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
@@ -58,13 +58,16 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel rust git lua python libisoburn syslinux libarchive gnupg
+      - run: pacman -Syu --noconfirm --needed base-devel rust git lua python libisoburn syslinux libarchive gnupg mtools dosfstools
       - uses: actions/checkout@v4
       - run: cargo test --all --locked
       - run: cargo build --locked -p simurvan-cli -p simurvan-installer
       # The medium check (ADR 0025) on a real ISO made by xorriso as
       # mkarchiso makes it, read back as iso/build.sh does.
       - run: bash tests/medium_iso_test.sh
+      # The ISO's UEFI loader: Limine in place of systemd-boot (ADR 0021,
+      # amendment of 2026-12-01), in a stand-in tree and ESP image.
+      - run: bash tests/iso_limine_test.sh
       # The Hyprland config against the 0.57.2 Lua API stubs, with every
       # theme rendered by the binary just built.
       - run: python3 tests/hypr_lua_check.py target/debug/simurvan

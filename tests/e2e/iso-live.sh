@@ -9,18 +9,26 @@ set -uo pipefail
 exec > >(tee -a /dev/ttyS0) 2>&1  # and tty1, where this runs
 
 say() { printf 'ISO-E2E: %s\n' "$*"; }
-# How this live system was started: by the ISO's own systemd-boot, which
-# says so in the Boot Loader Interface (never QEMU -kernel).
+# How this live system was started: by the ISO's own Limine (ADR 0021,
+# amendment of 2026-12-01), which says so in the Boot Loader Interface
+# (never QEMU -kernel), with the pinned binary.
 bli() { local f=/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; [[ -f $f ]] && tail -c +5 "$f" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
 li=$(bli LoaderInfo) sel=$(bli LoaderEntrySelected)
-if [[ $li == systemd-boot* && -n $sel ]]; then
+if [[ $li == [Ll]imine* && -n $sel ]]; then
     say "PASS the live ISO booted through its own EFI loader ($li, entry $sel)"
 else
     say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
 fi
+esp_bin=$(find /run/archiso/bootmnt/EFI/BOOT -maxdepth 1 -iname 'BOOTX64.EFI' -print -quit)
+if [[ -n $esp_bin && -f /usr/share/limine/BOOTX64.EFI ]] && cmp -s "$esp_bin" /usr/share/limine/BOOTX64.EFI; then
+    say "PASS the ISO's EFI/BOOT/BOOTX64.EFI is the live system's limine ($(pacman -Q limine))"
+else
+    say "FAIL the ISO's EFI binary is not the live system's limine: $(pacman -Q limine 2>&1)"
+fi
 # The ISO starts as Simurvan (ADR 0026): its own entry, quiet with the boot
 # screen, the theme in the live initramfs, and the live system's names.
-if [[ $sel == 01-simurvan.conf ]] && grep -qwE 'quiet' /proc/cmdline && grep -qwE 'splash' /proc/cmdline; then
+if [[ $sel == Simurvan ]] && grep -qwE 'quiet' /proc/cmdline && grep -qwE 'splash' /proc/cmdline &&
+    ! grep -qw 'accessibility=on' /proc/cmdline; then
     say "PASS the ISO started its Simurvan entry, quiet, with the boot screen"
 else
     say "FAIL the ISO's entry: '$sel', command line: $(cat /proc/cmdline)"

@@ -34,6 +34,14 @@ hl.config({
     },
 })
 
+-- The keyboard chosen at install (/etc/simurvan/keyboard.lua, written by
+-- simurvan-installer with KEYMAP in /etc/vconsole.conf): it replaces the
+-- layouts above. Systems installed before it have none.
+local ok_kb, err_kb = pcall(require, "/etc/simurvan/keyboard")
+if not ok_kb and not tostring(err_kb):find("not found", 1, true) then
+    print("simurvan: /etc/simurvan/keyboard.lua: " .. tostring(err_kb))
+end
+
 hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c 'qs -p /usr/share/simurvan/shell/greeter.qml; rc=$?; "
         .. "[ \"$rc\" = 0 ] || echo \"$rc\" > \"$SIMURVAN_GREETER_STATE/failed\"; "

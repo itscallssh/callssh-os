@@ -196,6 +196,92 @@ pub fn filter_keymaps(maps: &[String], query: &str) -> Vec<usize> {
     v.into_iter().map(|(_, i)| i).collect()
 }
 
+/// Where systemd keeps the console keymap -> XKB layout table (the same
+/// table `localectl` uses).
+pub const KBD_MODEL_MAP: &str = "/usr/share/systemd/kbd-model-map";
+
+/// The graphical keyboard layout of a console keymap: what the login
+/// screen and the desktop (Hyprland) use, so a password typed on the
+/// console during the install is typed the same way after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Xkb {
+    pub layout: String,
+    pub variant: String,
+}
+
+/// A name safe to write into a Lua string and a config line.
+fn xkb_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ','))
+}
+
+/// The layout for `keymap` in a `kbd-model-map` table (`console layout
+/// model variant options` per line, `-` for none), or `None` when the
+/// table has no line for it, or a line that is not a plain name. Where
+/// a line names several layouts (`ru` is `us,ru`), the first one that is
+/// not `us` is taken, with its variant: the user switches to US English
+/// with the layout switch the desktop already has.
+pub fn xkb_for(table: &str, keymap: &str) -> Option<Xkb> {
+    table
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 || f[0] != keymap {
+                return None;
+            }
+            let none = |v: &str| {
+                if v == "-" {
+                    String::new()
+                } else {
+                    v.to_owned()
+                }
+            };
+            let layouts: Vec<&str> = f[1].split(',').collect();
+            let variants: Vec<String> = none(f[3]).split(',').map(str::to_owned).collect();
+            let i = layouts.iter().position(|l| *l != "us").unwrap_or(0);
+            let layout = (*layouts.get(i)?).to_owned();
+            let variant = variants.get(i).cloned().unwrap_or_default();
+            (xkb_name(&layout) && (variant.is_empty() || xkb_name(&variant)))
+                .then_some(Xkb { layout, variant })
+        })
+}
+
+/// The keymaps of `maps` that have a graphical layout in `table`, in
+/// their order: the only ones the installer offers, so the keyboard
+/// chosen is the same on the console, at the disk's passphrase, on the
+/// login screen and on the desktop.
+pub fn with_xkb(maps: Vec<String>, table: &str) -> Vec<String> {
+    maps.into_iter()
+        .filter(|m| xkb_for(table, m).is_some())
+        .collect()
+}
+
+/// `/etc/simurvan/keyboard.lua`: the layout chosen at install, read by
+/// the login screen and the desktop after their defaults (the Persian
+/// layout stays the second one, switched with Alt+Shift).
+pub fn keyboard_lua(x: &Xkb) -> String {
+    let (layout, variant) = if x.layout == "ir" {
+        ("ir".to_owned(), x.variant.clone())
+    } else {
+        (format!("{},ir", x.layout), format!("{},", x.variant))
+    };
+    let variant_line = if x.variant.is_empty() {
+        String::new()
+    } else {
+        format!("        kb_variant = \"{variant}\",\n")
+    };
+    format!(
+        "-- Written by simurvan-installer: the keyboard chosen at install, the\n\
+         -- same as KEYMAP in /etc/vconsole.conf. Read by the login screen and the\n\
+         -- desktop after their defaults; change both together.\n\
+         hl.config({{\n    input = {{\n        kb_layout = \"{layout}\",\n{variant_line}    }},\n}})\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +363,55 @@ mod tests {
         assert!(!z.iter().any(|r| r.zone == "Europe/Nowhere"));
         assert_eq!(filter(&z, "atlantis"), Vec::<usize>::new());
         assert_eq!(filter(&z, "").len(), z.len());
+    }
+
+    const MAP: &str = "# Console  XKB layout  XKB model  XKB variant  XKB options\n\
+        us  us  pc105+inet  -  terminate:ctrl_alt_bksp\n\
+        uk  gb  pc105+inet  -  terminate:ctrl_alt_bksp\n\
+        de-latin1-nodeadkeys  de  pc105  nodeadkeys  terminate:ctrl_alt_bksp\n\
+        ru  us,ru  pc105  ,  terminate:ctrl_alt_bksp,grp:shift_toggle\n\
+        bad  de\"x  pc105  -  -\n";
+
+    #[test]
+    fn graphical_layout_of_a_console_keymap() {
+        let x = |l: &str, v: &str| {
+            Some(Xkb {
+                layout: l.into(),
+                variant: v.into(),
+            })
+        };
+        assert_eq!(xkb_for(MAP, "us"), x("us", ""));
+        assert_eq!(xkb_for(MAP, "uk"), x("gb", ""));
+        assert_eq!(xkb_for(MAP, "de-latin1-nodeadkeys"), x("de", "nodeadkeys"));
+        // A line of two layouts: the one that is not US English.
+        assert_eq!(xkb_for(MAP, "ru"), x("ru", ""));
+        // Not in the table, or not a plain name: never offered.
+        assert_eq!(xkb_for(MAP, "fr"), None);
+        assert_eq!(xkb_for(MAP, "bad"), None);
+        assert_eq!(xkb_for(MAP, "u"), None);
+        let maps = vec!["us".to_owned(), "fr".into(), "uk".into(), "bad".into()];
+        assert_eq!(with_xkb(maps, MAP), vec!["us".to_owned(), "uk".into()]);
+    }
+
+    #[test]
+    fn keyboard_lua_keeps_persian_second() {
+        let us = keyboard_lua(&Xkb {
+            layout: "us".into(),
+            variant: String::new(),
+        });
+        assert!(us.contains("kb_layout = \"us,ir\""), "{us}");
+        assert!(!us.contains("kb_variant"), "{us}");
+        let de = keyboard_lua(&Xkb {
+            layout: "de".into(),
+            variant: "nodeadkeys".into(),
+        });
+        assert!(de.contains("kb_layout = \"de,ir\""), "{de}");
+        assert!(de.contains("kb_variant = \"nodeadkeys,\""), "{de}");
+        let ir = keyboard_lua(&Xkb {
+            layout: "ir".into(),
+            variant: String::new(),
+        });
+        assert!(ir.contains("kb_layout = \"ir\""), "{ir}");
     }
 
     #[test]

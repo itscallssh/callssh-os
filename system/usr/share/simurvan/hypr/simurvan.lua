@@ -78,6 +78,14 @@ hl.config({
     },
 })
 
+-- The keyboard chosen at install (/etc/simurvan/keyboard.lua, written by
+-- simurvan-installer with KEYMAP in /etc/vconsole.conf): it replaces the
+-- layouts above. Systems installed before it have none.
+local ok_kb, err_kb = pcall(require, "/etc/simurvan/keyboard")
+if not ok_kb and not tostring(err_kb):find("not found", 1, true) then
+    print("simurvan: /etc/simurvan/keyboard.lua: " .. tostring(err_kb))
+end
+
 -- One calm curve, 160 ms or less everywhere.
 hl.curve("calm", { type = "bezier", points = { { 0.2, 0.0 }, { 0.0, 1.0 } } })
 hl.animation({ leaf = "windows", enabled = true, speed = 2, bezier = "calm", style = "popin 92%" })

@@ -63,6 +63,9 @@ const MUTED: Color = Color::Indexed(11);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Welcome,
+    /// The keyboard, first: every later screen is typed with it, the
+    /// passphrase and the password included (loaded at once).
+    Keyboard,
     /// What this machine needs (ADR 0025 decision 3).
     Machine,
     Where,
@@ -94,13 +97,6 @@ pub enum HowStep {
     Way,
     Encrypt,
     Passphrase,
-}
-
-/// The steps of *Region*: the time zone, then the keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegionStep {
-    Zone,
-    Keyboard,
 }
 
 /// A list filtered by what is typed: `sel` is a position in `shown`.
@@ -163,7 +159,11 @@ pub struct App {
     pub pass_field: usize,
     pub you: [String; 5],
     pub you_field: usize,
-    pub region: RegionStep,
+    /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
+    /// the default, which loads nothing.
+    pub loadkeys: fn(&str) -> Result<(), String>,
+    /// The keymap last loaded on this console.
+    pub loaded: Option<String>,
     pub zones: Vec<Zone>,
     pub zone: Picker,
     pub maps: Vec<String>,
@@ -175,6 +175,11 @@ pub struct App {
     pub done_steps: usize,
     pub notes: Vec<String>,
     pub outcome: Option<Result<(), String>>,
+    /// After a finished install: the new system written out and its disk
+    /// let go of (sync, unmount, the encrypted root closed), before *Done*
+    /// asks for the USB stick to be removed: the live system runs from
+    /// the stick, so it must not go while the disk is still in use.
+    pub closed: Option<Result<(), String>>,
     /// Frames of the *Done* animation drawn so far.
     pub anim: usize,
     pub tick: usize,
@@ -230,7 +235,9 @@ impl App {
                 "simurvan".into(),
             ],
             you_field: 0,
-            region: RegionStep::Zone,
+            loadkeys: |_| Ok(()),
+            loaded: None,
+            closed: None,
             zones: Vec::new(),
             zone: Picker::default(),
             maps: Vec::new(),
@@ -258,7 +265,12 @@ impl App {
             took: vec![None; steps::STEPS.len()],
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
-        let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
+        // Only keyboards the login screen and desktop have too.
+        let table = std::fs::read_to_string(regions::KBD_MODEL_MAP).unwrap_or_default();
+        let k = regions::with_xkb(
+            regions::keymaps(Path::new("/usr/share/kbd/keymaps")),
+            &table,
+        );
         a.set_regions(z, k);
         a
     }
@@ -401,7 +413,7 @@ impl App {
         match self.screen {
             Screen::Welcome => match k.code {
                 KeyCode::Enter if self.checks.iter().all(|c| c.ok) => {
-                    self.screen = Screen::Machine;
+                    self.screen = Screen::Keyboard;
                     self.error = None;
                 }
                 KeyCode::Enter => self.error = Some("fix what is marked above first".into()),
@@ -419,11 +431,12 @@ impl App {
                     }
                 },
                 KeyCode::Esc => {
-                    self.screen = Screen::Welcome;
+                    self.screen = Screen::Keyboard;
                     self.error = None;
                 }
                 _ => {}
             },
+            Screen::Keyboard => self.picker_key(k.code, false),
             Screen::Where => match k.code {
                 KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
                     self.disk = step_choice(self.disk, self.disks.len(), k.code);
@@ -527,7 +540,6 @@ impl App {
                             self.error = Some(format!("{}: {e}", YOU[i]));
                         } else {
                             self.screen = Screen::Region;
-                            self.region = RegionStep::Zone;
                             self.error = None;
                         }
                     }
@@ -539,7 +551,7 @@ impl App {
                 }
                 _ => {}
             },
-            Screen::Region => self.region_key(k.code),
+            Screen::Region => self.picker_key(k.code, true),
             // Any key but Enter takes back an install waiting for the
             // medium's verdict.
             Screen::Look if self.pending.is_some() && k.code != KeyCode::Enter => {
@@ -553,7 +565,6 @@ impl App {
                 }
                 KeyCode::Esc => {
                     self.screen = Screen::Region;
-                    self.region = RegionStep::Keyboard;
                     self.error = None;
                 }
                 KeyCode::Enter => {
@@ -592,13 +603,15 @@ impl App {
         None
     }
 
-    /// A key on *Region*: search, move, take, or go back.
-    fn region_key(&mut self, k: KeyCode) {
+    /// A key on a list with search (*Keyboard*, or the time zone on
+    /// *Region*): search, move, take, or go back.
+    fn picker_key(&mut self, k: KeyCode, is_zone: bool) {
         let zones = &self.zones;
         let maps = &self.maps;
-        let (picker, is_zone) = match self.region {
-            RegionStep::Zone => (&mut self.zone, true),
-            RegionStep::Keyboard => (&mut self.map, false),
+        let picker = if is_zone {
+            &mut self.zone
+        } else {
+            &mut self.map
         };
         let refilter = |p: &mut Picker| {
             p.shown = if is_zone {
@@ -624,25 +637,36 @@ impl App {
             KeyCode::Enter if picker.current().is_none() => {
                 self.error = Some(format!("nothing matches \u{201c}{}\u{201d}", picker.query));
             }
-            KeyCode::Enter => match self.region {
-                RegionStep::Zone => self.region = RegionStep::Keyboard,
-                RegionStep::Keyboard => match Plan::new(&self.disks, self.answers()) {
-                    Ok(p) => {
-                        self.plan = Some(p);
-                        self.typed.clear();
-                        self.screen = Screen::Look;
-                        self.error = None;
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                },
-            },
-            KeyCode::Esc => match self.region {
-                RegionStep::Keyboard => self.region = RegionStep::Zone,
-                RegionStep::Zone => {
-                    self.screen = Screen::You;
+            KeyCode::Enter if is_zone => match Plan::new(&self.disks, self.answers()) {
+                Ok(p) => {
+                    self.plan = Some(p);
+                    self.typed.clear();
+                    self.screen = Screen::Look;
                     self.error = None;
                 }
+                Err(e) => self.error = Some(e.to_string()),
             },
+            // The keyboard works from here on: what is typed next (the
+            // passphrase, the password) is typed as it will be at boot.
+            KeyCode::Enter => {
+                let map = self.keymap();
+                match (self.loadkeys)(&map) {
+                    Ok(()) => {
+                        self.loaded = Some(map);
+                        self.screen = Screen::Machine;
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(format!("keyboard {map} could not be loaded: {e}")),
+                }
+            }
+            KeyCode::Esc => {
+                self.screen = if is_zone {
+                    Screen::You
+                } else {
+                    Screen::Welcome
+                };
+                self.error = None;
+            }
             _ => {}
         }
     }
@@ -699,13 +723,14 @@ impl App {
 }
 
 /// The steps of the guided install, as the stepper names them.
-const STEPPER: [&str; 8] = [
+const STEPPER: [&str; 9] = [
     "Welcome",
+    "Keyboard",
     "Machine",
     "Where",
     "How",
     "You",
-    "Region",
+    "Time zone",
     "Look again",
     "Installing",
 ];
@@ -714,13 +739,14 @@ const STEPPER: [&str; 8] = [
 fn stepper_at(screen: Screen) -> usize {
     match screen {
         Screen::Welcome => 0,
-        Screen::Machine => 1,
-        Screen::Where => 2,
-        Screen::How => 3,
-        Screen::You => 4,
-        Screen::Region => 5,
-        Screen::Look => 6,
-        Screen::Installing | Screen::Done => 7,
+        Screen::Keyboard => 1,
+        Screen::Machine => 2,
+        Screen::Where => 3,
+        Screen::How => 4,
+        Screen::You => 5,
+        Screen::Region => 6,
+        Screen::Look => 7,
+        Screen::Installing | Screen::Done => 8,
     }
 }
 
@@ -1423,7 +1449,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                 ));
                 lines.push(field(app, "Again", &app.pass[1], true, app.pass_field == 1));
                 lines.push(hint(
-                    "   At least 8 characters, typed with the keyboard you choose next.",
+                    "   At least 8 characters. You type it at every start, on this keyboard.",
                 ));
             }
             "How"
@@ -1449,38 +1475,39 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             ));
             "You"
         }
+        Screen::Keyboard => {
+            lines.push(Line::styled(
+                "Which keyboard? Type to search. It works as soon as you choose it,",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::styled(
+                "so the passphrase and password are typed as they will be at boot.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            lines.extend(picker_lines(
+                app,
+                &app.map,
+                "Search",
+                &|i| app.maps.get(i).cloned().unwrap_or_default(),
+                list_h,
+            ));
+            "Keyboard"
+        }
         Screen::Region => {
-            match app.region {
-                RegionStep::Zone => {
-                    lines.push(Line::styled(
-                        "Where are you? Type a country or a city: the clock follows it.",
-                        Style::default().fg(TEXT),
-                    ));
-                    lines.push(Line::raw(""));
-                    lines.extend(picker_lines(
-                        app,
-                        &app.zone,
-                        "Search",
-                        &|i| app.zones.get(i).map(Zone::label).unwrap_or_default(),
-                        list_h,
-                    ));
-                }
-                RegionStep::Keyboard => {
-                    lines.push(Line::styled(
-                        format!("Time zone {}. Which keyboard?", app.timezone()),
-                        Style::default().fg(TEXT),
-                    ));
-                    lines.push(Line::raw(""));
-                    lines.extend(picker_lines(
-                        app,
-                        &app.map,
-                        "Search",
-                        &|i| app.maps.get(i).cloned().unwrap_or_default(),
-                        list_h,
-                    ));
-                }
-            }
-            "Region"
+            lines.push(Line::styled(
+                "Where are you? Type a country or a city: the clock follows it.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            lines.extend(picker_lines(
+                app,
+                &app.zone,
+                "Search",
+                &|i| app.zones.get(i).map(Zone::label).unwrap_or_default(),
+                list_h,
+            ));
+            "Time zone"
         }
         Screen::Look => {
             if let Some(p) = &app.plan {
@@ -1552,14 +1579,22 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     lines.push(Line::styled(centred(n), Style::default().fg(SUB)));
                 }
                 lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    centred(if app.reboot {
-                        "Remove the USB stick, then press Enter to restart."
-                    } else {
-                        "Press Enter to return to the shell."
-                    }),
-                    Style::default().fg(TEXT),
-                ));
+                let leave = match (&app.closed, app.reboot) {
+                    (Some(Err(e)), _) => {
+                        lines.push(Line::styled(
+                            centred(&format!("Its disk could not be let go of yet: {e}")),
+                            Style::default().fg(WARN),
+                        ));
+                        if app.reboot {
+                            "Leave the USB stick in and press Enter to restart; take it out when the screen goes dark."
+                        } else {
+                            "Press Enter to return to the shell."
+                        }
+                    }
+                    (_, true) => "Remove the USB stick, then press Enter to restart.",
+                    (_, false) => "Press Enter to return to the shell.",
+                };
+                lines.push(Line::styled(centred(leave), Style::default().fg(TEXT)));
             }
             "Done"
         }
@@ -1675,15 +1710,15 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             card_area,
         );
     }
-    let keys = match (app.screen, app.how, app.region) {
+    let keys = match (app.screen, app.how) {
         (Screen::Welcome, ..) => "Enter continue    Esc leave",
         (Screen::Machine, ..) => "Enter continue    Esc back",
         (Screen::Where, ..) => "\u{2191}\u{2193} choose    Enter this disk    Esc back",
-        (Screen::How, HowStep::Passphrase, _) | (Screen::You, ..) => {
+        (Screen::How, HowStep::Passphrase) | (Screen::You, ..) => {
             "type    \u{2191}\u{2193} move    Enter next    Esc back"
         }
         (Screen::How, ..) => "\u{2191}\u{2193} choose    Enter this one    Esc back",
-        (Screen::Region, ..) => {
+        (Screen::Keyboard | Screen::Region, ..) => {
             "type to search    \u{2191}\u{2193} choose    Enter this one    Esc back"
         }
         (Screen::Look, ..) => "type the disk's path    Enter begin    Esc change something",
@@ -1756,6 +1791,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let mut app = App::new(checks, found);
     app.hardware = report;
     app.reboot = reboot;
+    app.loadkeys = loadkeys_now;
     // A panic must not leave the console raw, blank and recoloured: put it
     // back, then let the default hook print the message on a usable screen.
     let default_hook = std::panic::take_hook();
@@ -1777,11 +1813,9 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let r = event_loop(&mut term, &mut app);
     restore_terminal();
     r?;
-    if app.outcome == Some(Ok(())) {
-        crate::finish(&m)?;
-        if reboot {
-            let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
-        }
+    // The disk was let go of before Done showed (start_install).
+    if app.outcome == Some(Ok(())) && reboot {
+        let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
     }
     Ok(())
 }
@@ -1816,7 +1850,7 @@ fn restore_terminal() {
 }
 
 fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel::<Result<Event, Result<(), String>>>();
+    let (tx, rx) = mpsc::channel::<Result<Event, Finished>>();
     let m = Machine::system();
     let since = std::time::Instant::now();
     loop {
@@ -1827,8 +1861,9 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 Ok(e) => app.event(&e),
-                Err(outcome) => {
+                Err((outcome, closed)) => {
                     app.outcome = Some(outcome);
+                    app.closed = closed;
                     app.screen = Screen::Done;
                 }
             }
@@ -1857,19 +1892,40 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
     }
 }
 
-type Progress = mpsc::Sender<Result<Event, Result<(), String>>>;
+/// How the install ended, and, after one that finished, how letting go of
+/// its disk went.
+type Finished = (Result<(), String>, Option<Result<(), String>>);
+type Progress = mpsc::Sender<Result<Event, Finished>>;
 
-/// The install, in its own thread, reporting to the event loop.
+/// The install, in its own thread, reporting to the event loop. A finished
+/// one lets go of its disk here, before *Done* shows.
 fn start_install(tx: &Progress, confirmed: simurvan_install_core::plan::Confirmed) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         let m = Machine::system();
         let txe = tx.clone();
+        crate::forget_released(&m);
         let r = steps::install(&m, &Env::default(), &confirmed, &mut |e| {
             let _ = txe.send(Ok(e));
         });
-        let _ = tx.send(Err(r.map_err(|e| e.to_string())));
+        let closed = r.is_ok().then(|| {
+            let _ = tx.send(Ok(Event::Detail(
+                "writing everything to the disk and letting go of it".into(),
+            )));
+            crate::finish(&m)
+        });
+        let _ = tx.send(Err((r.map_err(|e| e.to_string()), closed)));
     });
+}
+
+/// Loads `map` on the console now (kbd's `loadkeys`): what is typed next
+/// already follows it.
+fn loadkeys_now(map: &str) -> Result<(), String> {
+    answers::check_keymap(map)?;
+    let m = Machine::system();
+    simurvan_system::Exec::output(&m.exec, "loadkeys", &[map])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Every screen with example data, as text, into `dir` (`--render DIR`):
@@ -1967,6 +2023,8 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
         files: 31,
     };
     a.hardware = sample_report();
+    a.screen = Screen::Keyboard;
+    shot("1-keyboard", &a)?;
     a.screen = Screen::Machine;
     shot("2-machine", &a)?;
     a.screen = Screen::Where;
@@ -2011,6 +2069,7 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     a.anim = ANIM_FRAMES / 2;
     shot("8-done-moving", &a)?;
     a.anim = ANIM_FRAMES;
+    a.closed = Some(Ok(()));
     shot("9-done", &a)?;
     Ok(())
 }
@@ -2104,6 +2163,12 @@ mod tests {
         let mut a = ready(t.path());
         assert_eq!(a.disk, 1, "the USB stick is not preselected");
         assert!(a.key(key(KeyCode::Enter)).is_none());
+        // The keyboard first, loaded as soon as it is taken.
+        assert_eq!(a.screen, Screen::Keyboard);
+        let _ = a.key(key(KeyCode::Down));
+        assert_eq!(a.keymap(), "de");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.loaded.as_deref(), Some("de"));
         assert_eq!(a.screen, Screen::Machine);
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert_eq!(a.screen, Screen::Where);
@@ -2153,11 +2218,8 @@ mod tests {
         typ(&mut a, "iran");
         assert_eq!(a.timezone(), "Asia/Tehran");
         let _ = a.key(key(KeyCode::Enter));
-        assert_eq!(a.region, RegionStep::Keyboard);
-        let _ = a.key(key(KeyCode::Down));
-        assert_eq!(a.keymap(), "de");
-        let _ = a.key(key(KeyCode::Enter));
         assert_eq!(a.screen, Screen::Look, "{:?}", a.error);
+        assert_eq!(a.answers().keymap, "de");
         let text = render_text(&a, 100, 40);
         assert!(text.contains("Erased, all of it"));
         assert!(text.contains("/dev/vda1") && text.contains("\"old\""));
@@ -2317,7 +2379,7 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("nothing matches"))
         );
-        assert_eq!(a.region, RegionStep::Zone);
+        assert_eq!(a.screen, Screen::Region);
         for _ in 0..8 {
             let _ = a.key(key(KeyCode::Backspace));
         }
@@ -2357,10 +2419,10 @@ mod tests {
             });
             assert!(left_of_card, "{n} not in the rail\n{wide}");
         }
-        assert!(wide.contains("step 4 of 8"), "{wide}");
+        assert!(wide.contains("step 5 of 9"), "{wide}");
         // Small screens keep the line above the card.
         let small = render_text(&a, 100, 34);
-        assert!(!small.contains("step 4 of 8"), "{small}");
+        assert!(!small.contains("step 5 of 9"), "{small}");
         assert!(small.contains("\u{25CF} How"), "{small}");
     }
 
@@ -2369,7 +2431,7 @@ mod tests {
         let Ok(t) = tempfile::tempdir() else { return };
         let mut a = ready(t.path());
         a.screen = Screen::How;
-        let line: String = stepper(&a, 96)
+        let line: String = stepper(&a, 110)
             .spans
             .iter()
             .map(|s| s.content.as_ref())
@@ -2391,7 +2453,7 @@ mod tests {
         );
         a.screen = Screen::Done;
         a.outcome = Some(Ok(()));
-        let line: String = stepper(&a, 96)
+        let line: String = stepper(&a, 110)
             .spans
             .iter()
             .map(|s| s.content.as_ref())
@@ -2500,6 +2562,7 @@ mod tests {
             "stop\tdisk /dev/vda\tthe disk reports that it is failing\tinstall to another disk\n",
         ));
         let _ = a.key(key(KeyCode::Enter));
+        let _ = a.key(key(KeyCode::Enter));
         assert_eq!(a.screen, Screen::Machine);
         let text = render_text(&a, 100, 34);
         assert!(text.contains(" stop secure boot"), "{text}");
@@ -2528,7 +2591,45 @@ mod tests {
         let _ = a.key(key(KeyCode::Esc));
         assert_eq!(a.screen, Screen::Machine);
         let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.screen, Screen::Keyboard);
+        let _ = a.key(key(KeyCode::Esc));
         assert_eq!(a.screen, Screen::Welcome);
+    }
+
+    #[test]
+    fn a_keyboard_that_cannot_be_loaded_is_not_taken() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.loadkeys = |m| Err(format!("{m}: no such keymap"));
+        a.screen = Screen::Keyboard;
+        typ(&mut a, "fr");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Keyboard);
+        assert_eq!(a.loaded, None);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("keyboard fr could not be loaded")),
+            "{:?}",
+            a.error
+        );
+    }
+
+    #[test]
+    fn done_asks_for_the_stick_only_once_the_disk_is_let_go_of() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        a.closed = Some(Ok(()));
+        let text = render_text(&a, 160, 50);
+        assert!(text.contains("Remove the USB stick"), "{text}");
+        a.closed = Some(Err("umount: /mnt: target is busy".into()));
+        let text = render_text(&a, 160, 50);
+        assert!(!text.contains("Remove the USB stick"), "{text}");
+        assert!(text.contains("Leave the USB stick in"), "{text}");
+        assert!(text.contains("target is busy"), "{text}");
     }
 
     #[test]
@@ -2542,6 +2643,7 @@ mod tests {
         );
         for s in [
             Screen::Welcome,
+            Screen::Keyboard,
             Screen::Machine,
             Screen::Where,
             Screen::How,

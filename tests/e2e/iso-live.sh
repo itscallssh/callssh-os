@@ -144,11 +144,13 @@ else
     say "FAIL the guided installer wrote to /dev/vda: $(lsblk -no PTTYPE /dev/vda)"
 fi
 # The report the guided installer showed (ADR 0025 decision 3): this VM is
-# UEFI with Secure Boot off and virtio-gpu; nothing on it stops the install.
+# UEFI without Secure Boot (OVMF built without it), its standard VGA is a
+# note (no 3D), and nothing on it stops the install.
 hw=/run/simurvan/hardware.txt
-if grep -qP '^ok\tfirmware\tUEFI$' "$hw" && grep -qP '^ok\tgpu\tvirtual GPU \(virtio\)' "$hw" &&
+if grep -qP '^ok\tfirmware\tUEFI$' "$hw" && grep -qP '^ok\tsecure boot\toff' "$hw" &&
+    grep -qP '^note\tgpu\tvirtual GPU without 3D' "$hw" &&
     grep -qP '^ok\tdisk /dev/vda\t' "$hw" && ! grep -q '^stop' "$hw"; then
-    say "PASS the hardware report: UEFI, virtio GPU, /dev/vda, no stop line"
+    say "PASS the hardware report: UEFI, Secure Boot off, the VM's GPU named, /dev/vda, no stop line"
 else
     say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
@@ -176,6 +178,8 @@ host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
 t0=$(date +%s)
 on_tty2 /root/tui-2.err
 tui "E2E-KEYS {ret}" 6
+# This computer: nothing stops this VM (ADR 0025 decision 3).
+tui "E2E-KEYS {ret}"
 # The disk of the cut-off run: its Simurvan partitions count as free space,
 # offered first; the whole disk ({down}) is what this run installs on. No
 # encryption here (the dual-boot run encrypts).

@@ -145,7 +145,14 @@ text the interface never drew): a tab becomes a space, other control
 characters go.
 Enter opens the details: every command as it starts and every line it
 prints (each file of the image, each package downloaded); Enter closes them.
-A password's hash never shows there (`openssl`'s output is not shown, an
+Every line of every run also goes to `/run/simurvan/install.log` (the
+details view keeps only the newest 400), each with its second, with no
+control characters. A stopped install names that file, says what on the disk
+changed, and offers R: the same plan again from its first step, without the
+questions (step 1 releases what the stopped run left mounted or open and
+removes an unfinished free-space install, ADR 0023). ISO E2E stops a real
+install at the end of the base system (genfstab taken away), checks the log,
+then presses R and installs. A password's hash never shows there (`openssl`'s output is not shown, an
 argument after `-p` is masked). A stopped install shows its last lines
 without asking. The details are not written to the install journal.
 

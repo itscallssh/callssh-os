@@ -231,8 +231,32 @@ tui "E2E-KEYS Saman Shirdel{ret}{ret}$pw{ret}$pw{ret}{bksp}{bksp}{bksp}{bksp}{bk
 tui "E2E-KEYS utc{ret}" 3
 tui "E2E-KEYS /dev/vda" 3
 tui "E2E-SHOT installer-7-look-again-confirmed" 2
+# A run that stops half way, then R (step 3 of the installer work): genfstab
+# is taken away, so the install stops at the end of the base system, after
+# the disk was erased, the image unpacked and everything mounted. The
+# failure screen names the full log; R runs the same plan again from its
+# first step (which releases the mounts), with genfstab back.
+mv /usr/bin/genfstab /usr/bin/genfstab.e2e-off
 tui "E2E-KEYS {ret}"
-tui "E2E-SHOT installer-8-installing" 25
+for _ in $(seq 1 900); do
+    grep -q '^\[ *[0-9]*s\] === stopped' /run/simurvan/install.log 2>/dev/null && break
+    pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null || break
+    sleep 1
+done
+mv /usr/bin/genfstab.e2e-off /usr/bin/genfstab
+tui "E2E-SHOT installer-9-stopped-once" 3
+lines=$(grep -c '^\[ *[0-9]*s\]       \./\|^\[ *[0-9]*s\]       /' /run/simurvan/install.log 2>/dev/null || true)
+if grep -q '=== stopped: .*genfstab' /run/simurvan/install.log 2>/dev/null &&
+    pgrep -f '^/usr/local/bin/simurvan-installer' >/dev/null && ((${lines:-0} > 400)) &&
+    ! grep -qP '[\x00-\x08\x0b-\x1f\x7f]' /run/simurvan/install.log; then
+    say "PASS a stopped install: the full log ($lines file lines, no control characters) names genfstab, the installer waits"
+else
+    say "FAIL a stopped install: $(grep -m3 '===' /run/simurvan/install.log 2>&1 | tr '\n' ' ') lines=$lines"
+    tui_postmortem /root/tui-2.err
+fi
+tui "E2E-KEYS r"
+# The install time counts the run that finished.
+t0=$(date +%s)
 # Enter opens the details (each command, each file written) and Enter
 # closes them again; only while the install still runs, so no Enter
 # reaches Done (where Enter restarts the machine).

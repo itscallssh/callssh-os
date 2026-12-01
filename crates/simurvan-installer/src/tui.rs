@@ -192,6 +192,9 @@ pub struct App {
     /// An install confirmed while the medium was still being checked: it
     /// begins on a good verdict and is dropped on any other.
     pub pending: Option<simurvan_install_core::plan::Confirmed>,
+    /// The plan the running (or stopped) install took: a stopped install
+    /// runs it again on R, without asking every question again.
+    pub ran: Option<simurvan_install_core::plan::Confirmed>,
     /// The hardware report (ADR 0025 decision 3).
     pub hardware: Report,
     /// *Installing*: Enter shows and hides what each step is doing, line
@@ -260,6 +263,7 @@ impl App {
             reboot: true,
             medium: Verdict::Checking { done: 0, total: 0 },
             pending: None,
+            ran: None,
             hardware: Report::default(),
             details: false,
             log: VecDeque::new(),
@@ -598,6 +602,12 @@ impl App {
                     self.details = !self.details;
                 }
             }
+            Screen::Done
+                if matches!(self.outcome, Some(Err(_)))
+                    && matches!(k.code, KeyCode::Char('r' | 'R')) =>
+            {
+                return self.again();
+            }
             Screen::Done => {
                 if !self.anim_over() {
                     // Any key skips the animation.
@@ -736,6 +746,30 @@ impl App {
     /// What a stopped install changed on the disk, in words (ADR 0023
     /// decision 8): before the partition step nothing; a free-space
     /// install never touched the other partitions.
+    /// R on a stopped install: the same plan from its first step, the
+    /// screen as it was when it began. Step 1 releases what the stopped run
+    /// left mounted or open and removes an unfinished free-space install
+    /// (ADR 0023), so running it again is the documented way back.
+    pub fn again(&mut self) -> Option<simurvan_install_core::plan::Confirmed> {
+        let c = self.ran.clone()?;
+        self.screen = Screen::Installing;
+        self.step = None;
+        self.done_steps = 0;
+        self.notes.clear();
+        self.outcome = None;
+        self.closed = None;
+        self.details = false;
+        self.log.clear();
+        self.step_files = 0;
+        self.step_seen = 0;
+        self.began = None;
+        self.step_began = None;
+        self.part = None;
+        self.took = vec![None; steps::STEPS.len()];
+        self.anim = 0;
+        Some(c)
+    }
+
     pub fn what_changed(&self) -> &'static str {
         let free = self
             .plan
@@ -1353,7 +1387,17 @@ fn install_lines(app: &App, width: u16, lines: &mut Vec<Line<'static>>) {
                 app.what_changed().to_owned(),
                 Style::default().fg(SUB),
             ));
-            lines.push(hint("Press Enter to leave the installer."));
+            lines.push(Line::styled(
+                format!("Everything it did, line by line: {INSTALL_LOG}"),
+                Style::default().fg(SUB),
+            ));
+            if app.ran.is_some() {
+                lines.push(hint(
+                    "Press R to run the same install again, or Enter to leave the installer.",
+                ));
+            } else {
+                lines.push(hint("Press Enter to leave the installer."));
+            }
         }
         _ if app.details => lines.push(hint("Enter hides the details.")),
         _ => lines.push(hint("Enter shows what each step is doing, line by line.")),
@@ -1856,6 +1900,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         (Screen::Installing, ..) => "Enter show the details",
         (Screen::Done, ..) if !app.anim_over() && app.outcome == Some(Ok(())) => "any key skips",
         (Screen::Done, ..) if app.reboot && app.outcome == Some(Ok(())) => "Enter restart",
+        (Screen::Done, ..) if matches!(app.outcome, Some(Err(_))) && app.ran.is_some() => {
+            "R run it again    Enter leave"
+        }
         (Screen::Done, ..) => "Enter finish",
     };
     f.render_widget(
@@ -1988,15 +2035,22 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
     let (tx, rx) = mpsc::channel::<Result<Event, Finished>>();
     let m = Machine::system();
     let since = std::time::Instant::now();
+    let mut log = InstallLog::new(Path::new(INSTALL_LOG));
     loop {
         if let Some(confirmed) = app.set_medium(medium::observed(&m, since)) {
+            app.ran = Some(confirmed.clone());
+            log.begin();
             start_install(&tx, confirmed);
         }
         term.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                Ok(e) => app.event(&e),
+                Ok(e) => {
+                    log.event(&e);
+                    app.event(&e);
+                }
                 Err((outcome, closed)) => {
+                    log.end(&outcome);
                     app.outcome = Some(outcome);
                     app.closed = closed;
                     app.screen = Screen::Done;
@@ -2016,6 +2070,8 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             if let Ev::Key(k) = event::read().map_err(|e| e.to_string())?
                 && let Some(confirmed) = app.key(k)
             {
+                app.ran = Some(confirmed.clone());
+                log.begin();
                 start_install(&tx, confirmed);
             }
         } else {
@@ -2023,6 +2079,71 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
             if animating {
                 app.anim += 1;
             }
+        }
+    }
+}
+
+/// Every line of every install run since the live system started, for the
+/// person and for a bug report: the details view keeps only the newest
+/// [`LOG_KEEP`]. In RAM on the live system; never the password's hash (the
+/// steps mask it before it is an event).
+pub const INSTALL_LOG: &str = "/run/simurvan/install.log";
+
+/// [`INSTALL_LOG`], appended to as events arrive. A log that cannot be
+/// written never stops an install: it is only left out.
+pub struct InstallLog {
+    file: Option<std::fs::File>,
+    began: Instant,
+}
+
+impl InstallLog {
+    pub fn new(path: &Path) -> Self {
+        let file = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .and_then(Result::ok)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()
+            });
+        Self {
+            file,
+            began: Instant::now(),
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        use std::io::Write as _;
+        let t = self.began.elapsed().as_secs();
+        if let Some(f) = &mut self.file
+            && writeln!(f, "[{:>4}s] {}", t, printable(text)).is_err()
+        {
+            self.file = None;
+        }
+    }
+
+    pub fn begin(&mut self) {
+        self.began = Instant::now();
+        self.line("=== install begins");
+    }
+
+    pub fn event(&mut self, e: &Event) {
+        match e {
+            Event::Start(i, name) => self.line(&format!("==> [{}] {name}", i + 1)),
+            Event::Done(i) => self.line(&format!(" ok [{}]", i + 1)),
+            Event::Note(n) => self.line(&format!("    {n}")),
+            Event::Detail(d) => self.line(&format!("      {d}")),
+            Event::Progress(..) => {}
+        }
+    }
+
+    pub fn end(&mut self, outcome: &Result<(), String>) {
+        match outcome {
+            Ok(()) => self.line("=== installed"),
+            Err(e) => self.line(&format!("=== stopped: {e}")),
         }
     }
 }
@@ -2247,6 +2368,23 @@ mod tests {
         for c in s.chars() {
             let _ = app.key(key(KeyCode::Char(c)));
         }
+    }
+    /// A plan confirmed for the test disk, as the Look screen makes one.
+    fn confirmed_plan() -> Option<simurvan_install_core::plan::Confirmed> {
+        let d = disks::parse(
+            r#"{"blockdevices":[
+              {"path":"/dev/vda","type":"disk","size":42949672960,"model":"QEMU HARDDISK","serial":"QM1","tran":null,"rm":false,"ro":false,"fstype":null,"label":null,"mountpoints":[null],"children":[]}]}"#,
+            None,
+        )
+        .ok()?;
+        let answers = simurvan_install_core::answers::Answers {
+            disk: "/dev/vda".into(),
+            fullname: "Saman Shirdel".into(),
+            username: "saman".into(),
+            password: "pw".into(),
+            ..Default::default()
+        };
+        Plan::new(&d, answers).ok()?.confirm("/dev/vda").ok()
     }
     fn app(t: &Path) -> App {
         let d = disks::parse(
@@ -2887,5 +3025,61 @@ mod tests {
                 left: None
             }
         );
+    }
+
+    #[test]
+    fn a_stopped_install_runs_the_same_plan_again_on_r() {
+        let mut a = App::new(Vec::new(), Vec::new());
+        a.screen = Screen::Done;
+        a.outcome = Some(Err("Install the base system: no space".into()));
+        // No plan kept (never started here): R does nothing, Enter leaves.
+        assert!(a.key(key(KeyCode::Char('r'))).is_none());
+        assert_eq!(a.screen, Screen::Done);
+        assert!(!a.quit);
+        // With the plan it ran: R starts it again from a clean screen.
+        let c = confirmed_plan();
+        assert!(c.is_some(), "no plan for the test disk");
+        let Some(c) = c else { return };
+        a.ran = Some(c.clone());
+        a.done_steps = 6;
+        a.step = Some(6);
+        a.notes.push("x".into());
+        a.log.push_back("y".into());
+        assert_eq!(a.key(key(KeyCode::Char('r'))), Some(c));
+        assert_eq!(a.screen, Screen::Installing);
+        assert_eq!((a.step, a.done_steps, a.outcome.clone()), (None, 0, None));
+        assert!(a.notes.is_empty() && a.log.is_empty());
+        // A finished install never runs again.
+        a.screen = Screen::Done;
+        a.outcome = Some(Ok(()));
+        a.anim = ANIM_FRAMES;
+        assert!(a.key(key(KeyCode::Char('r'))).is_none());
+    }
+
+    #[test]
+    fn the_install_log_keeps_every_line_without_control_characters() {
+        let d = tempfile::tempdir();
+        assert!(d.is_ok());
+        let Ok(d) = d else { return };
+        let p = d.path().join("run/simurvan/install.log");
+        let mut l = InstallLog::new(&p);
+        l.begin();
+        l.event(&Event::Start(0, steps::STEPS[0]));
+        for i in 0..(LOG_KEEP + 10) {
+            l.event(&Event::Detail(format!("./f{i}\tx\u{1b}[0m")));
+        }
+        l.event(&Event::Progress(1, 2));
+        l.end(&Err("Partition: sfdisk failed".into()));
+        let t = std::fs::read_to_string(&p).unwrap_or_default();
+        assert!(t.contains("=== install begins"));
+        assert!(t.contains(&format!("./f{} x[0m", LOG_KEEP + 9)), "{t}");
+        assert!(!t.contains('\u{1b}') && !t.contains('\t'));
+        assert!(
+            t.trim_end()
+                .ends_with("=== stopped: Partition: sfdisk failed")
+        );
+        // A log that cannot be written is left out, nothing more.
+        let mut none = InstallLog::new(Path::new("/proc/no/such/install.log"));
+        none.begin();
     }
 }

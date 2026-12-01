@@ -350,10 +350,17 @@ fn by(kind: &str, name: &str) -> Option<String> {
 
 /// The medium, mounted for the check: archiso's mount when it is there,
 /// else our own read-only one, unmounted on drop.
-struct Mounted<'a, E: Exec> {
+pub(crate) struct Mounted<'a, E: Exec> {
     m: &'a Machine<E>,
     root: PathBuf,
     own: bool,
+}
+
+impl<E: Exec> Mounted<'_, E> {
+    /// Where the medium's files are.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
 }
 
 impl<E: Exec> Drop for Mounted<'_, E> {
@@ -365,7 +372,7 @@ impl<E: Exec> Drop for Mounted<'_, E> {
     }
 }
 
-fn mount<E: Exec>(m: &Machine<E>) -> Result<Mounted<'_, E>, String> {
+pub(crate) fn mount<E: Exec>(m: &Machine<E>) -> Result<Mounted<'_, E>, String> {
     let at = m.path(BOOTMNT);
     if at.join(MANIFEST).is_file() {
         return Ok(Mounted {
@@ -503,7 +510,7 @@ fn source(root: &Path, ram: &Path, rel: &str) -> PathBuf {
 
 /// `gpgv` against [`KEYRING`] alone: the fingerprint of the key that made
 /// a valid signature, or why there is none.
-fn verify_signature<E: Exec>(
+pub(crate) fn verify_signature<E: Exec>(
     m: &Machine<E>,
     keyring: &Path,
     data: &Path,

@@ -39,7 +39,7 @@ pub const STEPS: [&str; 12] = [
     "Partition",
     "Make the file systems",
     "Btrfs subvolumes",
-    "Download the packages",
+    "Get the base system",
     "Install the base system",
     "Configure the system",
     "Create the user",
@@ -172,14 +172,22 @@ pub fn packages<E: Exec>(m: &Machine<E>, env: &Env) -> Result<Vec<String>, Error
         step: STEPS[6],
         message: format!("{}: {e}", p.display()),
     })?;
+    Ok(package_list(&text))
+}
+
+/// [`BASE`] and the package names of a `base.txt` (comments and blank
+/// lines dropped, each name once): what pacstrap installs, and what the
+/// ISO's system image is built from (`simurvan-installer --packages`).
+#[must_use]
+pub fn package_list(base_txt: &str) -> Vec<String> {
     let mut out: Vec<String> = BASE.iter().map(|s| (*s).to_owned()).collect();
-    for l in text.lines() {
+    for l in base_txt.lines() {
         let l = l.split('#').next().unwrap_or("").trim();
         if !l.is_empty() && !out.iter().any(|x| x == l) {
             out.push(l.to_owned());
         }
     }
-    Ok(out)
+    out
 }
 
 /// A package file shipped on the ISO, by name prefix (`simurvan-keyring-`).
@@ -210,6 +218,117 @@ fn iso_pkg<E: Exec>(m: &Machine<E>, env: &Env, prefix: &str) -> Result<PathBuf, 
         step: STEPS[9],
         message: format!("the {prefix}… package is missing from this ISO"),
     })
+}
+
+/// Step 5 without an image (ADR 0019): every package into the new
+/// system's own cache first, the archive behind each mirror.
+fn download<E: Exec>(m: &Machine<E>, env: &Env, mnt: &str, work: &Path) -> Result<(), Error> {
+    let pkgs = packages(m, env)?;
+    let fetch_root = work.join("fetch-root");
+    run(
+        m,
+        STEPS[5],
+        "mkdir",
+        &[
+            "-p",
+            &fetch_root.join("var/lib/pacman/local").to_string_lossy(),
+        ],
+    )?;
+    run(
+        m,
+        STEPS[5],
+        "cp",
+        &[
+            "-a",
+            "/var/lib/pacman/sync",
+            &fetch_root.join("var/lib/pacman/").to_string_lossy(),
+        ],
+    )?;
+    let fetch = env.share.join("packaging/pacman-fetch.sh");
+    let cache = format!("{mnt}/var/cache/pacman/pkg");
+    let fr = fetch_root.to_string_lossy().into_owned();
+    let mut args = vec![
+        fetch.to_str().unwrap_or_default(),
+        "--root",
+        &fr,
+        "--cachedir",
+        &cache,
+    ];
+    args.extend(pkgs.iter().map(String::as_str));
+    run(m, STEPS[5], "bash", &args)?;
+
+    Ok(())
+}
+
+/// Step 6 from the image (ADR 0027 decision 3): the root, `/boot` onto the
+/// ESP, the files the live system holds, then what pacstrap would have
+/// made for this machine (its mirror list, its own pacman keyring, its
+/// machine id).
+fn unpack<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    mnt: &str,
+    f: &crate::image::Found<'_, E>,
+    progress: &mut dyn FnMut(Event),
+) -> Result<(), Error> {
+    use crate::image::{BOOT_TAR, ROOT_TAR, ZSTD_LONG};
+    let dir = f.dir();
+    let root_cmd = format!(
+        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xpf - --xattrs --xattrs-include='*' --acls --numeric-owner -C \"$2\""
+    );
+    run(
+        m,
+        STEPS[6],
+        "bash",
+        &[
+            "-o",
+            "pipefail",
+            "-c",
+            &root_cmd,
+            "simurvan-image",
+            &dir.join(ROOT_TAR).to_string_lossy(),
+            mnt,
+        ],
+    )?;
+    // FAT keeps no owners or modes: the ESP's own mount options decide.
+    let esp_cmd = format!(
+        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xf - --no-same-owner --no-same-permissions -C \"$2\""
+    );
+    run(
+        m,
+        STEPS[6],
+        "bash",
+        &[
+            "-o",
+            "pipefail",
+            "-c",
+            &esp_cmd,
+            "simurvan-image",
+            &dir.join(BOOT_TAR).to_string_lossy(),
+            &format!("{mnt}/boot"),
+        ],
+    )?;
+    let bytes = crate::image::copy_shared(&m.root, &m.path(mnt), &f.shared).map_err(|message| {
+        Error::Step {
+            step: STEPS[6],
+            message: format!("copying from the live system: {message}"),
+        }
+    })?;
+    progress(Event::Note(format!(
+        "{} files ({} MiB) copied from the live system and checked",
+        f.shared.len(),
+        bytes >> 20
+    )));
+    let ml =
+        std::fs::read_to_string(m.path("/etc/pacman.d/mirrorlist")).map_err(|e| Error::Step {
+            step: STEPS[6],
+            message: format!("/etc/pacman.d/mirrorlist: {e}"),
+        })?;
+    write(m, env, STEPS[6], "/etc/pacman.d/mirrorlist", &ml)?;
+    chroot(m, env, STEPS[6], &["pacman-key", "--init"])?;
+    chroot(m, env, STEPS[6], &["pacman-key", "--populate"])?;
+    chroot(m, env, STEPS[6], &["systemd-machine-id-setup"])?;
+    Ok(())
 }
 
 /// The two partitions of `disk`, in order, once the kernel has read the new
@@ -288,6 +407,11 @@ pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
             &format!("gpg-agent.*--homedir {mnt}/etc/pacman.d/gnupg"),
         ],
     );
+    // An earlier run's image unpacking (ADR 0027): its tar still writes
+    // into the mount point; zstd then ends on the broken pipe.
+    let _ = m
+        .exec
+        .output("pkill", &["-f", &format!("^tar -x.* -C {mnt}")]);
     if m.exec.output("umount", &["-R", mnt]).is_err() {
         let _ = m.exec.output("umount", &["-R", "-l", mnt]);
     }
@@ -455,7 +579,17 @@ fn install_steps<E: Exec>(
         "systemctl",
         &["stop", "reflector.service", "reflector.timer"],
     );
-    run(m, STEPS[0], "pacman", &["-Syy", "--noconfirm"])?;
+    // ADR 0027 decision 3: with the system image on the medium nothing is
+    // downloaded, so the network is not needed (the image carries the
+    // package lists of the same snapshot).
+    let has_image = crate::image::present(m);
+    if has_image {
+        progress(Event::Note(
+            "the system image is on this medium: nothing will be downloaded".into(),
+        ));
+    } else {
+        run(m, STEPS[0], "pacman", &["-Syy", "--noconfirm"])?;
+    }
 
     // 1. Nothing of the disk may be mounted (ours from an earlier run);
     // the whole disk is erased, or only Simurvan's own partitions of an
@@ -654,46 +788,45 @@ fn install_steps<E: Exec>(
     // archive behind each mirror, before anything is installed.
     begin(5, progress);
     target_mounted(m, STEPS[5], mnt, &root, &esp)?;
-    let pkgs = packages(m, env)?;
-    let fetch_root = work.join("fetch-root");
-    run(
-        m,
-        STEPS[5],
-        "mkdir",
-        &[
-            "-p",
-            &fetch_root.join("var/lib/pacman/local").to_string_lossy(),
-        ],
-    )?;
-    run(
-        m,
-        STEPS[5],
-        "cp",
-        &[
-            "-a",
-            "/var/lib/pacman/sync",
-            &fetch_root.join("var/lib/pacman/").to_string_lossy(),
-        ],
-    )?;
-    let fetch = env.share.join("packaging/pacman-fetch.sh");
-    let cache = format!("{mnt}/var/cache/pacman/pkg");
-    let fr = fetch_root.to_string_lossy().into_owned();
-    let mut args = vec![
-        fetch.to_str().unwrap_or_default(),
-        "--root",
-        &fr,
-        "--cachedir",
-        &cache,
-    ];
-    args.extend(pkgs.iter().map(String::as_str));
-    run(m, STEPS[5], "bash", &args)?;
+    let found = if has_image {
+        let f = crate::image::open(m).map_err(|message| Error::Step {
+            step: STEPS[5],
+            message: format!("the system image on this medium: {message}"),
+        })?;
+        if f.is_none() {
+            // The medium went away since step 0 (a USB stick pulled out
+            // after the copy to RAM): download after all.
+            progress(Event::Note(
+                "the medium is no longer there: downloading the packages instead".into(),
+            ));
+            run(m, STEPS[5], "pacman", &["-Syy", "--noconfirm"])?;
+        }
+        f
+    } else {
+        None
+    };
+    if let Some(f) = &found {
+        progress(Event::Note(format!(
+            "the system image is as built ({} files come from the live system)",
+            f.shared.len()
+        )));
+    } else {
+        download(m, env, mnt, &work)?;
+    }
 
-    // 6. pacstrap reads the new system's cache (its default without -c).
+    // 6. The base system: unpacked from the image, or pacstrap reading the
+    // new system's cache (its default without -c).
     begin(6, progress);
     target_mounted(m, STEPS[6], mnt, &root, &esp)?;
-    let mut args = vec!["-K", mnt];
-    args.extend(pkgs.iter().map(String::as_str));
-    run(m, STEPS[6], "pacstrap", &args)?;
+    if let Some(f) = &found {
+        unpack(m, env, mnt, f, progress)?;
+    } else {
+        let pkgs = packages(m, env)?;
+        let mut args = vec!["-K", mnt];
+        args.extend(pkgs.iter().map(String::as_str));
+        run(m, STEPS[6], "pacstrap", &args)?;
+    }
+    drop(found);
     let fstab = run(m, STEPS[6], "genfstab", &["-U", mnt])?;
     let fstab = unpin(&fstab);
     if !fstab
@@ -1298,6 +1431,7 @@ mod install_tests {
     use crate::answers::Answers;
     use crate::fake::Script;
     use crate::plan::Plan;
+    use sha2::Digest;
 
     fn setup(t: &Path) {
         let w = |p: &str, b: &str| {
@@ -1507,6 +1641,137 @@ mod install_tests {
         let rec = std::fs::read_to_string(t.path().join("mnt/var/log/simurvan/hardware.txt"))
             .unwrap_or_default();
         assert!(rec.ends_with(other), "{rec}");
+    }
+
+    /// ADR 0027 decision 3: with the image on the medium nothing is
+    /// downloaded; the root and `/boot` are unpacked, the shared files
+    /// copied from the live system and checked, and the machine's own
+    /// keyring and machine id made.
+    #[test]
+    fn with_the_image_nothing_is_downloaded() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let fw = vec![3u8; 20000];
+        let live_fw = t.path().join("usr/lib/firmware/a.bin");
+        assert!(std::fs::create_dir_all(live_fw.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&live_fw, &fw).is_ok());
+        let md = std::fs::metadata(&live_fw);
+        let (uid, gid) = md.as_ref().map_or((0, 0), |m| {
+            use std::os::unix::fs::MetadataExt;
+            (m.uid(), m.gid())
+        });
+        let mnt = t.path().join("run/archiso/bootmnt");
+        let put = |rel: &str, b: &[u8]| {
+            let p = mnt.join(rel);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(&mnt)).is_ok());
+            assert!(std::fs::write(p, b).is_ok());
+        };
+        put("simurvan/image/root.tar.zst", b"root");
+        put("simurvan/image/boot.tar.zst", b"boot");
+        let shared = crate::image::Shared {
+            sha256: sha2::Sha256::digest(&fw).into(),
+            mode: 0o644,
+            uid,
+            gid,
+            size: 20000,
+            path: "usr/lib/firmware/a.bin".into(),
+        };
+        put("simurvan/image/shared.list", shared.render().as_bytes());
+        put("arch/x86_64/airootfs.sfs", b"sfs");
+        let manifest = crate::medium::write_manifest(&mnt).unwrap_or_default();
+        put("simurvan/medium.sha256", manifest.as_bytes());
+        put("simurvan/medium.sha256.sig", b"sig");
+        let key = t.path().join("usr/local/share/simurvan/medium/key.gpg");
+        assert!(std::fs::create_dir_all(key.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&key, b"key").is_ok());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script().ok(
+                "gpgv",
+                "[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 x\n",
+            ),
+        };
+        let mut events = Vec::new();
+        let r = install(&m, &Env::default(), &c, &mut |e| events.push(e));
+        assert!(r.is_ok(), "{r:?}");
+        let seen = m.exec.seen();
+        for never in [
+            "pacstrap",
+            "pacman -Syy",
+            "bash /usr/local/share/simurvan/packaging/pacman-fetch.sh",
+        ] {
+            assert!(
+                !seen.iter().any(|c| c.starts_with(never)),
+                "{never}: {seen:?}"
+            );
+        }
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        assert!(
+            pos("bash -o pipefail -c zstd -dc --long=27").is_some(),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|c| c.contains("root.tar.zst /mnt")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|c| c.contains("boot.tar.zst /mnt/boot")),
+            "{seen:?}"
+        );
+        assert!(
+            pos("arch-chroot /mnt pacman-key --init")
+                < pos("arch-chroot /mnt pacman-key --populate")
+        );
+        assert!(pos("arch-chroot /mnt systemd-machine-id-setup") < pos("genfstab"));
+        assert_eq!(
+            std::fs::read(t.path().join("mnt/usr/lib/firmware/a.bin")).unwrap_or_default(),
+            fw
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Note(n) if n.contains("1 files (0 MiB) copied"))),
+            "{events:?}"
+        );
+    }
+
+    /// An image that is not as built stops the install before step 6.
+    #[test]
+    fn a_changed_image_stops_the_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let mnt = t.path().join("run/archiso/bootmnt");
+        let put = |rel: &str, b: &[u8]| {
+            let p = mnt.join(rel);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(&mnt)).is_ok());
+            assert!(std::fs::write(p, b).is_ok());
+        };
+        put("simurvan/image/root.tar.zst", b"root");
+        put("simurvan/image/boot.tar.zst", b"boot");
+        put("simurvan/image/shared.list", b"");
+        put("arch/x86_64/airootfs.sfs", b"sfs");
+        let manifest = crate::medium::write_manifest(&mnt).unwrap_or_default();
+        put("simurvan/medium.sha256", manifest.as_bytes());
+        put("simurvan/medium.sha256.sig", b"sig");
+        put("simurvan/image/root.tar.zst", b"changed");
+        let key = t.path().join("usr/local/share/simurvan/medium/key.gpg");
+        assert!(std::fs::create_dir_all(key.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&key, b"key").is_ok());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script().ok(
+                "gpgv",
+                "[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 x\n",
+            ),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(
+            matches!(&r, Err(Error::Step { step, message }) if *step == STEPS[5] && message.contains("not as built")),
+            "{r:?}"
+        );
+        assert!(!m.exec.seen().iter().any(|c| c.contains("zstd -dc")));
     }
 
     #[test]

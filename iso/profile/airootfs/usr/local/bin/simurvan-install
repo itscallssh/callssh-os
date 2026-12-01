@@ -7,8 +7,10 @@
 #                                     KEYMAP, and ERASE, which must repeat DISK
 #   simurvan-install --plan FILE      show what FILE would do, change nothing
 #
-# This checks the network against the servers the install downloads from
-# (the snapshot's, /usr/local/lib/simurvan/netcheck), then hands over to
+# With the system image on the medium (ADR 0027) the install downloads
+# nothing and needs no network. Without it, this checks the network against
+# the servers the install downloads from (the snapshot's,
+# /usr/local/lib/simurvan/netcheck). Then it hands over to
 # simurvan-installer, which does everything else: nothing is written to a
 # disk before its path is typed back (or ERASE repeats it).
 
@@ -41,6 +43,11 @@ net_hint() {
     echo "   Some hosts answer and others not: a filter or firewall on this network blocks them."
     echo "   DNS failing: check the network's DNS. TLS failing: check the clock (timedatectl)."
 }
+
+if /usr/local/bin/simurvan-installer --has-image; then
+    say "The system image is on this medium: the install needs no network."
+    exec /usr/local/bin/simurvan-installer "$@"
+fi
 
 snap=$(compgen -G "$SHARE/pkgs/simurvan-snapshot-*.pkg.tar.*" | grep -v '\.sig$' | head -n1) ||
     die "the simurvan-snapshot package is missing from this ISO"

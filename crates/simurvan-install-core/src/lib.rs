@@ -13,6 +13,8 @@
 //!   [`plan::Confirmed`] plan: typing the disk's path back.
 //! * [`regions`]: time zones by country and console keymaps, as lists
 //!   with search (ADR 0024).
+//! * [`image`]: the system image on the ISO, checked and unpacked instead
+//!   of downloading the base system (ADR 0027).
 //! * [`events`]: the install as a checked sequence of JSON events, for
 //!   the journal, the new system and a test VM (ADR 0027).
 //! * [`steps`]: the install itself, step by step through
@@ -24,6 +26,7 @@ pub mod answers;
 pub mod disks;
 pub mod events;
 pub mod hardware;
+pub mod image;
 pub mod medium;
 pub mod plan;
 pub mod preflight;

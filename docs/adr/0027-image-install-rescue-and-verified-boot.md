@@ -99,6 +99,25 @@ Repository hygiene found in the audit:
    current day. `simurvan rollback --factory` returns to `@factory`;
    `@factory` can be dropped to reclaim space. The ISO stays under GitHub's
    2 GiB per-asset limit, or the image work stops and says so.
+
+   *Amended 2026-12-01 after measuring* (throwaway probe on the 2026/11/29
+   snapshot): the whole root as one `btrfs send | zstd -19 --long` stream
+   is 1.22 GiB, which takes the ISO (about 1.35 GB today) over GitHub's
+   2 GiB limit for one release file. 1.37 GiB of the root's 2.36 GiB are
+   files the live root holds byte for byte (mostly `linux-firmware` and
+   kernel modules); the rest packs to 287 MiB. So the image is a tar, not a
+   send stream: `simurvan/image/root.tar.zst` (xattrs and ACLs kept)
+   without `/boot` and without those files, `boot.tar.zst` unpacked onto
+   the ESP, and `shared.list` (SHA-256, mode, owner, size, path) of the
+   files copied from the live root at install, each checked as it is
+   written. Only regular files with one link, no extended attributes and
+   at least 16 KiB are shared. The three files are in the signed manifest
+   and checked again right before the install. The ISO's own packages are
+   in the image, so step 9 downloads nothing. `@factory` and `rollback
+   --factory` move to phase 1E item D (rescue), where they are used; the
+   build fails an ISO of 2 GiB or more. Without the image (an ISO built
+   with `SIMURVAN_ISO_IMAGE=0`, or the medium gone after a copy to RAM)
+   the install downloads as before.
 4. **Encryption by default, with a recovery key.** Encryption is preset
    on in the interactive installer and can be turned off on *Look again*.
    Argon2id cost is benchmarked in the background on the live system and

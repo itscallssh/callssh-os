@@ -171,7 +171,7 @@ fi
 first=$!
 for _ in $(seq 1 900); do grep -q '\[7/12\] Install the base system' /root/first.log && break; sleep 1; done
 sleep 15
-pkill -KILL -f '^/usr/local/bin/simurvan-installer'; pkill -KILL -x pacstrap; pkill -KILL -x pacman
+pkill -KILL -f '^/usr/local/bin/simurvan-installer'; pkill -KILL -x pacstrap; pkill -KILL -x pacman; pkill -KILL -f '^tar -x'
 wait "$first" 2>/dev/null
 if grep -q '\[7/12\] Install the base system' /root/first.log && ! grep -q 'Simurvan is installed' /root/first.log && findmnt /mnt >/dev/null; then
     say "PASS a first install was cut off during the base system, its mounts left behind"
@@ -183,6 +183,16 @@ fi
 # the cut-off run is offered again, the answers typed, the path typed back.
 pw=$(sed -n 's/^PASSWORD=//p' /root/answers)
 host=$(sed -n 's/^HOSTNAME=//p' /root/answers)
+# ADR 0027 decision 3: the system image is on the medium, so the install
+# needs no network. The way out is cut (no default route, no DNS); only
+# the runner at 10.0.2.2, on the VM's own subnet, stays reachable for the
+# test's files.
+ip route del default 2>/dev/null || true
+if curl -fsS -m 5 -o /dev/null https://geo.mirror.pkgbuild.com/ 2>/dev/null; then
+    say "FAIL the network was not cut for the offline install"
+else
+    say "PASS the network is cut: the next install is offline"
+fi
 t0=$(date +%s)
 on_tty2 /root/tui-2.err
 tui "E2E-KEYS {ret}" 6
@@ -212,6 +222,14 @@ if [[ ! -e /mnt/var/lib/simurvan/installed ]]; then
     poweroff
 fi
 secs=$(($(date +%s) - t0))
+ip route add default via 10.0.2.2 2>/dev/null || true
+# Nothing was downloaded: the new system's package cache (@pkg) is empty.
+if [[ -z $(find /mnt/var/cache/pacman/pkg -type f -print -quit 2>/dev/null) ]] &&
+    grep -q '"event":"note".*nothing will be downloaded' /run/simurvan/install.jsonl; then
+    say "PASS installed offline from the image on the medium, nothing downloaded"
+else
+    say "FAIL the offline install downloaded something: $(find /mnt/var/cache/pacman/pkg -type f | head -n 3 | tr '\n' ' ')"
+fi
 # The installed system is still mounted at /mnt (with @log at /mnt/var/log)
 # while Done is on the screen: the test for its first boot goes in now,
 # because Enter unmounts it and restarts the machine, as a person sees it.

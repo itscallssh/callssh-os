@@ -77,8 +77,9 @@ the installer printed (its last screen names the step that stopped).
 - Whole disk or free space next to another system (ADR 0023), with optional
   LUKS2 encryption of the root (ADR 0024). Secure Boot must be off (a *stop*
   line on *This computer*); the ESP itself is never encrypted.
-- Installing needs the network to the snapshot's servers (ADR 0012, 0019);
-  an offline install from an image on the ISO is planned (ADR 0027).
+- Installing needs no network: the base system is unpacked from the image
+  on the ISO (ADR 0027). An ISO built with `SIMURVAN_ISO_IMAGE=0` downloads
+  from the snapshot's servers instead (ADR 0012, 0019).
 - The desktop is Hyprland with the Chini theme; the Chini shell (rail,
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.

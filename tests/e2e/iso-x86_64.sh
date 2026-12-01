@@ -147,10 +147,11 @@ fi
 python3 "$HERE/check_events.py" "$WORK/install-events.jsonl" ||
     die "the installer's events over virtio-serial are not the whole line of steps (ADR 0027)"
 say "PASS the installer's events over virtio-serial: every step in order, installed"
-# ADR 0019: the installer downloads the new system's packages into its own
-# cache, through pacman-fetch, before pacstrap.
-grep -aq 'ok \[6/12\] Download the packages' "$WORK/install.log" ||
-    die "the installer did not download the packages before installing them (ADR 0019)"
+# ADR 0027: the base system came from the image on the medium.
+grep -aq 'ok \[6/12\] Get the base system' "$WORK/install.log" ||
+    die "the installer did not get the base system"
+grep -aq 'ISO-E2E: PASS installed offline from the image on the medium' "$WORK/install.log" ||
+    die "the install was not offline from the image (ADR 0027)"
 
 # Boot 6 is a trial of an initramfs that cannot boot: it must panic and
 # reset by itself (panic=10; -no-reboot ends QEMU), well inside a short

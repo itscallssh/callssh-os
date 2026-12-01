@@ -9,8 +9,8 @@
 #
 # POOL_DIR holds the canary packages (make_packages.py --no-qs) and Arch's
 # linux in two releases (fetch-kernels.sh). Needs:
-# qemu-system-x86 qemu-utils ovmf libarchive-tools util-linux python3, and
-# /dev/kvm for a run of tens of minutes instead of hours. Never touches a
+# qemu-system-x86 qemu-utils ovmf libarchive-tools util-linux mtools fdisk
+# python3, and /dev/kvm for a run of tens of minutes instead of hours. Never touches a
 # real disk: the VM's disk is a file in WORK_DIR.
 
 set -Eeuo pipefail
@@ -25,6 +25,9 @@ WORK=$(realpath -- "$WORK")
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=tests/e2e/iso-esp.sh
+source "$HERE/iso-esp.sh"
+export MTOOLS_SKIP_CHECK=1
 
 code=''
 for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.4m.fd; do
@@ -105,11 +108,23 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
 say "installing from the ISO (serial log: $WORK/install.log)"
 # The ISO as a USB stick or DVD boots on UEFI: OVMF starts the ISO's own
 # EFI loader (systemd-boot, from its El Torito image), never QEMU -kernel.
-# At its menu the runner edits the default entry's line ("e", End) to add
-# the test's script and a serial console; everything else is the ISO's.
-QMP_ONCE_MARKER="install medium" QMP_ONCE_AFTER=12 \
-    QMP_ONCE_KEYS="e{end} script=http://10.0.2.2:8000/live.sh console=ttyS0,115200{ret}" \
-    vm install -cdrom "$ISO" -boot d
+# Its menu is hidden (ADR 0026): a copy of the ISO gets the test's script
+# and a serial console in its default entry's options, in the ESP;
+# everything else is the ISO's.
+cp -- "$ISO" "$WORK/under-test.iso"
+esp_add_options "$WORK/under-test.iso" "script=http://10.0.2.2:8000/live.sh console=ttyS0,115200" ||
+    die "cannot prepare the ISO's entry"
+vm install -cdrom "$WORK/under-test.iso" -boot d
+rm -f -- "$WORK/under-test.iso"
+# What the firmware, the loader and the live system's start printed (the
+# serial console shows lines the screen hides), before the test's first
+# word: no Arch Linux. (systemd's own greeting is hidden by quiet; the
+# names it takes it from are checked on the live system, iso-live.sh.)
+started=$(sed -n '1,/ISO-E2E:/p' "$WORK/install.log" | tr -d '\r' | sed 's/\x1b\[[0-9;]*m//g')
+if grep -aiE 'arch linux|welcome to arch' <<<"$started" | head -n 3 | grep .; then
+    die "the ISO's start still names Arch (ADR 0026)"
+fi
+say "PASS nothing named Arch while the ISO started"
 grep -a 'ISO-E2E' "$WORK/install.log" || true
 grep -aq 'ISO-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
 # Enter on the installer's last screen restarts the machine (QEMU

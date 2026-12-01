@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run once at ISO build time by 80-simurvan-live.hook, inside the live
+# root (ADR 0026). The files belong to packages (filesystem, plymouth), so
+# they are written after those are installed rather than laid over them.
+# iso/build.sh checks the result in the finished ISO.
+set -eu
+
+rm -f /etc/os-release
+cat >/etc/os-release <<'END'
+NAME="Simurvan"
+PRETTY_NAME="Simurvan"
+ID=simurvan
+ID_LIKE=arch
+VARIANT="Live installer"
+VARIANT_ID=live
+BUILD_ID=rolling
+ANSI_COLOR="38;2;10;110;109"
+HOME_URL="https://github.com/simurlabs/os"
+BUG_REPORT_URL="https://github.com/simurlabs/os/issues"
+END
+
+printf 'Simurvan \\r (\\l)\n\n' >/etc/issue
+
+theme=/usr/share/plymouth/themes/simurvan
+[ -f "$theme/simurvan.plymouth" ] && [ -f "$theme/simurvan.script" ] || {
+    echo "live-identity: Simurvan's Plymouth theme is missing from $theme" >&2
+    exit 1
+}
+mkdir -p /etc/plymouth
+printf '[Daemon]\nTheme=simurvan\nShowDelay=0\n' >/etc/plymouth/plymouthd.conf

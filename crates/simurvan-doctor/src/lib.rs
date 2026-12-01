@@ -206,6 +206,10 @@ fn check_os(host: &Host) -> CheckResult {
     };
     match os_ids(&text) {
         (Some(id), _) if id == "arch" => pass("os", "Arch Linux"),
+        // Simurvan's live ISO calls itself Simurvan on top of Arch (ADR 0026).
+        (Some(id), like) if id == "simurvan" && like.iter().any(|l| l == "arch") => {
+            pass("os", "Simurvan (Arch Linux)")
+        }
         (Some(id), like) if like.iter().any(|l| l == "arch") => warn(
             "os",
             format!("Arch-based ({id})"),

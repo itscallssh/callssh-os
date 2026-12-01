@@ -18,6 +18,31 @@ if [[ $li == systemd-boot* && -n $sel ]]; then
 else
     say "FAIL the live ISO's loader: LoaderInfo='$li' LoaderEntrySelected='$sel'"
 fi
+# The ISO starts as Simurvan (ADR 0026): its own entry, quiet with the boot
+# screen, the theme in the live initramfs, and the live system's names.
+if [[ $sel == 01-simurvan.conf ]] && grep -qwE 'quiet' /proc/cmdline && grep -qwE 'splash' /proc/cmdline; then
+    say "PASS the ISO started its Simurvan entry, quiet, with the boot screen"
+else
+    say "FAIL the ISO's entry: '$sel', command line: $(cat /proc/cmdline)"
+fi
+initrd=/run/archiso/bootmnt/arch/boot/x86_64/initramfs-linux.img
+if lsinitcpio "$initrd" 2>/dev/null | grep -qx 'usr/share/plymouth/themes/simurvan/simurvan.script'; then
+    say "PASS the live initramfs holds Simurvan's boot screen"
+else
+    say "FAIL the live initramfs: $(lsinitcpio "$initrd" 2>&1 | grep -c plymouth) plymouth files, no simurvan theme"
+fi
+if grep -qx 'PRETTY_NAME="Simurvan"' /etc/os-release && grep -q '^Simurvan ' /etc/issue &&
+    [[ $(cat /etc/hostname) == simurvan ]] && [[ ! -e /etc/pacman.d/hooks/80-simurvan-live.hook ]]; then
+    say "PASS the live system calls itself Simurvan (os-release, issue, host name; build hook gone)"
+else
+    say "FAIL the live system's names: $(grep PRETTY /etc/os-release) / $(head -n1 /etc/issue) / $(cat /etc/hostname) / $(ls /etc/pacman.d/hooks)"
+fi
+# Plymouth ran from the initramfs and gave the screen back before tty1.
+if [[ $(systemctl show -P ActiveState plymouth-quit-wait.service) != failed ]] && ! pgrep -x plymouthd >/dev/null; then
+    say "PASS the boot screen ended before the installer"
+else
+    say "FAIL plymouth: quit-wait $(systemctl show -P ActiveState plymouth-quit-wait.service), plymouthd $(pgrep -x plymouthd)"
+fi
 # The live kernel binds its console early (iso/build.sh: fbcon=nodefer).
 if grep -qwE 'fbcon=nodefer' /proc/cmdline; then
     say "PASS the live kernel binds its console early (fbcon=nodefer)"

@@ -20,6 +20,10 @@
 # Then archiso mounts what was found as if it had found it itself.
 
 run_hook() {
+    # losetup (step 3, and archiso's own airootfs mount) autoloads loop only
+    # through /dev/loop-control, which the udev hook's static nodes make and
+    # a Ventoy boot does not have.
+    modprobe -q loop 2>/dev/null || true
     [ -n "$archisosearchuuid" ] || return 0
     [ "$mount_handler" = archiso_mount_handler ] || return 0
     export mount_handler=simurvan_medium_mount_handler
@@ -30,9 +34,18 @@ _sm_parts() { # removable first, then fixed; partitions, whole disks, CD drives
     lsblk -npo PATH -Q 'RM == 0 && ( TYPE == "part" || TYPE == "rom" )' 2>/dev/null
 }
 
+# Asked of blkid, as archiso's resolve_device does, not of udev's by-uuid
+# link: Ventoy maps the ISO file to /dev/mapper/ventoy with dmsetup from its
+# own script, and that device never gets the link. Its stick's partitions
+# are then held by device-mapper, so step 3 could not mount them either.
 _sm_by_uuid() {
-    [ -b "/dev/disk/by-uuid/$archisosearchuuid" ] || return 1
-    archisodevice=$(readlink -f "/dev/disk/by-uuid/$archisosearchuuid")
+    local dev
+    dev=$(blkid -lt "UUID=$archisosearchuuid" -o device 2>/dev/null) || dev=''
+    if [ -z "$dev" ] && [ -b "/dev/disk/by-uuid/$archisosearchuuid" ]; then
+        dev=$(readlink -f "/dev/disk/by-uuid/$archisosearchuuid")
+    fi
+    [ -b "$dev" ] || return 1
+    archisodevice=$dev
 }
 
 # archisodevice is read by archiso_mount_handler.

@@ -225,10 +225,37 @@ bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}
 # directory: the first pass is told the image stage is done and builds
 # everything up to it; the manifest of the ISO's tree goes in; the second
 # pass finds every other stage done and only writes the image.
+# A valid GPT (2026-12-01, learned from omarchy-iso's docs/usb-boot.md).
+# mkarchiso gives an ISO that also boots through BIOS an invalid one
+# (-isohybrid-gpt-basdat: the MBR first, a GPT behind it that firmware does
+# not take). UEFI firmware then reaches the boot files only through El
+# Torito, as a CD image, and some firmware offers no CD image on a USB disk
+# that reports itself as fixed (fast sticks, USB SSDs): the stick is missing
+# from the boot menu. -appended_part_as_gpt gives the protective MBR and a
+# valid GPT, as Fedora and Ubuntu ship; a few BIOS-only machines from about
+# 2011 refuse such a disk in legacy mode and boot it in UEFI mode.
+MKARCHISO=$WORK/mkarchiso
+cp -- "$(command -v mkarchiso)" "$MKARCHISO"
+python3 - "$MKARCHISO" <<'PY' || die "cannot give mkarchiso a valid GPT (did archiso change _make_efi_xorrisofs_options?)"
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+pat = re.compile(
+    r"(?P<i>[ \t]*)# shellcheck disable=SC2076\n[ \t]*if \[\[ ! \" \$\{bootmodes\[\*\]\} \" =~ ' bios\.syslinux ' \]\]; then\n"
+    r"[ \t]*# Use valid GPT if BIOS booting support will not be required\n"
+    r"(?:[ \t]*(?:#.*|xorrisofs_options\+=\('-appended_part_as_gpt'\)|else)\n)*?"
+    r"[ \t]*xorrisofs_options\+=\('-isohybrid-gpt-basdat'\)\n[ \t]*fi\n")
+s2, n = pat.subn(lambda m: m.group("i") + "xorrisofs_options+=('-appended_part_as_gpt')  # Simurvan: a valid GPT\n", s)
+if n != 1:
+    sys.exit(1)
+open(p, "w").write(s2)
+PY
+grep -q "'-appended_part_as_gpt')  # Simurvan" "$MKARCHISO" || die "mkarchiso was not changed"
+
 say "running mkarchiso, pass 1: the ISO's files (this takes a while)"
 mkdir -p -- "$OUT" "$WORK/work"
 touch -- "$WORK/work/iso._build_iso_image"
-mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
+bash "$MKARCHISO" -v -w "$WORK/work" -o "$OUT" "$P"
 T=$WORK/work/iso
 [[ -s $T/arch/x86_64/airootfs.sfs && -e $WORK/work/base._prepare_airootfs_image ]] ||
     die "mkarchiso's first pass did not leave the ISO's tree in $T (did archiso change its stages?)"
@@ -275,10 +302,14 @@ say "$(wc -l <"$T/simurvan/medium.sha256") files, signed by $MFPR"
 
 say "running mkarchiso, pass 2: the image"
 rm -f -- "$WORK/work/iso._build_iso_image" "$WORK/work/build._build_buildmode_iso"
-mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
+bash "$MKARCHISO" -v -w "$WORK/work" -o "$OUT" "$P"
 
 iso=$(find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -newer "$WORK/medium.sha256" -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
 [[ -n $iso ]] || die "mkarchiso finished but no new ISO was found in $OUT"
+
+# A stick written from it has a GPT firmware takes (see above).
+[[ $(blkid --probe --match-tag PTTYPE --output value "$iso" 2>/dev/null) == gpt ]] ||
+    die "the ISO's partition table is not a valid GPT (blkid reads $(blkid --probe --match-tag PTTYPE --output value "$iso" 2>/dev/null || echo nothing))"
 
 # The ISO, read back, passes the check the live system will run on it.
 say "checking the ISO as the live system will"

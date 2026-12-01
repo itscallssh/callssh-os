@@ -84,12 +84,30 @@ make_ventoy() { # make_ventoy IMAGE
     attach "$1"
     (cd "$WORK/ventoy" && printf 'y\ny\n' | sudo sh Ventoy2Disk.sh -I -g "$loopdev") >"$WORK/ventoy-install.log" 2>&1 ||
         { cat "$WORK/ventoy-install.log" >&2; say "FAIL ventoy: Ventoy2Disk.sh failed"; return 1; }
+    # Ventoy2Disk.sh writes its own partition with `xzcat | dd bs=512
+    # count=...` and no iflag=fullblock: a short read from the pipe ends it
+    # early and leaves the end of the partition, ventoy_x64.efi among it,
+    # zero. Ventoy's GRUB then cannot chain-load ("cannot load image") and
+    # falls back to its GRUB2-like path, which a real stick never takes. So
+    # the partition is written again from Ventoy's image and compared.
+    # (Learned from omarchy-iso's bin/omarchy-iso-test-ventoy-disk.)
     sudo partprobe "$loopdev" 2>/dev/null || true
     sudo udevadm settle 2>/dev/null || true
+    local p2 img=$WORK/ventoy.disk.img
+    p2=$(sudo partx -g -o START -n 2 "$loopdev" | tr -d ' ')
+    [[ $p2 =~ ^[0-9]+$ ]] || { say "FAIL ventoy: no second partition on the Ventoy stick"; detach; return 1; }
+    xzcat "$WORK/ventoy/ventoy/ventoy.disk.img.xz" >"$img"
+    sudo dd if="$img" of="$loopdev" bs=512 seek="$p2" conv=notrunc,fsync status=none
+    if [[ $(sudo dd if="$loopdev" bs=512 skip="$p2" count=$(($(stat -c %s "$img") / 512)) status=none | sha256sum) != "$(sha256sum <"$img")" ]]; then
+        say "FAIL ventoy: Ventoy's partition does not match its image"; detach; return 1
+    fi
     mkdir -p -- "$WORK/mnt"
     sudo mount "${loopdev}p1" "$WORK/mnt"
-    sudo mkdir -p "$WORK/mnt/Linux ISOs"
+    sudo mkdir -p "$WORK/mnt/Linux ISOs" "$WORK/mnt/ventoy"
     sudo cp -- "$ISO" "$WORK/mnt/Linux ISOs/simurvan test.iso"
+    # No second menu: Enter on the ISO boots it in normal mode.
+    echo '{ "control": [ { "VTOY_SECONDARY_BOOT_MENU": "0" } ] }' | sudo tee "$WORK/mnt/ventoy/ventoy.json" >/dev/null
+    sudo umount "$WORK/mnt"
     sync
     detach
 }
@@ -138,8 +156,9 @@ boot() {
     fi
     : >"$WORK/$name.log"
     if [[ $name == ventoy ]]; then
-        # Enter, again and again: Ventoy's menu (the one ISO), its second
-        # menu (normal mode first); after that the keys land nowhere.
+        # Enter, again and again: Ventoy's menu (the one ISO, normal mode;
+        # ventoy.json turns its second menu off); after that the keys land
+        # nowhere that matters.
         QMP_TYPE_TEXT='' QMP_TYPE_START=20 QMP_TYPE_EVERY=8 \
             python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 2 "$WORK/$name.log" &
     else
@@ -171,6 +190,13 @@ sys.exit(0 if b"\x63\x82\x53\x63" in d else 1)' "$pcap"; then
     kill "$qemu" 2>/dev/null || true
     wait "$qemu" 2>/dev/null || true
     wait "$shooter" 2>/dev/null || true
+    # Normal mode chain-loads the ISO's own loader (Limine); "cannot load
+    # image" means Ventoy fell back to its own GRUB instead, a path a whole
+    # stick on a real machine does not take.
+    if ((up)) && [[ $name == ventoy ]] && grep -qaF 'cannot load image' "$WORK/$name.log"; then
+        say "FAIL ventoy: Ventoy could not chain-load the ISO's loader (cannot load image)"
+        return 1
+    fi
     if ((up)); then
         say "PASS $name: the live system started from the stick"
     else

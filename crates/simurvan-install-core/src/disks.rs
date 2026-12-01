@@ -424,6 +424,29 @@ pub fn boot_disk<E: Exec>(m: &Machine<E>) -> Option<String> {
         "" => crate::medium::device(m)?.to_string_lossy().into_owned(),
         s => s.to_owned(),
     };
+    // The ISO kept as a file on a stick (Ventoy and other multiboot sticks,
+    // the live initramfs's simurvan-medium hook): the medium is a loop
+    // device, and the disk it runs from is the one holding that file.
+    let src = if src.starts_with("/dev/loop") {
+        let back = m
+            .exec
+            .output("losetup", &["-n", "-O", "BACK-FILE", &src])
+            .ok()?;
+        let back = back.lines().next().unwrap_or("").trim().to_owned();
+        if back.is_empty() {
+            return None;
+        }
+        let host = m
+            .exec
+            .output("findmnt", &["-n", "-o", "SOURCE", "-T", &back])
+            .ok()?;
+        host.lines().next().unwrap_or("").trim().to_owned()
+    } else {
+        src
+    };
+    if src.is_empty() {
+        return None;
+    }
     let src = src.as_str();
     let pk = m
         .exec
@@ -536,6 +559,22 @@ pub(crate) mod tests {
                 .ok("lsblk -n -d -o PKNAME /dev/sr0", "\n"),
         };
         assert_eq!(boot_disk(&m).as_deref(), Some("/dev/sr0"));
+        // The ISO as a file on a Ventoy stick: the disk holding the file.
+        let m = Machine {
+            root: r.to_path_buf(),
+            exec: Script::default()
+                .ok("findmnt -n -o SOURCE /run/archiso/bootmnt", "/dev/loop0\n")
+                .ok(
+                    "losetup -n -O BACK-FILE /dev/loop0",
+                    "/run/simurvan/host/ISO/simurvan.iso\n",
+                )
+                .ok(
+                    "findmnt -n -o SOURCE -T /run/simurvan/host/ISO/simurvan.iso",
+                    "/dev/sdb1\n",
+                )
+                .ok("lsblk -n -d -o PKNAME /dev/sdb1", "sdb\n"),
+        };
+        assert_eq!(boot_disk(&m).as_deref(), Some("/dev/sdb"));
         // Neither: no boot disk, nothing guessed.
         assert!(std::fs::write(r.join("proc/cmdline"), "quiet\n").is_ok());
         let m = Machine {

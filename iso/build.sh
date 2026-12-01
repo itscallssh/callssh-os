@@ -112,6 +112,18 @@ hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
 sed -i -E '/^HOOKS=/{/[( ]plymouth[ )]/!s/([( ])udev([ )])/\1udev plymouth\2/}' "$hooks_conf"
 grep -qE '^HOOKS=\(.*[( ]udev plymouth[ )]' "$hooks_conf" ||
     die "cannot add plymouth after udev in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
+# A rescue shell quits Plymouth first, so it gets the keyboard
+# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-shell).
+sed -i -E '/^HOOKS=/{/[( ]simurvan-shell[ )]/!s/([( ])plymouth([ )])/\1plymouth simurvan-shell\2/}' "$hooks_conf"
+grep -qE '^HOOKS=\(.*[( ]udev plymouth simurvan-shell[ )]' "$hooks_conf" ||
+    die "cannot add simurvan-shell after plymouth in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
+# The medium is found however the ISO reached the machine: a written image,
+# a file copy, or the .iso as a file on a Ventoy or other multiboot stick
+# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-medium). Right after
+# archiso, whose mount handler it takes over.
+sed -i -E '/^HOOKS=/{/[( ]simurvan-medium[ )]/!s/([( ])archiso([ )])/\1archiso simurvan-medium\2/}' "$hooks_conf"
+grep -qE '^HOOKS=\(.*[( ]archiso simurvan-medium[ )]' "$hooks_conf" ||
+    die "cannot add simurvan-medium after archiso in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 # The medium check runs from boot (simurvan-medium-check.service).
 mkdir -p "$P/airootfs/etc/systemd/system/multi-user.target.wants"

@@ -80,6 +80,12 @@ fi
 if grep -m1 -E '^\./boot(/|$)' "$listed"; then
     die "root.tar.zst carries /boot"
 fi
-grep -qx './usr/bin/pacman' "$listed" || die "root.tar.zst has no usr/bin/pacman"
+# Every file of the built system is in exactly one of the two: the tar or
+# shared.list. A file both lack would be missing from the installed system.
+(cd "$tgt" && find . -mindepth 1 ! -type d ! -path './boot/*' | LC_ALL=C sort) >"$work/image-all"
+LC_ALL=C sort -u "$listed" "$work/shared.exclude" | grep -v '/$' >"$work/image-covered"
+missing=$(LC_ALL=C comm -23 "$work/image-all" "$work/image-covered" | head -n5)
+[[ -z $missing ]] || die "files in neither root.tar.zst nor shared.list: $missing"
+grep -qx './usr/bin/pacman' "$work/image-covered" || die "the image has no usr/bin/pacman"
 say "image: $(du -h "$out/root.tar.zst" | cut -f1) root, $(du -h "$out/boot.tar.zst" | cut -f1) boot, $(wc -l <"$out/shared.list") files from the live root, $(wc -l <"$out/packages.txt") packages"
-rm -rf -- "$tgt" "$listed"
+rm -rf -- "$tgt" "$listed" "$work/image-all" "$work/image-covered"

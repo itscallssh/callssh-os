@@ -314,6 +314,15 @@ if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     poweroff
 fi
 secs=$(($(date +%s) - t0))
+# R ran the same plan again: the log holds both runs, the stopped one and
+# this one (gap 3).
+runs=$(grep -c '^\[ *[0-9]*s\] === install begins' /run/simurvan/install.log 2>/dev/null || true)
+if ((${runs:-0} >= 2)) &&
+    grep -q '=== installed' /run/simurvan/install.log 2>/dev/null; then
+    say "PASS R ran the stopped install again to the end; the log keeps both runs"
+else
+    say "FAIL R: $(grep '===' /run/simurvan/install.log 2>&1 | tr '\n' ' ')"
+fi
 # Done asks for the stick only once nothing of the new system is in use.
 if ! findmnt /mnt >/dev/null && [[ ! -e /dev/mapper/simurvan ]]; then
     say "PASS the new system was let go of before Done asked to remove the USB stick"

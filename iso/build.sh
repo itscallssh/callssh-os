@@ -112,6 +112,18 @@ hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
 sed -i -E '/^HOOKS=/{/[( ]plymouth[ )]/!s/([( ])udev([ )])/\1udev plymouth\2/}' "$hooks_conf"
 grep -qE '^HOOKS=\(.*[( ]udev plymouth[ )]' "$hooks_conf" ||
     die "cannot add plymouth after udev in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
+# A rescue shell quits Plymouth first, so it gets the keyboard
+# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-shell).
+sed -i -E '/^HOOKS=/{/[( ]simurvan-shell[ )]/!s/([( ])plymouth([ )])/\1plymouth simurvan-shell\2/}' "$hooks_conf"
+grep -qE '^HOOKS=\(.*[( ]udev plymouth simurvan-shell[ )]' "$hooks_conf" ||
+    die "cannot add simurvan-shell after plymouth in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
+# The medium is found however the ISO reached the machine: a written image,
+# a file copy, or the .iso as a file on a Ventoy or other multiboot stick
+# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-medium). Right after
+# archiso, whose mount handler it takes over.
+sed -i -E '/^HOOKS=/{/[( ]simurvan-medium[ )]/!s/([( ])archiso([ )])/\1archiso simurvan-medium\2/}' "$hooks_conf"
+grep -qE '^HOOKS=\(.*[( ]archiso simurvan-medium[ )]' "$hooks_conf" ||
+    die "cannot add simurvan-medium after archiso in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 # The medium check runs from boot (simurvan-medium-check.service).
 mkdir -p "$P/airootfs/etc/systemd/system/multi-user.target.wants"
@@ -213,10 +225,37 @@ bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}
 # directory: the first pass is told the image stage is done and builds
 # everything up to it; the manifest of the ISO's tree goes in; the second
 # pass finds every other stage done and only writes the image.
+# A valid GPT (2026-12-01, learned from omarchy-iso's docs/usb-boot.md).
+# mkarchiso gives an ISO that also boots through BIOS an invalid one
+# (-isohybrid-gpt-basdat: the MBR first, a GPT behind it that firmware does
+# not take). UEFI firmware then reaches the boot files only through El
+# Torito, as a CD image, and some firmware offers no CD image on a USB disk
+# that reports itself as fixed (fast sticks, USB SSDs): the stick is missing
+# from the boot menu. -appended_part_as_gpt gives the protective MBR and a
+# valid GPT, as Fedora and Ubuntu ship; a few BIOS-only machines from about
+# 2011 refuse such a disk in legacy mode and boot it in UEFI mode.
+MKARCHISO=$WORK/mkarchiso
+cp -- "$(command -v mkarchiso)" "$MKARCHISO"
+python3 - "$MKARCHISO" <<'PY' || die "cannot give mkarchiso a valid GPT (did archiso change _make_efi_xorrisofs_options?)"
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+pat = re.compile(
+    r"(?P<i>[ \t]*)# shellcheck disable=SC2076\n[ \t]*if \[\[ ! \" \$\{bootmodes\[\*\]\} \" =~ ' bios\.syslinux ' \]\]; then\n"
+    r"[ \t]*# Use valid GPT if BIOS booting support will not be required\n"
+    r"(?:[ \t]*(?:#.*|xorrisofs_options\+=\('-appended_part_as_gpt'\)|else)\n)*?"
+    r"[ \t]*xorrisofs_options\+=\('-isohybrid-gpt-basdat'\)\n[ \t]*fi\n")
+s2, n = pat.subn(lambda m: m.group("i") + "xorrisofs_options+=('-appended_part_as_gpt')  # Simurvan: a valid GPT\n", s)
+if n != 1:
+    sys.exit(1)
+open(p, "w").write(s2)
+PY
+grep -q "'-appended_part_as_gpt')  # Simurvan" "$MKARCHISO" || die "mkarchiso was not changed"
+
 say "running mkarchiso, pass 1: the ISO's files (this takes a while)"
 mkdir -p -- "$OUT" "$WORK/work"
 touch -- "$WORK/work/iso._build_iso_image"
-mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
+bash "$MKARCHISO" -v -w "$WORK/work" -o "$OUT" "$P"
 T=$WORK/work/iso
 [[ -s $T/arch/x86_64/airootfs.sfs && -e $WORK/work/base._prepare_airootfs_image ]] ||
     die "mkarchiso's first pass did not leave the ISO's tree in $T (did archiso change its stages?)"
@@ -263,10 +302,14 @@ say "$(wc -l <"$T/simurvan/medium.sha256") files, signed by $MFPR"
 
 say "running mkarchiso, pass 2: the image"
 rm -f -- "$WORK/work/iso._build_iso_image" "$WORK/work/build._build_buildmode_iso"
-mkarchiso -v -w "$WORK/work" -o "$OUT" "$P"
+bash "$MKARCHISO" -v -w "$WORK/work" -o "$OUT" "$P"
 
 iso=$(find "$OUT" -maxdepth 1 -name 'simurvan-*.iso' -newer "$WORK/medium.sha256" -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
 [[ -n $iso ]] || die "mkarchiso finished but no new ISO was found in $OUT"
+
+# A stick written from it has a GPT firmware takes (see above).
+[[ $(blkid --probe --match-tag PTTYPE --output value "$iso" 2>/dev/null) == gpt ]] ||
+    die "the ISO's partition table is not a valid GPT (blkid reads $(blkid --probe --match-tag PTTYPE --output value "$iso" 2>/dev/null || echo nothing))"
 
 # The ISO, read back, passes the check the live system will run on it.
 say "checking the ISO as the live system will"
@@ -278,6 +321,35 @@ bsdtar -xf "$iso" -C "$WORK/readback"
 # What the ISO shows while it starts (ADR 0026): Simurvan's entries, no
 # menu, and a live system that calls itself Simurvan with its boot screen.
 R=$WORK/readback
+# Every command the medium and rescue-shell hooks run is in the live
+# initramfs: mkinitcpio's busybox lacks some (run 46669241843: no date, no
+# tr, and the medium search ended before the stick appeared).
+# lsinitcpio is not on the build host, and bsdtar reads only the first
+# archive: archiso's microcode hook puts an uncompressed early cpio (CPU
+# microcode) in front of the main one (run 46682624161 saw no sh), which
+# archiso compresses with xz (run 46686639887: no zstd frame found).
+# Try the start, then every place a newc, xz, zstd, gzip or lz4 stream
+# starts, and take the first listing that holds init and busybox.
+img=$R/arch/boot/x86_64/initramfs-linux.img
+ilist=
+offs=$(LC_ALL=C grep -obUaP '070701|\xfd7zXZ\x00|\x28\xb5\x2f\xfd|\x1f\x8b\x08|\x02\x21\x4c\x18' -- "$img" | cut -d: -f1 | sort -nu)
+for off in 0 $offs; do
+    l=$(tail -c +$((off + 1)) -- "$img" | bsdtar -tf - 2>/dev/null | sed 's|^\./||') || true
+    if grep -qx 'init' <<<"$l" && grep -qE '^(usr/)?bin/busybox$' <<<"$l"; then
+        ilist=$l
+        break
+    fi
+done
+[[ -n $ilist ]] || die "cannot find the main archive (init, busybox) in the live initramfs ($(wc -w <<<"$offs") stream starts tried; first archive: $(bsdtar -tf "$img" 2>&1 | head -3 | paste -sd" "); head: $(head -c 8 -- "$img" | od -An -tx1 | tr -d "\n"))"
+for c in sh mount umount mkdir sleep find losetup blkid lsblk mountpoint readlink modprobe dmesg tail cat; do
+    grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" || die "the live initramfs has no $c, which hooks/simurvan-medium or simurvan-shell runs"
+done
+for c in date tr; do
+    if ! grep -qE "^(usr/)?s?bin/$c\$" <<<"$ilist" && grep -qE "(^|[^a-z_.-])$c( |\$)" \
+        "$P/airootfs/etc/initcpio/hooks/simurvan-medium" "$P/airootfs/etc/initcpio/hooks/simurvan-shell"; then
+        die "a Simurvan initcpio hook runs $c, which the live initramfs does not have"
+    fi
+done
 # UEFI starts Limine (ADR 0021): the pinned binaries, Simurvan's two
 # entries from iso/profile/efiboot, nothing of systemd-boot; in the tree and
 # in the ESP image firmware starts.

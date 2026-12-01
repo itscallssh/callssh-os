@@ -1,0 +1,121 @@
+#!/usr/bin/ash
+# shellcheck shell=dash
+# Finds the live medium however the ISO reached the machine (2026-12-01,
+# Saman: "it must work with every USB boot maker").
+#
+# archiso looks once, right away, for the device with the ISO's UUID, then
+# for a partition holding /boot/<UUID>.uuid. That covers an image written
+# with dd or Etcher and a copy of the files (Rufus' ISO mode). It misses the
+# ISO kept as a file on the stick (Ventoy, and every multiboot stick), and a
+# stick that shows up late. This hook runs after archiso's, takes over its
+# mount handler, and looks again until simurvan.medium_wait seconds (default
+# 45) have passed:
+#   1. the device with the ISO's UUID (dd, Etcher, Rufus DD, a mapper device);
+#   2. a partition holding /boot/<UUID>.uuid (Rufus ISO mode, a file copy);
+#   3. an .iso file whose ISO 9660 UUID is the ISO's, on any partition
+#      (Ventoy, YUMI, Easy2Boot, a plain exFAT/NTFS/FAT/ext4 stick):
+#      removable disks to six directories deep, fixed disks to two. The
+#      partition stays mounted read-only at /run/simurvan/host and the file
+#      is attached as a read-only loop device.
+# Then archiso mounts what was found as if it had found it itself.
+
+run_hook() {
+    # losetup (step 3, and archiso's own airootfs mount) autoloads loop only
+    # through /dev/loop-control, which the udev hook's static nodes make and
+    # a Ventoy boot does not have.
+    modprobe -q loop 2>/dev/null || true
+    [ -n "$archisosearchuuid" ] || return 0
+    [ "$mount_handler" = archiso_mount_handler ] || return 0
+    export mount_handler=simurvan_medium_mount_handler
+}
+
+_sm_parts() { # removable first, then fixed; partitions, whole disks, CD drives
+    lsblk -npo PATH -Q 'RM == 1 && ( TYPE == "part" || TYPE == "disk" || TYPE == "rom" )' 2>/dev/null
+    lsblk -npo PATH -Q 'RM == 0 && ( TYPE == "part" || TYPE == "rom" )' 2>/dev/null
+}
+
+# Asked of blkid, as archiso's resolve_device does, not of udev's by-uuid
+# link: Ventoy maps the ISO file to /dev/mapper/ventoy with dmsetup from its
+# own script, and that device never gets the link. Its stick's partitions
+# are then held by device-mapper, so step 3 could not mount them either.
+_sm_by_uuid() {
+    local dev
+    dev=$(blkid -lt "UUID=$archisosearchuuid" -o device 2>/dev/null) || dev=''
+    if [ -z "$dev" ] && [ -b "/dev/disk/by-uuid/$archisosearchuuid" ]; then
+        dev=$(readlink -f "/dev/disk/by-uuid/$archisosearchuuid")
+    fi
+    [ -b "$dev" ] || return 1
+    archisodevice=$dev
+}
+
+# archisodevice is read by archiso_mount_handler.
+# shellcheck disable=SC2034
+_sm_scan() { # one pass over every partition: steps 2 and 3
+    local dev depth f loop rm
+    mkdir -p /run/simurvan/host
+    for dev in $(_sm_parts); do
+        [ -b "$dev" ] || continue
+        case "$(blkid -o value -s TYPE "$dev" 2>/dev/null)" in
+            vfat | exfat | ntfs | ntfs3 | ext2 | ext3 | ext4 | btrfs | xfs | f2fs | udf | iso9660) ;;
+            *) continue ;;
+        esac
+        mountpoint -q /run/simurvan/host && umount /run/simurvan/host 2>/dev/null
+        mount -r "$dev" /run/simurvan/host 2>/dev/null || continue
+        if [ -e "/run/simurvan/host$archisosearchfilename" ]; then
+            umount /run/simurvan/host
+            archisodevice=$dev
+            return 0
+        fi
+        rm=$(lsblk -ndo RM "$dev" 2>/dev/null)
+        rm=${rm##* }
+        depth=2
+        [ "$rm" = 1 ] && depth=6
+        f=$(find /run/simurvan/host -maxdepth "$depth" -type f \( -iname '*.iso' -o -iname '*.img' \) 2>/dev/null |
+            while IFS= read -r f; do
+                if [ "$(blkid -p -o value -s UUID "$f" 2>/dev/null)" = "$archisosearchuuid" ]; then
+                    printf '%s\n' "$f"
+                    break
+                fi
+            done)
+        if [ -n "$f" ]; then
+            loop=$(losetup -r -f --show "$f") || { umount /run/simurvan/host; continue; }
+            msg ":: Simurvan: found the ISO as a file, ${f#/run/simurvan/host} on $dev"
+            archisodevice=$loop
+            return 0
+        fi
+        umount /run/simurvan/host 2>/dev/null
+    done
+    return 1
+}
+
+# What each pass saw, for the rescue shell (hooks/simurvan-shell shows it).
+_sm_log() {
+    mkdir -p /run/simurvan
+    printf '%s\n' "$*" >>/run/simurvan/medium.log
+}
+
+simurvan_medium_mount_handler() {
+    # Passes are counted, not timed: mkinitcpio's busybox has no date, and
+    # an unset end time once ended the wait before the stick had shown up.
+    local wait passes pass=0
+    wait=$(getarg simurvan.medium_wait 45)
+    case "$wait" in '' | *[!0-9]*) wait=45 ;; esac
+    passes=$((wait / 2 + 1))
+    msg ":: Simurvan: looking for the live medium"
+    _sm_log "looking for the medium with UUID $archisosearchuuid (file $archisosearchfilename), up to ${wait}s"
+    while :; do
+        pass=$((pass + 1))
+        _sm_log "pass $pass: $(lsblk -npo PATH,TYPE,RM,FSTYPE,UUID 2>&1 | while IFS= read -r l; do printf '%s; ' "$l"; done)"
+        if _sm_by_uuid || _sm_scan; then
+            _sm_log "found: $archisodevice"
+            archisosearchfilename=''
+            archiso_mount_handler "$@"
+            return
+        fi
+        [ "$pass" -lt "$passes" ] || break
+        sleep 2
+    done
+    echo "ERROR: the Simurvan medium (UUID $archisosearchuuid) was not found on any disk."
+    echo "   Looked for the device, a copy of its files, and the .iso file on every partition."
+    launch_interactive_shell
+}

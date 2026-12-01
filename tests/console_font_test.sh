@@ -39,6 +39,9 @@ for p in glob.glob(sys.argv[1] + "/crates/simurvan-installer/src/*.rs"):
     s = open(p, encoding="utf-8").read()
     want |= {ord(c) for c in s if ord(c) > 0x7E}
     want |= {int(h, 16) for h in re.findall(r"\\u\{([0-9A-Fa-f]+)\}", s)}
+# Control characters are never drawn: a test may write one (\u{1b}) to
+# check the installer drops it.
+want = {c for c in want if c >= 0x20 and not 0x7F <= c <= 0x9F}
 bad = 0
 for p in sorted(glob.glob(sys.argv[2] + "/simurvan-*.psf.gz")):
     _, _, _, uni = load(open(p, "rb").read())

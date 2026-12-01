@@ -20,6 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use simurvan_install_core::answers::{self, Answers, Install};
 use simurvan_install_core::disks::{self, Disk};
+use simurvan_install_core::hardware::{self, Level, Report};
 use simurvan_install_core::medium::{self, Verdict};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::preflight::{self, Check};
@@ -61,6 +62,8 @@ const MUTED: Color = Color::Indexed(11);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Welcome,
+    /// What this machine needs (ADR 0025 decision 3).
+    Machine,
     Where,
     How,
     You,
@@ -183,6 +186,8 @@ pub struct App {
     /// An install confirmed while the medium was still being checked: it
     /// begins on a good verdict and is dropped on any other.
     pub pending: Option<simurvan_install_core::plan::Confirmed>,
+    /// The hardware report (ADR 0025 decision 3).
+    pub hardware: Report,
 }
 
 impl App {
@@ -225,6 +230,7 @@ impl App {
             reboot: true,
             medium: Verdict::Checking { done: 0, total: 0 },
             pending: None,
+            hardware: Report::default(),
         };
         let z = regions::zones(Path::new("/usr/share/zoneinfo"));
         let k = regions::keymaps(Path::new("/usr/share/kbd/keymaps"));
@@ -334,6 +340,13 @@ impl App {
         self.anim >= ANIM_FRAMES
     }
 
+    /// Why the hardware report refuses `disk`, as *Where* says it.
+    fn hardware_refusal(&self, disk: &str) -> Option<String> {
+        self.hardware
+            .refuses(disk)
+            .map(|i| format!("{disk} cannot be used: {}; {}", i.found, i.todo))
+    }
+
     fn enter_how(&mut self) {
         let d = &self.disks[self.disk];
         self.ways = if d.free_space().is_ok() {
@@ -363,11 +376,27 @@ impl App {
         match self.screen {
             Screen::Welcome => match k.code {
                 KeyCode::Enter if self.checks.iter().all(|c| c.ok) => {
-                    self.screen = Screen::Where;
+                    self.screen = Screen::Machine;
                     self.error = None;
                 }
                 KeyCode::Enter => self.error = Some("fix what is marked above first".into()),
                 KeyCode::Esc => self.quit = true,
+                _ => {}
+            },
+            Screen::Machine => match k.code {
+                KeyCode::Enter => match self.hardware.blockers().first() {
+                    None => {
+                        self.screen = Screen::Where;
+                        self.error = None;
+                    }
+                    Some(i) => {
+                        self.error = Some(format!("{} stops the install: {}", i.what, i.todo));
+                    }
+                },
+                KeyCode::Esc => {
+                    self.screen = Screen::Welcome;
+                    self.error = None;
+                }
                 _ => {}
             },
             Screen::Where => match k.code {
@@ -376,6 +405,9 @@ impl App {
                     self.error = None;
                 }
                 KeyCode::Enter => match self.disks.get(self.disk) {
+                    Some(d) if self.hardware.refuses(&d.path).is_some() => {
+                        self.error = self.hardware_refusal(&d.path);
+                    }
                     Some(d) if d.installable() => self.enter_how(),
                     Some(d) => {
                         self.error = Some(format!(
@@ -386,7 +418,10 @@ impl App {
                     }
                     None => self.error = Some("no disk was found".into()),
                 },
-                KeyCode::Esc => self.screen = Screen::Welcome,
+                KeyCode::Esc => {
+                    self.screen = Screen::Machine;
+                    self.error = None;
+                }
                 _ => {}
             },
             Screen::How => match (self.how, k.code) {
@@ -619,6 +654,7 @@ impl App {
 fn header(app: &App) -> Paragraph<'static> {
     let names = [
         "Simurvan",
+        "Machine",
         "Where",
         "How",
         "You",
@@ -628,12 +664,13 @@ fn header(app: &App) -> Paragraph<'static> {
     ];
     let at = match app.screen {
         Screen::Welcome => 0,
-        Screen::Where => 1,
-        Screen::How => 2,
-        Screen::You => 3,
-        Screen::Region => 4,
-        Screen::Look => 5,
-        Screen::Installing | Screen::Done => 6,
+        Screen::Machine => 1,
+        Screen::Where => 2,
+        Screen::How => 3,
+        Screen::You => 4,
+        Screen::Region => 5,
+        Screen::Look => 6,
+        Screen::Installing | Screen::Done => 7,
     };
     let mut spans = vec![Span::styled(
         "  S I M U R V A N   ",
@@ -826,6 +863,49 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             }
             lines.push(medium_line(&app.medium));
             "Simurvan"
+        }
+        Screen::Machine => {
+            lines.push(Line::styled(
+                "This computer, as Simurvan will use it. Only a stop line holds the install back.",
+                Style::default().fg(TEXT),
+            ));
+            lines.push(Line::raw(""));
+            let col_w = app
+                .hardware
+                .items
+                .iter()
+                .map(|i| i.what.chars().count() + 2)
+                .max()
+                .unwrap_or(12);
+            for i in &app.hardware.items {
+                let (mark, col) = match i.level {
+                    Level::Ok => ("  ok  ", OK),
+                    Level::Note => (" note ", WARN),
+                    Level::Stop => (" stop ", DANGER),
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(mark, Style::default().fg(col).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{:<col_w$}", i.what), Style::default().fg(TEXT)),
+                    Span::styled(i.found.clone(), Style::default().fg(SUB)),
+                ]));
+                if !i.todo.is_empty() {
+                    lines.push(Line::styled(
+                        format!("{:w$}{}", "", i.todo, w = col_w + 6),
+                        Style::default().fg(if i.level == Level::Stop {
+                            DANGER
+                        } else {
+                            MUTED
+                        }),
+                    ));
+                }
+            }
+            if app.hardware.items.is_empty() {
+                lines.push(Line::styled(
+                    "The hardware could not be read.",
+                    Style::default().fg(WARN),
+                ));
+            }
+            "This computer"
         }
         Screen::Where => {
             lines.push(Line::styled(
@@ -1140,6 +1220,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     );
     let keys = match (app.screen, app.how, app.region) {
         (Screen::Welcome, ..) => "Enter continue    Esc leave",
+        (Screen::Machine, ..) => "Enter continue    Esc back",
         (Screen::Where, ..) => "\u{2191}\u{2193} choose    Enter this disk    Esc back",
         (Screen::How, HowStep::Passphrase, _) | (Screen::You, ..) => {
             "type    \u{2191}\u{2193} move    Enter next    Esc back"
@@ -1213,7 +1294,9 @@ pub fn run(reboot: bool) -> Result<(), String> {
     steps::release_previous(&m, &Env::default());
     let boot = disks::boot_disk(&m);
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
+    let report = hardware::gather(&m, &report_disks(&found, boot.as_deref()))?;
     let mut app = App::new(checks, found);
+    app.hardware = report;
     app.reboot = reboot;
     // A panic must not leave the console raw, blank and recoloured: put it
     // back, then let the default hook print the message on a usable screen.
@@ -1243,6 +1326,15 @@ pub fn run(reboot: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The disks the hardware report covers: every disk but the boot medium.
+pub fn report_disks(found: &[Disk], boot: Option<&str>) -> Vec<String> {
+    found
+        .iter()
+        .filter(|d| Some(d.path.as_str()) != boot)
+        .map(|d| d.path.clone())
+        .collect()
 }
 
 /// Keys that waited on this terminal before the interface was up (pressed
@@ -1328,6 +1420,21 @@ fn start_install(tx: &Progress, confirmed: simurvan_install_core::plan::Confirme
 /// # Errors
 ///
 /// Fails when a file cannot be written.
+/// The hardware report the rendered screens show: a laptop with hybrid
+/// graphics and Wi-Fi firmware missing.
+fn sample_report() -> Report {
+    Report::parse(concat!(
+        "ok\tfirmware\tUEFI\n",
+        "ok\tsecure boot\toff\n",
+        "ok\tgpu\tIntel Corporation TigerLake-LP GT2 [Iris Xe Graphics], driver i915 with Mesa\n",
+        "note\tgpu\tNVIDIA Corporation GA106M [GeForce RTX 3060 Mobile / Max-Q]: no supported NVIDIA driver yet\tthe desktop runs on the other GPU; this one stays unused\n",
+        "note\twifi\tIntel Corporation Wi-Fi 6 AX201, driver iwlwifi, firmware missing: iwlwifi-QuZ-a0-hr-b0-77.ucode\tWi-Fi will not work until that firmware is installed: use a cable for the install\n",
+        "ok\tbluetooth\thci0\n",
+        "ok\tmemory\t15751 MiB\n",
+        "ok\tdisk /dev/nvme0n1\tthe disk reports itself healthy\n",
+    ))
+}
+
 pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     let d = disks::parse(
         r#"{"blockdevices":[
@@ -1393,6 +1500,9 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
         key: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
         files: 31,
     };
+    a.hardware = sample_report();
+    a.screen = Screen::Machine;
+    shot("2-machine", &a)?;
     a.screen = Screen::Where;
     shot("2-where", &a)?;
     a.enter_how();
@@ -1513,6 +1623,8 @@ mod tests {
         let Ok(t) = tempfile::tempdir() else { return };
         let mut a = ready(t.path());
         assert_eq!(a.disk, 1, "the USB stick is not preselected");
+        assert!(a.key(key(KeyCode::Enter)).is_none());
+        assert_eq!(a.screen, Screen::Machine);
         assert!(a.key(key(KeyCode::Enter)).is_none());
         assert_eq!(a.screen, Screen::Where);
         // The stick cannot be chosen.
@@ -1762,13 +1874,58 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_in_the_hardware_report_holds_the_install_back() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.hardware = Report::parse(concat!(
+            "ok\tfirmware\tUEFI\n",
+            "stop\tsecure boot\ton\tturn Secure Boot off in the firmware settings\n",
+            "stop\tdisk /dev/vda\tthe disk reports that it is failing\tinstall to another disk\n",
+        ));
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Machine);
+        let text = render_text(&a, 100, 34);
+        assert!(text.contains(" stop secure boot"), "{text}");
+        assert!(text.contains("turn Secure Boot off"), "{text}");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Machine, "Secure Boot on stops here");
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("secure boot stops the install"))
+        );
+        // Turned off (the report is gathered again at the next start): the
+        // failing disk still refuses itself on *Where*.
+        a.hardware.items.retain(|i| i.what != "secure boot");
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Where);
+        let _ = a.key(key(KeyCode::Enter));
+        assert_eq!(a.screen, Screen::Where);
+        assert!(
+            a.error.as_deref().is_some_and(
+                |e| e.contains("/dev/vda cannot be used: the disk reports that it is failing")
+            ),
+            "{:?}",
+            a.error
+        );
+        let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.screen, Screen::Machine);
+        let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.screen, Screen::Welcome);
+    }
+
+    #[test]
     fn every_screen_draws_at_console_sizes() {
         let Ok(t) = tempfile::tempdir() else { return };
         let mut a = app(t.path());
         a.set_regions(zones(), vec!["us".into()]);
         a.ways = vec![Install::Disk];
+        a.hardware = Report::parse(
+            "ok\tfirmware\tUEFI\nnote\twifi\tsomething\tuse a cable\nstop\tdisk /dev/sdb\tfailing\tanother disk\n",
+        );
         for s in [
             Screen::Welcome,
+            Screen::Machine,
             Screen::Where,
             Screen::How,
             Screen::You,

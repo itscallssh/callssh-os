@@ -16,7 +16,7 @@ use simurvan_install_core::answers::Answers;
 use simurvan_install_core::medium::{self, Verdict};
 use simurvan_install_core::plan::Plan;
 use simurvan_install_core::steps::{self, Env, Event};
-use simurvan_install_core::{disks, preflight};
+use simurvan_install_core::{disks, hardware, preflight};
 use simurvan_system::Machine;
 use std::path::Path;
 use std::process::ExitCode;
@@ -88,6 +88,9 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     let found = disks::discover(&m, boot.as_deref()).map_err(|e| e.to_string())?;
     let erase = a.erase.clone();
     let plan = Plan::new(&found, a).map_err(|e| e.to_string())?;
+    // ADR 0025 decision 3: the same report as the guided install, kept for
+    // the new system; a stop line stops here too (steps::install).
+    let report = hardware::gather(&m, &tui::report_disks(&found, boot.as_deref()))?;
     println!("==> Simurvan installer, unattended from {file}");
     println!("    {}:", plan.disk_heading());
     for l in plan.erased() {
@@ -96,6 +99,15 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     println!("    Then:");
     for l in plan.actions() {
         println!("      {l}");
+    }
+    println!("    This computer (ADR 0025):");
+    for i in &report.items {
+        let todo = if i.todo.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", i.todo)
+        };
+        println!("      {:<4} {}: {}{todo}", i.level.word(), i.what, i.found);
     }
     if !install {
         return Ok(());

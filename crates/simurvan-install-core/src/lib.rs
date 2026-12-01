@@ -20,6 +20,7 @@
 
 pub mod answers;
 pub mod disks;
+pub mod hardware;
 pub mod medium;
 pub mod plan;
 pub mod preflight;

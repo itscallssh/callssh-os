@@ -45,7 +45,9 @@ display **Spice** with **OpenGL**, disk 40 GB, RAM 6 GB.
    as `nomodeset` with `e`, or the screen-reader entry), hold Space while
    the machine starts; on BIOS, hold Shift. Leaving the installer gives a
    shell; `simurvan-install` starts it again (try `--dry-run` first).
-2. Pick the virtual disk, set user and password, type the disk path to confirm.
+2. *This computer* lists what the machine needs (ADR 0025): only a *stop*
+   line (legacy BIOS, Secure Boot on, a failing disk) holds the install
+   back, and it says how to clear it. Pick the virtual disk, set user and password, type the disk path to confirm.
 3. When it says Done: power off, remove the ISO (drop `-cdrom ... -boot d`),
    boot again: Simurvan opens at its login screen; log in with the password
    you chose, and the desktop starts with the Chini theme. (Boot menu:

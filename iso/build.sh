@@ -101,6 +101,11 @@ fi
 install -d "$P/airootfs/usr/share/plymouth/themes"
 cp -r "$ROOT/system/usr/share/plymouth/themes/simurvan" "$P/airootfs/usr/share/plymouth/themes/"
 grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x86_64"
+# The hardware report (ADR 0025 decision 3): device names (hwdata) and
+# each disk's own health verdict (smartmontools).
+for pkg in hwdata smartmontools; do
+    grep -qx "$pkg" "$P/packages.x86_64" || printf '%s\n' "$pkg" >>"$P/packages.x86_64"
+done
 hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
 sed -i -E '/^HOOKS=/{/[( ]plymouth[ )]/!s/([( ])udev([ )])/\1udev plymouth\2/}' "$hooks_conf"
 grep -qE '^HOOKS=\(.*[( ]udev plymouth[ )]' "$hooks_conf" ||
@@ -262,6 +267,10 @@ live etc/issue | grep -q '^Simurvan ' || die "the live system's /etc/issue is no
 live etc/hostname | grep -qx simurvan || die "the live system's host name is not simurvan"
 live etc/plymouth/plymouthd.conf | grep -qx 'Theme=simurvan' || die "the live system's boot screen is not Simurvan's"
 live usr/share/plymouth/themes/simurvan/simurvan.script | grep -q 'wordmark.png' || die "Simurvan's Plymouth theme is not on the live system"
+for f in usr/share/hwdata/pci.ids usr/bin/smartctl; do
+    unsquashfs -l "$sfs" "$f" 2>/dev/null | grep -qx "squashfs-root/$f" ||
+        die "the live system lacks /$f (the hardware report needs it)"
+done
 if live etc/pacman.d/hooks/80-simurvan-live.hook >/dev/null; then
     die "the build-time hook 80-simurvan-live.hook was left on the live system"
 fi

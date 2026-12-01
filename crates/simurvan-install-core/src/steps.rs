@@ -339,7 +339,19 @@ pub fn install<E: Exec>(
     if !medium.allows_install() {
         return Err(Error::Preflight(medium.summary()));
     }
-    keeping_live_shutdown_conf(m, || install_steps(m, env, c, &medium, progress))
+    // ADR 0025 decision 3: a *stop* in the hardware report the interface
+    // showed (legacy BIOS, Secure Boot on, too little memory, this disk
+    // failing) holds here too.
+    let hardware = crate::hardware::current(m);
+    if let Some(why) = hardware
+        .as_ref()
+        .and_then(|r| r.stops_install_to(&c.plan().disk.path))
+    {
+        return Err(Error::Preflight(why));
+    }
+    keeping_live_shutdown_conf(m, || {
+        install_steps(m, env, c, &medium, hardware.as_ref(), progress)
+    })
 }
 
 #[allow(
@@ -352,6 +364,7 @@ fn install_steps<E: Exec>(
     env: &Env,
     c: &Confirmed,
     medium: &crate::medium::Verdict,
+    hardware: Option<&crate::hardware::Report>,
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
     let plan = c.plan();
@@ -664,6 +677,16 @@ fn install_steps<E: Exec>(
         crate::medium::INSTALLED_RECORD,
         &format!("{}# {}\n", medium.render(), medium.summary()),
     )?;
+    // And the hardware report it showed (ADR 0025 decision 3).
+    if let Some(r) = hardware {
+        write(
+            m,
+            env,
+            STEPS[7],
+            crate::hardware::INSTALLED_RECORD,
+            &r.render(),
+        )?;
+    }
     write(
         m,
         env,
@@ -1398,6 +1421,50 @@ mod install_tests {
             assert!(matches!(r, Err(Error::Preflight(_))), "{state:?}: {r:?}");
             assert!(m.exec.seen().is_empty(), "{state:?}: {:?}", m.exec.seen());
         }
+    }
+
+    #[test]
+    fn a_stop_in_the_hardware_report_touches_no_disk() {
+        for (report, why) in [
+            (
+                "stop\tsecure boot\ton\tturn Secure Boot off\n",
+                "secure boot: on. turn Secure Boot off",
+            ),
+            (
+                "ok\tfirmware\tUEFI\nstop\tdisk /dev/vda\tthe disk reports that it is failing\tinstall to another disk\n",
+                "disk /dev/vda: the disk reports that it is failing",
+            ),
+        ] {
+            let Ok(t) = tempfile::tempdir() else { return };
+            setup(t.path());
+            assert!(std::fs::write(t.path().join("run/simurvan/hardware.txt"), report).is_ok());
+            let Some(c) = confirmed() else { return };
+            let m = Machine {
+                root: t.path().to_owned(),
+                exec: Script::default(),
+            };
+            let r = install(&m, &Env::default(), &c, &mut |_| {});
+            assert!(
+                matches!(&r, Err(Error::Preflight(w)) if w.starts_with(why)),
+                "{report}: {r:?}"
+            );
+            assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        }
+        // Another disk's failure does not stop an install to this one.
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let other = "stop\tdisk /dev/sdb\tfailing\tanother disk\n";
+        assert!(std::fs::write(t.path().join("run/simurvan/hardware.txt"), other).is_ok());
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script(),
+        };
+        let Some(c) = confirmed() else { return };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        let rec = std::fs::read_to_string(t.path().join("mnt/var/log/simurvan/hardware.txt"))
+            .unwrap_or_default();
+        assert!(rec.ends_with(other), "{rec}");
     }
 
     #[test]

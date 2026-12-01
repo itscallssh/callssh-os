@@ -1,0 +1,1000 @@
+//! What this machine needs, before any disk is chosen (ADR 0025 decision 3).
+//!
+//! The report reads the machine the way the kernel sees it: PCI and USB
+//! devices and their bound drivers from `/sys`, wireless and Bluetooth
+//! interfaces, firmware files the kernel could not load (its log), the
+//! firmware mode and Secure Boot, memory, and each disk's own health
+//! verdict (`smartctl`). Each line is *ok*, *note* or *stop*:
+//!
+//! * *stop* on legacy BIOS firmware or with Secure Boot on blocks the
+//!   install; on a failing disk it blocks only installing to that disk
+//!   (ADR 0025: only these three stop).
+//! * *note* says what will not work, or may not, and what to do.
+//!
+//! The same text is saved on the new system as [`INSTALLED_RECORD`], what
+//! `simurvan doctor` and bug reports quote. [`Machine`]s in tests are a
+//! directory tree, so every mapping is tested from recorded machines
+//! (`tests/fixtures/hardware/`).
+
+use simurvan_system::{Exec, Machine};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// Where the live system keeps the report it showed.
+pub const LIVE_RECORD: &str = "/run/simurvan/hardware.txt";
+/// Where the installed system keeps it.
+pub const INSTALLED_RECORD: &str = "/var/log/simurvan/hardware.txt";
+
+const SECURE_BOOT: &str =
+    "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// How much a line matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Note,
+    Stop,
+}
+
+impl Level {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Note => "note",
+            Self::Stop => "stop",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ok" => Some(Self::Ok),
+            "note" => Some(Self::Note),
+            "stop" => Some(Self::Stop),
+            _ => None,
+        }
+    }
+}
+
+/// One line of the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub level: Level,
+    /// `firmware`, `secure boot`, `gpu`, `wifi`, `bluetooth`, `memory`, or
+    /// `disk /dev/…`.
+    pub what: String,
+    /// What was found, in words.
+    pub found: String,
+    /// What to do about it; empty on *ok*.
+    pub todo: String,
+}
+
+/// The whole report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub items: Vec<Item>,
+}
+
+impl Report {
+    /// The lines that stop any install (not a disk's).
+    pub fn blockers(&self) -> Vec<&Item> {
+        self.items
+            .iter()
+            .filter(|i| i.level == Level::Stop && !i.what.starts_with("disk "))
+            .collect()
+    }
+
+    /// Why `disk` cannot be installed to, when its own line says so.
+    pub fn refuses(&self, disk: &str) -> Option<&Item> {
+        self.items
+            .iter()
+            .find(|i| i.level == Level::Stop && i.what.strip_prefix("disk ") == Some(disk))
+    }
+
+    /// Why an install to `disk` must not begin, if anything says so.
+    pub fn stops_install_to(&self, disk: &str) -> Option<String> {
+        self.blockers()
+            .first()
+            .copied()
+            .or_else(|| self.refuses(disk))
+            .map(|i| format!("{}: {}. {}", i.what, i.found, i.todo))
+    }
+
+    /// The report as saved: one line per item, `level<TAB>what<TAB>found`
+    /// and, when there is one, `<TAB>todo`, under a comment.
+    pub fn render(&self) -> String {
+        let mut s = String::from("# Simurvan hardware report (ADR 0025): ok, note or stop\n");
+        for i in &self.items {
+            let _ = write!(s, "{}\t{}\t{}", i.level.word(), i.what, clean(&i.found));
+            if !i.todo.is_empty() {
+                let _ = write!(s, "\t{}", clean(&i.todo));
+            }
+            s.push('\n');
+        }
+        s
+    }
+
+    /// A report read back from [`Report::render`]'s text.
+    pub fn parse(text: &str) -> Self {
+        let items = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let level = Level::parse(f.next()?)?;
+                let what = f.next()?.to_owned();
+                let found = f.next()?.to_owned();
+                let todo = f.next().unwrap_or_default().to_owned();
+                Some(Item {
+                    level,
+                    what,
+                    found,
+                    todo,
+                })
+            })
+            .collect();
+        Self { items }
+    }
+
+    fn push(&mut self, level: Level, what: &str, found: impl Into<String>, todo: &str) {
+        self.items.push(Item {
+            level,
+            what: what.to_owned(),
+            found: found.into(),
+            todo: todo.to_owned(),
+        });
+    }
+}
+
+fn clean(s: &str) -> String {
+    s.replace(['\t', '\n'], " ")
+}
+
+/// A PCI device as `/sys/bus/pci/devices/<slot>` has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pci {
+    pub slot: String,
+    pub class: u32,
+    pub vendor: u16,
+    pub device: u16,
+    pub driver: Option<String>,
+}
+
+/// A USB interface as `/sys/bus/usb/devices/<id>:<cfg>.<if>` has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbIf {
+    pub id: String,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    pub vendor: u16,
+    pub product: u16,
+    pub driver: Option<String>,
+}
+
+fn read(m_root: &Path, p: &str) -> Option<String> {
+    std::fs::read_to_string(m_root.join(p.trim_start_matches('/')))
+        .ok()
+        .map(|s| s.trim().to_owned())
+}
+
+fn hex<T: TryFrom<u64>>(s: Option<String>) -> Option<T> {
+    let s = s?;
+    let v = u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()?;
+    T::try_from(v).ok()
+}
+
+fn link_name(p: &Path) -> Option<String> {
+    std::fs::read_link(p)
+        .ok()
+        .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Every PCI device.
+pub fn pci(root: &Path) -> Vec<Pci> {
+    let base = root.join("sys/bus/pci/devices");
+    entries(&base)
+        .into_iter()
+        .filter_map(|slot| {
+            let d = base.join(&slot);
+            let rd = |f: &str| std::fs::read_to_string(d.join(f)).ok();
+            Some(Pci {
+                class: hex(rd("class"))?,
+                vendor: hex(rd("vendor"))?,
+                device: hex(rd("device"))?,
+                driver: link_name(&d.join("driver")),
+                slot,
+            })
+        })
+        .collect()
+}
+
+/// Every USB interface.
+pub fn usb(root: &Path) -> Vec<UsbIf> {
+    let base = root.join("sys/bus/usb/devices");
+    entries(&base)
+        .into_iter()
+        .filter(|n| n.contains(':'))
+        .filter_map(|id| {
+            let d = base.join(&id);
+            let parent = base.join(id.split(':').next()?);
+            let rd = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).ok();
+            Some(UsbIf {
+                class: hex(rd(&d, "bInterfaceClass"))?,
+                subclass: hex(rd(&d, "bInterfaceSubClass")).unwrap_or(0),
+                protocol: hex(rd(&d, "bInterfaceProtocol")).unwrap_or(0),
+                vendor: hex(rd(&parent, "idVendor")).unwrap_or(0),
+                product: hex(rd(&parent, "idProduct")).unwrap_or(0),
+                driver: link_name(&d.join("driver")),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Names of PCI vendors and devices from `pci.ids` (hwdata), for the ids
+/// asked; missing ids are simply not named.
+pub fn pci_names(ids_file: &str, want: &[(u16, u16)]) -> BTreeMap<(u16, Option<u16>), String> {
+    let mut out = BTreeMap::new();
+    let mut vendor: Option<u16> = None;
+    for line in ids_file.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with("C ") {
+            break; // the class list follows the vendors
+        }
+        if let Some(rest) = line.strip_prefix('\t') {
+            if rest.starts_with('\t') {
+                continue; // subsystems
+            }
+            let (Some(v), Some((id, name))) = (vendor, rest.split_once("  ")) else {
+                continue;
+            };
+            if let Ok(d) = u16::from_str_radix(id.trim(), 16)
+                && want.contains(&(v, d))
+            {
+                out.insert((v, Some(d)), name.trim().to_owned());
+            }
+        } else if let Some((id, name)) = line.split_once("  ") {
+            vendor = u16::from_str_radix(id.trim(), 16).ok();
+            if let Some(v) = vendor
+                && want.iter().any(|(wv, _)| *wv == v)
+            {
+                out.insert((v, None), name.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Firmware files the kernel could not load, by the driver that asked
+/// (`<driver> <device>: Direct firmware load for <file> failed …`).
+pub fn missing_firmware(kernel_log: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for l in kernel_log.lines() {
+        let Some((head, rest)) = l.split_once("Direct firmware load for ") else {
+            continue;
+        };
+        if !rest.contains("failed") {
+            continue;
+        }
+        let Some(file) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let driver = head
+            .split_whitespace()
+            .next()
+            .unwrap_or("kernel")
+            .to_owned();
+        let files = out.entry(driver).or_default();
+        if !files.iter().any(|f| f == file) {
+            files.push(file.to_owned());
+        }
+    }
+    out
+}
+
+/// A disk's own health verdict from `smartctl -H -j`: `Some(true)` passed,
+/// `Some(false)` failing, `None` when the disk does not say.
+pub fn smart_passed(json: &str) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("smart_status")?.get("passed")?.as_bool()
+}
+
+const CLASS_GPU: [u32; 3] = [0x0300, 0x0302, 0x0380];
+const CLASS_WIFI: u32 = 0x0280;
+
+struct Named<'a> {
+    names: &'a BTreeMap<(u16, Option<u16>), String>,
+}
+
+impl Named<'_> {
+    fn of(&self, vendor: u16, device: u16) -> String {
+        match (
+            self.names.get(&(vendor, None)),
+            self.names.get(&(vendor, Some(device))),
+        ) {
+            (Some(v), Some(d)) => format!("{v} {d}"),
+            (Some(v), None) => format!("{v} [{vendor:04x}:{device:04x}]"),
+            _ => format!("[{vendor:04x}:{device:04x}]"),
+        }
+    }
+}
+
+/// Everything [`report`] reads that is not under `/sys` or `/proc`.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    /// The kernel's log of this boot.
+    pub kernel_log: String,
+    /// `pci.ids`, for names.
+    pub pci_ids: String,
+    /// Each disk to report on, with `smartctl -H -j`'s output.
+    pub disks: Vec<(String, String)>,
+}
+
+/// Gather [`Extra`] on a machine: the kernel log, `pci.ids` and each
+/// disk's health, through the machine's [`Exec`].
+pub fn extra<E: Exec>(m: &Machine<E>, disks: &[String]) -> Extra {
+    let kernel_log = m
+        .exec
+        .output("journalctl", &["-k", "-b", "-o", "cat", "--no-pager"])
+        .unwrap_or_default();
+    let pci_ids = std::fs::read_to_string(m.path("/usr/share/hwdata/pci.ids")).unwrap_or_default();
+    let disks = disks
+        .iter()
+        .map(|d| {
+            // smartctl's exit status is a bit mask (a failing disk sets
+            // one); its JSON says the verdict either way.
+            let j = m
+                .exec
+                .output(
+                    "sh",
+                    &["-c", "smartctl -H -j -- \"$1\" || :", "sh", d.as_str()],
+                )
+                .unwrap_or_default();
+            (d.clone(), j)
+        })
+        .collect();
+    Extra {
+        kernel_log,
+        pci_ids,
+        disks,
+    }
+}
+
+/// The report for the machine under `root`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one section per kind of hardware, read top to bottom"
+)]
+pub fn report(root: &Path, x: &Extra) -> Report {
+    let mut r = Report::default();
+    let devs = pci(root);
+    let usbs = usb(root);
+    let ids: Vec<(u16, u16)> = devs.iter().map(|d| (d.vendor, d.device)).collect();
+    let names = pci_names(&x.pci_ids, &ids);
+    let label = Named { names: &names };
+    let fw = missing_firmware(&x.kernel_log);
+
+    // Firmware mode and Secure Boot.
+    let uefi = root.join("sys/firmware/efi").is_dir();
+    if uefi {
+        r.push(Level::Ok, "firmware", "UEFI", "");
+        match std::fs::read(root.join(SECURE_BOOT.trim_start_matches('/'))) {
+            // 4 bytes of attributes, then the value.
+            Ok(b) if b.get(4) == Some(&1) => r.push(
+                Level::Stop,
+                "secure boot",
+                "on",
+                "Simurvan's boot loader is not signed yet: turn Secure Boot off in the firmware settings, then start the ISO again",
+            ),
+            Ok(b) if b.get(4) == Some(&0) => r.push(Level::Ok, "secure boot", "off", ""),
+            // UEFI defines SecureBoot on every firmware that has it: with
+            // the variables readable and no SecureBoot among them, it has
+            // none, and nothing is checked.
+            Err(_) if has_efivars(root) => r.push(
+                Level::Ok,
+                "secure boot",
+                "off (the firmware has no Secure Boot)",
+                "",
+            ),
+            _ => r.push(
+                Level::Note,
+                "secure boot",
+                "the firmware does not say",
+                "if the new system does not start, turn Secure Boot off in the firmware settings",
+            ),
+        }
+    } else {
+        r.push(
+            Level::Stop,
+            "firmware",
+            "legacy BIOS",
+            "Simurvan needs UEFI: switch the firmware to UEFI mode (CSM or Legacy off), then start the ISO again",
+        );
+    }
+
+    // Graphics.
+    let gpus: Vec<&Pci> = devs
+        .iter()
+        .filter(|d| CLASS_GPU.contains(&(d.class >> 8)))
+        .collect();
+    let has_igpu = gpus.iter().any(|g| matches!(g.vendor, 0x8086 | 0x1002));
+    if gpus.is_empty() {
+        r.push(
+            Level::Note,
+            "gpu",
+            "none found",
+            "the desktop needs a GPU with 3D acceleration",
+        );
+    }
+    for g in &gpus {
+        let name = label.of(g.vendor, g.device);
+        let drv = g.driver.as_deref();
+        let missing = drv.and_then(|d| fw.get(d));
+        let (level, found, todo): (Level, String, String) = match (g.vendor, drv) {
+            (0x8086, Some(d @ ("i915" | "xe"))) | (0x1002, Some(d @ "amdgpu")) => match missing {
+                Some(f) => (
+                    Level::Note,
+                    format!("{name}, driver {d}, firmware missing: {}", f.join(", ")),
+                    "the screen may stay at a low resolution; linux-firmware is installed with Simurvan, and a newer one may have these files".into(),
+                ),
+                None => (Level::Ok, format!("{name}, driver {d} with Mesa"), String::new()),
+            },
+            (0x1002, Some("radeon")) => (
+                Level::Note,
+                format!("{name}, driver radeon (an older AMD GPU)"),
+                "Hyprland may be slow or not start on it".into(),
+            ),
+            (0x10de, _) if has_igpu => (
+                Level::Note,
+                format!("{name}: no supported NVIDIA driver yet"),
+                "the desktop runs on the other GPU; this one stays unused".into(),
+            ),
+            (0x10de, _) => (
+                Level::Note,
+                format!("{name}: no supported NVIDIA driver yet"),
+                "the desktop may not start (NVIDIA support comes later, ADR 0005)".into(),
+            ),
+            (0x1af4, Some(d)) => (
+                Level::Ok,
+                format!("virtual GPU (virtio), driver {d}"),
+                String::new(),
+            ),
+            (0x1234 | 0x15ad | 0x80ee | 0x1b36, _) => (
+                Level::Note,
+                format!("virtual GPU without 3D ({name})"),
+                "use virtio-gpu with OpenGL (3D acceleration) in the virtual machine's settings".into(),
+            ),
+            (_, Some(d)) => (
+                Level::Note,
+                format!("{name}, driver {d}"),
+                "not a GPU Simurvan is tested on".into(),
+            ),
+            (_, None) => (
+                Level::Note,
+                format!("{name}, no driver"),
+                "the desktop needs a GPU with a working driver".into(),
+            ),
+        };
+        r.push(level, "gpu", found, &todo);
+    }
+
+    // Wi-Fi: PCI wireless controllers, and any wireless interface (USB).
+    let net = root.join("sys/class/net");
+    let wireless: Vec<(String, Option<String>, Option<String>)> = entries(&net)
+        .into_iter()
+        .filter(|n| net.join(n).join("wireless").is_dir() || net.join(n).join("phy80211").exists())
+        .map(|n| {
+            let dev = net.join(&n).join("device");
+            let slot = link_name(&dev);
+            let drv = link_name(&dev.join("driver"));
+            (n, slot, drv)
+        })
+        .collect();
+    let mut wifi_done = Vec::new();
+    for d in devs.iter().filter(|d| d.class >> 8 == CLASS_WIFI) {
+        let name = label.of(d.vendor, d.device);
+        let iface = wireless
+            .iter()
+            .find(|(_, slot, _)| slot.as_deref() == Some(d.slot.as_str()));
+        let missing = d.driver.as_deref().and_then(|x| fw.get(x));
+        match (iface, d.driver.as_deref(), missing) {
+            (Some((n, ..)), Some(drv), _) => {
+                r.push(Level::Ok, "wifi", format!("{name}, {n}, driver {drv}"), "");
+                wifi_done.push(n.clone());
+            }
+            (None, Some(drv), Some(f)) => r.push(
+                Level::Note,
+                "wifi",
+                format!("{name}, driver {drv}, firmware missing: {}", f.join(", ")),
+                "Wi-Fi will not work until that firmware is installed: use a cable for the install",
+            ),
+            (None, Some(drv), None) => r.push(
+                Level::Note,
+                "wifi",
+                format!("{name}, driver {drv}, no interface"),
+                "Wi-Fi may not work: use a cable for the install",
+            ),
+            (Some((n, ..)), None, _) => {
+                r.push(Level::Ok, "wifi", format!("{name}, {n}"), "");
+                wifi_done.push(n.clone());
+            }
+            (None, None, _) => r.push(
+                Level::Note,
+                "wifi",
+                format!("{name}, no driver for it"),
+                "Wi-Fi will not work: use a cable, or a USB Wi-Fi adapter Linux supports",
+            ),
+        }
+    }
+    for (n, _, drv) in wireless.iter().filter(|(n, ..)| !wifi_done.contains(n)) {
+        let drv = drv.as_deref().unwrap_or("unknown driver");
+        r.push(Level::Ok, "wifi", format!("{n}, driver {drv}"), "");
+    }
+    if !r.items.iter().any(|i| i.what == "wifi") {
+        r.push(Level::Ok, "wifi", "none (a cable works by itself)", "");
+    }
+
+    // Bluetooth: a working controller is an hci device; a USB one without
+    // it is found by its interface class (wireless controller, Bluetooth).
+    let hcis = entries(&root.join("sys/class/bluetooth"))
+        .into_iter()
+        .filter(|n| n.starts_with("hci") && !n.contains(':'))
+        .collect::<Vec<_>>();
+    let bt_usb: Vec<&UsbIf> = usbs
+        .iter()
+        .filter(|u| u.class == 0xe0 && u.subclass == 0x01 && u.protocol == 0x01)
+        .collect();
+    if !hcis.is_empty() {
+        r.push(Level::Ok, "bluetooth", hcis.join(", "), "");
+    } else if let Some(u) = bt_usb.first() {
+        let drv = u.driver.as_deref();
+        let f = drv.and_then(|d| fw.get(d)).or_else(|| fw.get("Bluetooth:"));
+        match f {
+            Some(f) => r.push(
+                Level::Note,
+                "bluetooth",
+                format!(
+                    "USB [{:04x}:{:04x}], firmware missing: {}",
+                    u.vendor,
+                    u.product,
+                    f.join(", ")
+                ),
+                "Bluetooth will not work until that firmware is installed",
+            ),
+            None => r.push(
+                Level::Note,
+                "bluetooth",
+                format!(
+                    "USB [{:04x}:{:04x}], {}",
+                    u.vendor,
+                    u.product,
+                    drv.map_or("no driver".into(), |d| format!("driver {d}, no controller"))
+                ),
+                "Bluetooth may not work on this machine",
+            ),
+        }
+    } else {
+        r.push(Level::Ok, "bluetooth", "none", "");
+    }
+
+    // Memory.
+    let mem = read(root, "proc/meminfo").and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|k| k.parse::<u64>().ok())
+    });
+    match mem {
+        Some(k) if k >= 3_800_000 => r.push(Level::Ok, "memory", mib(k), ""),
+        Some(k) if k >= 1_900_000 => r.push(
+            Level::Note,
+            "memory",
+            mib(k),
+            "the desktop works, but 4 GiB or more is recommended",
+        ),
+        // Below 2 GiB the welcome screen's own check already holds the
+        // install back (preflight); the report says it in its terms.
+        Some(k) => r.push(
+            Level::Note,
+            "memory",
+            mib(k),
+            "Simurvan needs at least 2 GiB of memory",
+        ),
+        None => r.push(Level::Note, "memory", "cannot read /proc/meminfo", ""),
+    }
+
+    // Disks.
+    for (d, json) in &x.disks {
+        let what = format!("disk {d}");
+        match smart_passed(json) {
+            Some(true) => r.push(Level::Ok, &what, "the disk reports itself healthy", ""),
+            Some(false) => r.push(
+                Level::Stop,
+                &what,
+                "the disk reports that it is failing",
+                "back up what is on it and install to another disk",
+            ),
+            None => r.push(Level::Ok, &what, "the disk does not report its health", ""),
+        }
+    }
+    r
+}
+
+/// Whether the firmware's variables can be read (efivarfs mounted, with
+/// at least one variable).
+fn has_efivars(root: &Path) -> bool {
+    std::fs::read_dir(root.join("sys/firmware/efi/efivars")).is_ok_and(|mut d| d.next().is_some())
+}
+
+fn mib(kib: u64) -> String {
+    format!("{} MiB", kib / 1024)
+}
+
+/// Gather the report on a machine and keep it where the install finds it
+/// ([`LIVE_RECORD`]).
+///
+/// # Errors
+///
+/// When the report cannot be written to `/run`.
+pub fn gather<E: Exec>(m: &Machine<E>, disks: &[String]) -> Result<Report, String> {
+    let r = report(&m.root, &extra(m, disks));
+    let p = m.path(LIVE_RECORD);
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&p, r.render()).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(r)
+}
+
+/// The report the interface showed, when there is one.
+pub fn current<E: Exec>(m: &Machine<E>) -> Option<Report> {
+    std::fs::read_to_string(m.path(LIVE_RECORD))
+        .ok()
+        .map(|t| Report::parse(&t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A machine from a fixture in `tests/fixtures/hardware/`: lines of
+    ///
+    /// ```text
+    /// efi | efi secureboot=0|1 | bios
+    /// efivar <name>
+    /// mem <KiB>
+    /// pci <slot> <class> <vendor>:<device> <driver|->
+    /// usb <id> <class>/<sub>/<proto> <vendor>:<product> <driver|->
+    /// net <iface> <wireless|wired> <pci slot|usb id>
+    /// hci <name>
+    /// kernel <a kernel log line>
+    /// disk <path> passed|failing|silent
+    /// ```
+    fn pair(s: &str) -> Result<(&str, &str), String> {
+        s.split_once(':').ok_or_else(|| format!("not a:b: {s}"))
+    }
+
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "short names for the sysfs files a line writes"
+    )]
+    fn build(root: &Path, fixture: &str) -> Result<Extra, String> {
+        let e = |w: &str, err: std::io::Error| format!("{w}: {err}");
+        let mk = |p: &str| -> Result<PathBuf, String> {
+            let p = root.join(p);
+            fs::create_dir_all(&p).map_err(|x| e("mkdir", x))?;
+            Ok(p)
+        };
+        let put = |p: PathBuf, v: &[u8]| fs::write(&p, v).map_err(|x| e("write", x));
+        let link = |dir: &Path, name: &str, to: &str| {
+            std::os::unix::fs::symlink(to, dir.join(name)).map_err(|x| e("symlink", x))
+        };
+        let mut x = Extra::default();
+        for l in fixture.lines().map(str::trim) {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            match f.as_slice() {
+                ["bios"] | [] | ["#", ..] => {}
+                ["efi", rest @ ..] => {
+                    let vars = mk("sys/firmware/efi/efivars")?;
+                    if let Some(v) = rest.first().and_then(|s| s.strip_prefix("secureboot=")) {
+                        let b: u8 = v.parse().map_err(|_| format!("secureboot={v}"))?;
+                        put(
+                            vars.join("SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"),
+                            &[6, 0, 0, 0, b],
+                        )?;
+                    }
+                }
+                ["efivar", name] => {
+                    let vars = mk("sys/firmware/efi/efivars")?;
+                    put(
+                        vars.join(format!("{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c")),
+                        &[7, 0, 0, 0],
+                    )?;
+                }
+                ["mem", k] => {
+                    mk("proc")?;
+                    put(
+                        root.join("proc/meminfo"),
+                        format!("MemTotal: {k} kB\n").as_bytes(),
+                    )?;
+                }
+                ["pci", slot, class, ids, drv] => {
+                    let d = mk(&format!("sys/bus/pci/devices/{slot}"))?;
+                    let (v, p) = pair(ids)?;
+                    put(d.join("class"), format!("0x{class}00\n").as_bytes())?;
+                    put(d.join("vendor"), format!("0x{v}\n").as_bytes())?;
+                    put(d.join("device"), format!("0x{p}\n").as_bytes())?;
+                    if *drv != "-" {
+                        link(&d, "driver", &format!("../../../bus/pci/drivers/{drv}"))?;
+                    }
+                }
+                ["usb", id, cls, ids, drv] => {
+                    let (dev, _) = pair(id)?;
+                    let p = mk(&format!("sys/bus/usb/devices/{dev}"))?;
+                    let (v, pr) = pair(ids)?;
+                    put(p.join("idVendor"), v.as_bytes())?;
+                    put(p.join("idProduct"), pr.as_bytes())?;
+                    let i = mk(&format!("sys/bus/usb/devices/{id}"))?;
+                    let c: Vec<&str> = cls.split('/').collect();
+                    let [cl, sub, pro] = c.as_slice() else {
+                        return Err(format!("not class/sub/proto: {cls}"));
+                    };
+                    put(i.join("bInterfaceClass"), cl.as_bytes())?;
+                    put(i.join("bInterfaceSubClass"), sub.as_bytes())?;
+                    put(i.join("bInterfaceProtocol"), pro.as_bytes())?;
+                    if *drv != "-" {
+                        link(&i, "driver", &format!("../../../../bus/usb/drivers/{drv}"))?;
+                    }
+                }
+                ["net", iface, kind, at] => {
+                    let n = mk(&format!("sys/class/net/{iface}"))?;
+                    if *kind == "wireless" {
+                        mk(&format!("sys/class/net/{iface}/wireless"))?;
+                    }
+                    let base = if at.matches(':').count() == 2 {
+                        "pci/devices"
+                    } else {
+                        "usb/devices"
+                    };
+                    link(&n, "device", &format!("../../../bus/{base}/{at}"))?;
+                }
+                ["hci", name] => {
+                    mk(&format!("sys/class/bluetooth/{name}"))?;
+                }
+                ["kernel", ..] => {
+                    x.kernel_log.push_str(l.trim_start_matches("kernel").trim());
+                    x.kernel_log.push('\n');
+                }
+                ["disk", path, state] => {
+                    let j = match *state {
+                        "passed" => r#"{"smart_status":{"passed":true}}"#,
+                        "failing" => r#"{"smart_status":{"passed":false}}"#,
+                        _ => r#"{"smartctl":{"exit_status":4}}"#,
+                    };
+                    x.disks.push(((*path).to_owned(), j.to_owned()));
+                }
+                _ => return Err(format!("fixture line not understood: {l}")),
+            }
+        }
+        x.pci_ids = PCI_IDS.to_owned();
+        Ok(x)
+    }
+
+    /// The report of a fixture's machine (`None`, after a failed assert,
+    /// when the fixture cannot be built).
+    fn report_of(fixture: &str) -> Option<Report> {
+        let t = tempfile::tempdir().ok()?;
+        let x = build(t.path(), fixture);
+        assert!(x.is_ok(), "{x:?}");
+        Some(report(t.path(), &x.ok()?))
+    }
+
+    const PCI_IDS: &str = "# a few lines of pci.ids
+8086  Intel Corporation
+\t9a49  TigerLake-LP GT2 [Iris Xe Graphics]
+\ta0f0  Wi-Fi 6 AX201
+\t\t8086 0244  Wi-Fi 6 AX201 160MHz
+10de  NVIDIA Corporation
+\t2520  GA106M [GeForce RTX 3060 Mobile / Max-Q]
+1002  Advanced Micro Devices, Inc. [AMD/ATI]
+\t1681  Rembrandt [Radeon 680M]
+C 00  Unclassified device
+";
+
+    fn fixture(name: &str) -> String {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/hardware")
+            .join(name);
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        assert!(!text.is_empty(), "{} is missing", p.display());
+        text
+    }
+
+    fn line(r: &Report, what: &str) -> Item {
+        let i = r.items.iter().find(|i| i.what == what).cloned();
+        assert!(i.is_some(), "no {what} line in {r:?}");
+        i.unwrap_or(Item {
+            level: Level::Ok,
+            what: String::new(),
+            found: String::new(),
+            todo: String::new(),
+        })
+    }
+
+    #[test]
+    fn qemu_virtual_machine_is_ready() {
+        let Some(r) = report_of(&fixture("qemu-q35-ovmf.txt")) else {
+            return;
+        };
+        assert_eq!(r.blockers().len(), 0, "{r:?}");
+        let gpu = line(&r, "gpu");
+        assert_eq!(gpu.level, Level::Note);
+        assert!(gpu.found.starts_with("virtual GPU without 3D"), "{gpu:?}");
+        assert!(gpu.todo.contains("virtio-gpu"));
+        assert_eq!(line(&r, "firmware").found, "UEFI");
+        assert_eq!(
+            line(&r, "secure boot").found,
+            "off (the firmware has no Secure Boot)"
+        );
+        assert_eq!(line(&r, "wifi").found, "none (a cable works by itself)");
+        assert_eq!(line(&r, "disk /dev/vda").level, Level::Ok);
+        assert!(r.stops_install_to("/dev/vda").is_none());
+    }
+
+    #[test]
+    fn intel_laptop_with_nvidia_and_missing_wifi_firmware() {
+        let Some(r) = report_of(&fixture("laptop-intel-nvidia.txt")) else {
+            return;
+        };
+        let gpus: Vec<&Item> = r.items.iter().filter(|i| i.what == "gpu").collect();
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].level, Level::Ok);
+        assert!(gpus[0].found.contains("Iris Xe") && gpus[0].found.contains("i915"));
+        assert_eq!(gpus[1].level, Level::Note);
+        assert!(gpus[1].found.contains("RTX 3060") && gpus[1].todo.contains("other GPU"));
+        let w = line(&r, "wifi");
+        assert_eq!(w.level, Level::Note);
+        assert!(w.found.contains("AX201") && w.found.contains("iwlwifi-QuZ-a0-hr-b0-77.ucode"));
+        assert!(w.todo.contains("cable"));
+        assert_eq!(line(&r, "bluetooth").level, Level::Ok);
+        assert_eq!(r.blockers().len(), 0);
+        assert_eq!(line(&r, "memory").found, "15751 MiB");
+    }
+
+    #[test]
+    fn amd_desktop_with_failing_disk_and_secure_boot() {
+        let Some(r) = report_of(&fixture("desktop-amd-secureboot.txt")) else {
+            return;
+        };
+        assert!(line(&r, "gpu").found.contains("Radeon 680M"));
+        assert_eq!(line(&r, "secure boot").level, Level::Stop);
+        assert_eq!(r.blockers().len(), 1);
+        let why = r.stops_install_to("/dev/nvme0n1").unwrap_or_default();
+        assert!(why.starts_with("secure boot: on."), "{why}");
+        // The failing disk refuses itself only.
+        assert!(r.refuses("/dev/sda").is_some());
+        assert!(r.refuses("/dev/nvme0n1").is_none());
+        let bt = line(&r, "bluetooth");
+        assert_eq!(bt.level, Level::Note);
+        assert!(bt.found.contains("rtl_bt/rtl8761bu_fw.bin"), "{bt:?}");
+    }
+
+    #[test]
+    fn legacy_bios_stops_and_little_memory_is_a_note() {
+        let Some(r) = report_of("bios\nmem 1500000\npci 0000:00:02.0 0300 1234:1111 bochs-drm\n")
+        else {
+            return;
+        };
+        let stops: Vec<&str> = r.blockers().iter().map(|i| i.what.as_str()).collect();
+        assert_eq!(stops, ["firmware"]);
+        assert_eq!(line(&r, "memory").level, Level::Note);
+        assert!(!r.items.iter().any(|i| i.what == "secure boot"));
+        assert!(line(&r, "gpu").todo.contains("3D acceleration"));
+    }
+
+    #[test]
+    fn virtio_gpu_with_its_driver_is_ok() {
+        let Some(r) = report_of("efi secureboot=0\npci 0000:00:01.0 0300 1af4:1050 virtio-pci\n")
+        else {
+            return;
+        };
+        let gpu = line(&r, "gpu");
+        assert_eq!(gpu.level, Level::Ok);
+        assert_eq!(gpu.found, "virtual GPU (virtio), driver virtio-pci");
+    }
+
+    #[test]
+    fn secure_boot_absent_from_readable_variables_is_off() {
+        // OVMF without Secure Boot: variables, none named SecureBoot.
+        let Some(r) = report_of("efi\nefivar Boot0000\nmem 4000000\n") else {
+            return;
+        };
+        let sb = line(&r, "secure boot");
+        assert_eq!(sb.level, Level::Ok);
+        assert!(sb.found.starts_with("off"), "{sb:?}");
+        // Variables not readable: the report cannot say.
+        let Some(r) = report_of("efi\nmem 4000000\n") else {
+            return;
+        };
+        assert_eq!(line(&r, "secure boot").level, Level::Note);
+    }
+
+    #[test]
+    fn the_saved_text_reads_back_the_same() {
+        let Some(r) = report_of(&fixture("desktop-amd-secureboot.txt")) else {
+            return;
+        };
+        let text = r.render();
+        assert!(text.starts_with("# Simurvan hardware report"));
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("stop\tsecure boot\ton\t"))
+        );
+        assert_eq!(Report::parse(&text), r);
+    }
+
+    #[test]
+    fn parses_what_the_kernel_could_not_load() {
+        let f = missing_firmware(
+            "iwlwifi 0000:00:14.3: Direct firmware load for iwlwifi-QuZ-a0-hr-b0-77.ucode failed with error -2\n\
+             iwlwifi 0000:00:14.3: Direct firmware load for iwlwifi-QuZ-a0-hr-b0-77.ucode failed with error -2\n\
+             Bluetooth: hci0: Direct firmware load for rtl_bt/x.bin failed with error -2\n\
+             i915 0000:00:02.0: [drm] Finished loading DMC firmware\n",
+        );
+        assert_eq!(f["iwlwifi"], ["iwlwifi-QuZ-a0-hr-b0-77.ucode"]);
+        assert_eq!(f["Bluetooth:"], ["rtl_bt/x.bin"]);
+        assert_eq!(f.len(), 2);
+    }
+
+    #[test]
+    fn smart_verdicts() {
+        assert_eq!(
+            smart_passed(r#"{"smart_status":{"passed":true}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            smart_passed(r#"{"smart_status":{"passed":false}}"#),
+            Some(false)
+        );
+        assert_eq!(smart_passed(r#"{"smartctl":{"exit_status":4}}"#), None);
+        assert_eq!(smart_passed(""), None);
+    }
+
+    #[test]
+    fn gather_keeps_the_report_for_the_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        assert!(build(t.path(), &fixture("qemu-q35-ovmf.txt")).is_ok());
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: crate::fake::Script::default()
+                .ok("journalctl -k", "")
+                .ok("sh -c", r#"{"smart_status":{"passed":false}}"#),
+        };
+        let r = gather(&m, &["/dev/vda".into()]);
+        assert!(
+            r.as_ref().is_ok_and(|r| r.refuses("/dev/vda").is_some()),
+            "{r:?}"
+        );
+        assert_eq!(current(&m), r.ok());
+        assert_eq!(
+            m.exec.seen()[1],
+            "sh -c smartctl -H -j -- \"$1\" || : sh /dev/vda"
+        );
+    }
+}

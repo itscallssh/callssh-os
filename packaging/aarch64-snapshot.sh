@@ -48,6 +48,40 @@ PINNED_URL=${AARCH64_PINNED_URL:-$REPO_URL}
 die() { printf 'aarch64-snapshot: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
+# Download URL/destination pairs (two lines each, from stdin). GitHub's
+# release storage sometimes answers 500 for a minute or more (2026-12-02:
+# the same few files, three CI runs in a row), longer than curl's own
+# retries wait, so the files still missing get more passes, one at a time
+# after a pause. A file is written to .part and moved into place only when
+# complete, so a broken transfer never counts as a download.
+download() {
+    local all left pass passes=${DOWNLOAD_PASSES:-4} n
+    all=$(mktemp) left=$(mktemp)
+    cat >"$all"
+    for ((pass = 1; pass <= passes; pass++)); do
+        missing "$all" >"$left"
+        [[ -s $left ]] || break
+        if ((pass > 1)); then
+            say "$(($(wc -l <"$left") / 2)) file(s) still missing; pass $pass of $passes after ${DOWNLOAD_PAUSE:-30}s"
+            sleep "${DOWNLOAD_PAUSE:-30}"
+        fi
+        # sh expands $1 and $2.
+        # shellcheck disable=SC2016
+        xargs -r -d '\n' -n2 -P"$((pass == 1 ? 8 : 1))" \
+            sh -c 'curl -fsSL --retry 5 --retry-all-errors -o "$2.part" "$1" && mv -f -- "$2.part" "$2"' _ <"$left" || :
+    done
+    missing "$all" >"$left"
+    n=$(($(wc -l <"$left") / 2))
+    if ((n > 0)); then
+        sed -n 'p;n' "$left" | sed 's/^/  missing: /' >&2
+        rm -f -- "$all" "$left"
+        return 1
+    fi
+    rm -f -- "$all" "$left"
+}
+# The pairs of FILE whose destination does not exist yet.
+missing() { while IFS= read -r u && IFS= read -r d; do [[ -s $d ]] || printf '%s\n%s\n' "$u" "$d"; done <"$1"; }
+
 # desc_field DESC FIELD: the first value of %FIELD% in a pacman desc file.
 desc_field() { awk -v f="%$2%" '$0 == f { getline; print; exit }' "$1"; }
 
@@ -157,10 +191,10 @@ fetch_live() {
     trap 'rm -rf -- "$gh"' RETURN
     GNUPGHOME=$gh gpg --batch --quiet --import "$AARCH64_UPSTREAM_KEYFILE" 2>/dev/null || die "cannot import the upstream key"
     # Downloads in parallel; verification below, one by one.
-    awk -F'\t' -v u="$AARCH64_UPSTREAM" '{ print u "/" $1 "/os/aarch64/" $4 }' "$w/list.tsv" |
-        sed 'p; s/$/.sig/' |
-        (cd "$w/pool" && xargs -r -n1 -P8 curl -fsSLO --retry 5 --retry-all-errors) ||
-        die "a download failed"
+    awk -F'\t' -v u="$AARCH64_UPSTREAM" -v p="$w/pool" '{
+            print u "/" $1 "/os/aarch64/" $4; print p "/" $4
+            print u "/" $1 "/os/aarch64/" $4 ".sig"; print p "/" $4 ".sig" }' "$w/list.tsv" |
+        download || die "a download failed"
     while IFS=$'\t' read -r repo name ver file; do
         desc=$(desc_of "$w" "$repo" "$name" "$ver")
         [[ -f $desc ]] || die "$name $ver is not in the $repo database"
@@ -234,18 +268,17 @@ fetch_locked() {
             # shellcheck disable=SC2016
             awk -F'\t' -v r="$r" '$1 == r { print $4 }' "$w/list.tsv" | while read -r f; do
                 printf '%s/%s\n%s\n' "$base" "$(safe_name "$f")" "$w/pool/$f"
-            done | xargs -r -d '\n' -n2 -P8 sh -c 'curl -fsSL --retry 5 --retry-all-errors -o "$2" "$1"' _ ||
-                die "a download from $(tag "$r") failed"
+            done | download || die "a download from $(tag "$r") failed"
         else
             say "simurvan-$r: from upstream (not published yet)"
             if [[ -z $gh ]]; then
                 gh=$(mktemp -d)
                 GNUPGHOME=$gh gpg --batch --quiet --import "$AARCH64_UPSTREAM_KEYFILE" 2>/dev/null || die "cannot import the upstream key"
             fi
-            awk -F'\t' -v r="$r" -v u="$AARCH64_UPSTREAM" '$1 == r { print u "/" $1 "/os/aarch64/" $4 }' "$w/list.tsv" |
-                sed 'p; s/$/.sig/' |
-                (cd "$w/pool" && xargs -r -n1 -P8 curl -fsSLO --retry 5 --retry-all-errors) ||
-                die "a download failed (upstream no longer has a locked file? then a new lock and date)"
+            awk -F'\t' -v r="$r" -v u="$AARCH64_UPSTREAM" -v p="$w/pool" '$1 == r {
+                    print u "/" $1 "/os/aarch64/" $4; print p "/" $4
+                    print u "/" $1 "/os/aarch64/" $4 ".sig"; print p "/" $4 ".sig" }' "$w/list.tsv" |
+                download || die "a download failed (upstream no longer has a locked file? then a new lock and date)"
             while read -r f; do
                 GNUPGHOME=$gh gpg --batch --status-fd 1 --verify "$w/pool/$f.sig" "$w/pool/$f" 2>/dev/null |
                     awk -v k="$AARCH64_UPSTREAM_KEY" '$2 == "VALIDSIG" && $NF == k { ok = 1 } END { exit !ok }' ||

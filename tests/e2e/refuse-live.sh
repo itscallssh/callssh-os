@@ -24,9 +24,6 @@ for _ in $(seq 1 900); do
 done
 medium=$(tr '\n' ' ' </run/simurvan/medium 2>&1)
 say "medium: $medium"
-hw=/run/simurvan/hardware.txt
-for _ in $(seq 1 60); do [[ -s $hw ]] && break; sleep 1; done
-say "hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 
 case $scenario in
 corrupt-medium)
@@ -37,11 +34,6 @@ corrupt-medium)
     fi
     ;;
 secure-boot-on)
-    if grep -qP '^stop\tsecure boot\ton' "$hw"; then
-        say "PASS the hardware report has a stop line for Secure Boot on"
-    else
-        say "FAIL no stop line for Secure Boot on in the hardware report"
-    fi
     if grep -qx 'state=good' /run/simurvan/medium; then
         say "PASS the medium is good (only Secure Boot stops this install)"
     else
@@ -83,6 +75,18 @@ if ((rc != 0)) && grep -q "$want" <<<"$out"; then
     say "PASS the install was refused (exit $rc): $want"
 else
     say "FAIL the install was not refused as expected (exit $rc)"
+fi
+# The hardware report the installer gathered (and kept in /run) for this
+# machine: Secure Boot's stop line where the firmware enforces it.
+hw=/run/simurvan/hardware.txt
+say "hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
+if [[ $scenario == secure-boot-on ]]; then
+    if grep -qP '^stop\tsecure boot\ton' "$hw" 2>/dev/null &&
+        grep -qE '^ +stop +secure boot: on' <<<"$out"; then
+        say "PASS the hardware report has a stop line for Secure Boot on, shown and kept"
+    else
+        say "FAIL no stop line for Secure Boot on in the hardware report"
+    fi
 fi
 if grep -q 'Simurvan is installed' <<<"$out"; then
     say "FAIL the installer says it installed"

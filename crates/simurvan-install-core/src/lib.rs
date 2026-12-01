@@ -13,6 +13,8 @@
 //!   [`plan::Confirmed`] plan: typing the disk's path back.
 //! * [`regions`]: time zones by country and console keymaps, as lists
 //!   with search (ADR 0024).
+//! * [`events`]: the install as a checked sequence of JSON events, for
+//!   the journal, the new system and a test VM (ADR 0027).
 //! * [`steps`]: the install itself, step by step through
 //!   [`simurvan_system::Exec`], so every step is tested against a script of
 //!   expected commands. Limine goes in through [`simurvan_system::limine`],
@@ -20,6 +22,7 @@
 
 pub mod answers;
 pub mod disks;
+pub mod events;
 pub mod hardware;
 pub mod medium;
 pub mod plan;

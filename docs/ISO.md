@@ -98,6 +98,10 @@ verifies the result before offering the reboot.
 
 Unattended: `simurvan-install --answers FILE` (`DISK`, `USERNAME`,
 `PASSWORD`, `HOSTNAME`, `TIMEZONE`, `KEYMAP`, and `ERASE` repeating `DISK`);
-`--plan FILE` shows what it would do and changes nothing. The ISO
+`--plan FILE` shows what it would do and changes nothing. Every install
+writes its steps as JSON lines (ADR 0027) to `/run/simurvan/install.jsonl`,
+kept as `/var/log/simurvan/install.jsonl` in the new system, and to the
+virtio-serial port `org.simurvan.install.0` when a VM offers one: the ISO
+end-to-end test decides on those events (`tests/e2e/check_events.py`). The ISO
 end-to-end test drives the interface to its last screen (screenshots in the
 `e2e/iso-<run>` branch, `shots/installer-*.png`), then installs unattended.

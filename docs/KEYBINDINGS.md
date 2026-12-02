@@ -26,10 +26,15 @@ Rules:
 |---|---|---|
 | `MOD+Space` | `palette.open` | command palette |
 | `MOD+/` | `help.keys` | keybinding sheet |
-| `MOD+Return` | `terminal.open` | terminal in current project |
-| `MOD+E` | `editor.open` | editor in current project |
-| `MOD+B` | `browser.open` | browser with project profile |
+| `MOD+Return` | `terminal.open` | terminal (foot) |
+| `MOD+E` | `files.open` | file manager (Nautilus) |
+| `MOD+B` | `browser.open` | browser (Chromium) |
+| `MOD+N` | `editor.open` | editor (Neovim in foot) |
 | `MOD+Q` | `window.close` | close focused window |
+
+The apps are one table, the `apps` section (ADR 0028): change one in
+`~/.config/simurvan/apps.lua`, e.g. `simurvan.apps.browser = "firefox"`,
+and its key follows. Your own keys go in `~/.config/simurvan/keys.lua`.
 
 ## Projects
 
@@ -55,12 +60,12 @@ Rules:
 
 | Chord | Action id | Does |
 |---|---|---|
-| `MOD+V` | `clipboard.history` | clipboard history |
-| `MOD+N` | `notifications.center` | notification center |
+| `MOD+V` | `clipboard.history` | clipboard history (planned) |
+| — | `notifications.center` | notification center (planned; its chord is chosen when it exists, `MOD+N` is the editor) |
 | `MOD+M` | `focus.mode` | focus mode picker |
 | `MOD+comma` | `settings.open` | settings |
 | `MOD+SHIFT+S` | `screenshot.region` | screenshot a region |
-| `MOD+SHIFT+R` | `screen.record` | toggle screen recording |
+| `MOD+SHIFT+R` | `screen.record` | toggle screen recording (planned) |
 
 ## System
 

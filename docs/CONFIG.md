@@ -19,7 +19,7 @@ Unknown keys are **errors**. Every section is optional except `schema_version`.
 | `appearance.gaps` | int | `6` | 0–64 |
 | `keybindings.modifier` | `super`/`alt` | `super` | |
 | `keybindings.overrides` | table | `{}` | `"action.id" = "MOD+Key"`; one key, ≥1 modifier, no chord used twice |
-| `apps.terminal` / `editor` / `browser` | string | `foot` / `nvim` / `firefox` | non-empty |
+| `apps.terminal` / `editor` / `browser` | string | `foot` / `nvim` / `chromium` | non-empty; not read by the desktop yet: its keys read the `apps` section (ADR 0028, below) |
 | `update.channel` | `stable`/`testing`/`nightly` | `stable` | nightly warns |
 | `update.snapshot_before_update` | bool | `true` | `false` warns |
 | `update.keep_snapshots` | int | `10` | 1–100 |
@@ -29,3 +29,44 @@ Unknown keys are **errors**. Every section is optional except `schema_version`.
 | `[[project]].open_editor` | bool | `false` | |
 | `[[project]].browser_profile` | string | unset | |
 | `[[project]].icon` | string | unset | icon name, `a-z0-9-`, 1–48; unset shows the initial |
+
+## The desktop's sections (ADR 0028)
+
+`system.toml` is not read by the desktop yet (phase 2). The desktop reads
+its settings in sections, each from three layers, always in this order; a
+later layer wins:
+
+| Layer | Path | Written by |
+|---|---|---|
+| system | `/usr/share/simurvan/hypr/<section>.lua`, `/usr/share/simurvan/shell/settings/<section>.json` | the `simurvan` package; sealed by `MANIFEST.sha256` |
+| machine | `/etc/simurvan/<section>.lua` / `.json`, `keyboard.lua` | the installer (`keyboard.lua`), `simurvan machine detect` at every boot (`monitors.lua`, `env.lua`, `machine.txt`), the admin |
+| user | `~/.config/simurvan/<section>.lua` / `.json` | you; first login places short commented stubs, nothing rewrites them |
+
+Hyprland sections, in load order: `monitors`, `env`, `input`, `look`,
+`apps`, `autostart`, `rules`, `keys`. Shell sections (JSON, key by key,
+keys starting with `//` are comments): `bar`, `panels`. A missing file is
+skipped; a broken one is reported and the rest still loads.
+`~/.config/hypr/user.lua` is still loaded last.
+
+A file `simurvan machine detect` wrote starts with its marker line; remove
+that line and detection leaves the file alone. `simurvan doctor` lists the
+layers (`layers`) and the default apps (`apps`).
+
+| Section | Holds | Example in the user layer |
+|---|---|---|
+| `monitors` | one `hl.monitor` per screen, scaled from its real size; `simurvan monitors apply` on start, hot-plug and reload | `simurvan.monitors.auto = false` |
+| `env` | environment: cursor, Wayland for Qt, GTK and Electron, `EDITOR`; in the machine layer, GPU fallbacks (software rendering on VMware's `vmwgfx`) | `hl.env("EDITOR", "hx")` |
+| `input` | keyboard (the installer's layout first), key repeat, touchpad | |
+| `look` | gaps, layout, decoration | |
+| `apps` | `simurvan.apps`: `terminal` foot, `launcher` fuzzel, `files` Nautilus, `browser` Chromium, `editor` Neovim in foot | `simurvan.apps.browser = "firefox"` |
+| `autostart` | what starts with the desktop: the shell, mako, hyprsunset, hypridle, the polkit agent | |
+| `rules` | window rules | |
+| `keys` | the keys of [KEYBINDINGS.md](KEYBINDINGS.md); they open `simurvan.apps` | your own `hl.bind(...)` |
+| `bar` (JSON) | clock format, date calendar, workspace count | `{ "clock": "hh:mm" }` |
+| `panels` (JSON) | the quick-settings panels (width) | |
+
+Files and links opened from other apps follow the XDG defaults set at
+first login in `~/.config/mimeapps.list` (folders: Nautilus; web pages:
+Chromium; text: Neovim); change them with `xdg-mime default`. Chromium
+is not on the ISO: `simurvan-apps-online.service` installs it on the first
+boot with internet; until then `MOD+B` shows a notification.

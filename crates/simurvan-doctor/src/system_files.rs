@@ -5,6 +5,11 @@
 //! `MANIFEST.sha256` lists every file with its checksum. This check
 //! recomputes them. It detects accidental edits and partial updates; it is
 //! not a defense against root, who can rewrite the manifest too.
+//!
+//! Two parts must be real copies where another tool reads them (ADR 0028):
+//! the Plymouth theme and the console fonts, which mkinitcpio puts into the
+//! initramfs. Each copy is checked against its sealed source in `boot/`
+//! and `fonts/`.
 
 use crate::{CheckResult, Host, fail, pass, warn};
 use sha2::{Digest, Sha256};
@@ -14,6 +19,40 @@ use std::path::Path;
 
 pub(crate) const DIR: &str = "/usr/share/simurvan";
 const ID: &str = "system-files";
+/// Sealed source, the copy's directory, and which file names count.
+const COPIES: [(&str, &str, &str); 2] = [
+    ("boot/plymouth", "/usr/share/plymouth/themes/simurvan", ""),
+    ("fonts", "/usr/share/kbd/consolefonts", ".psf.gz"),
+];
+
+/// Copies that differ from their sealed source: "copy of fonts/x: changed".
+fn copies(host: &Host, dir: &Path) -> (usize, Vec<String>) {
+    let mut n = 0;
+    let mut problems = Vec::new();
+    for (src, dst, suffix) in COPIES {
+        let Ok(rd) = std::fs::read_dir(dir.join(src)) else {
+            continue;
+        };
+        let mut files: Vec<String> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|f| f.ends_with(suffix))
+            .collect();
+        files.sort();
+        for f in files {
+            n += 1;
+            let want = sha256_file(&dir.join(src).join(&f));
+            let got = sha256_file(&host.path(dst).join(&f));
+            match (want, got) {
+                (Ok(a), Ok(b)) if a == b => {}
+                (Ok(_), Ok(_)) => problems.push(format!("copy of {src}/{f} in {dst}: changed")),
+                (_, Err(_)) => problems.push(format!("copy of {src}/{f} in {dst}: missing")),
+                (Err(e), _) => problems.push(format!("{src}/{f}: unreadable: {e}")),
+            }
+        }
+    }
+    (n, problems)
+}
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
@@ -96,8 +135,15 @@ pub(crate) fn check(host: &Host, check_owner: bool) -> CheckResult {
         }
     }
 
+    let (ncopies, bad_copies) = copies(host, &dir);
+    problems.extend(bad_copies);
+
     if problems.is_empty() {
-        pass(ID, format!("{count} files in {DIR} match the manifest"))
+        let mut summary = format!("{count} files in {DIR} match the manifest");
+        if ncopies > 0 {
+            let _ = write!(summary, ", and {ncopies} copies their source");
+        }
+        pass(ID, summary)
     } else {
         let shown: Vec<_> = problems.iter().take(5).cloned().collect();
         let more = problems.len().saturating_sub(shown.len());
@@ -189,6 +235,38 @@ mod tests {
         assert!(r.summary.contains("a: changed"), "{}", r.summary);
         assert!(r.summary.contains("b: missing"), "{}", r.summary);
         assert!(r.summary.contains("c: writable by others"), "{}", r.summary);
+    }
+
+    #[test]
+    fn copies_must_match_their_sealed_source() {
+        let t = tempfile::tempdir().expect("tmp");
+        seal(
+            t.path(),
+            &[
+                ("boot/plymouth/simurvan.script", "s"),
+                ("fonts/simurvan-16.psf.gz", "f"),
+            ],
+        );
+        let r = check(&host(t.path()), false);
+        assert_eq!(r.status, Status::Fail);
+        assert!(r.summary.contains("copy of boot/plymouth/simurvan.script in /usr/share/plymouth/themes/simurvan: missing"), "{r}");
+        let ply = t.path().join("usr/share/plymouth/themes/simurvan");
+        let kbd = t.path().join("usr/share/kbd/consolefonts");
+        std::fs::create_dir_all(&ply).expect("mkdir");
+        std::fs::create_dir_all(&kbd).expect("mkdir");
+        std::fs::write(ply.join("simurvan.script"), "s").expect("write");
+        std::fs::write(kbd.join("simurvan-16.psf.gz"), "f").expect("write");
+        let r = check(&host(t.path()), false);
+        assert_eq!(r.status, Status::Pass, "{r}");
+        assert!(r.summary.contains("and 2 copies their source"), "{r}");
+        std::fs::write(kbd.join("simurvan-16.psf.gz"), "other").expect("write");
+        let r = check(&host(t.path()), false);
+        assert!(
+            r.summary.contains(
+                "copy of fonts/simurvan-16.psf.gz in /usr/share/kbd/consolefonts: changed"
+            ),
+            "{r}"
+        );
     }
 
     #[test]

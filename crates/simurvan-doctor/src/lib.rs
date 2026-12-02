@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 mod arch_snapshot;
 mod boot;
+mod layers;
 mod repo_key;
 mod system_files;
 
@@ -163,7 +164,9 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
             "install it from the simurvan repo (phase 1)",
         ),
         check_config(host),
+        check_apps(host),
         system_files::check(host, host.root == Path::new("/")),
+        layers::check(host),
         repo_key::check(host, now_unix()),
         arch_snapshot::check(host, i64::try_from(now_unix() / 86_400).unwrap_or(0)),
     ]
@@ -176,6 +179,54 @@ pub fn overall(results: &[CheckResult]) -> Status {
         .map(|r| r.status)
         .max()
         .unwrap_or(Status::Pass)
+}
+
+/// The desktop's default apps (ADR 0028, the apps section): terminal,
+/// launcher, files, browser, editor. A missing one only warns: its key does
+/// nothing until it is installed. Chromium is not on the ISO: until
+/// simurvan-apps-online installs it on the first boot with internet, its
+/// absence is a note, not a warning.
+const APPS: [(&str, &str); 5] = [
+    ("foot", "foot"),
+    ("fuzzel", "fuzzel"),
+    ("nautilus", "nautilus"),
+    ("chromium", "chromium"),
+    ("nvim", "neovim"),
+];
+
+/// The apps that come from the network after install.
+const ONLINE_APPS: [&str; 1] = ["chromium"];
+
+fn check_apps(host: &Host) -> CheckResult {
+    let (pending, missing): (Vec<&str>, Vec<&str>) = APPS
+        .iter()
+        .filter(|(bin, _)| !host.has_binary(bin))
+        .map(|(_, pkg)| *pkg)
+        .partition(|pkg| ONLINE_APPS.contains(pkg));
+    let note = if pending.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; pending: {} (installs on the first boot with internet, simurvan-apps-online)",
+            pending.join(", ")
+        )
+    };
+    if missing.is_empty() {
+        pass(
+            "apps",
+            if pending.is_empty() {
+                "terminal, launcher, files, browser and editor are installed".to_string()
+            } else {
+                format!("terminal, launcher, files and editor are installed{note}")
+            },
+        )
+    } else {
+        warn(
+            "apps",
+            format!("not installed: {}{note}", missing.join(", ")),
+            format!("install them: sudo pacman -S {}", missing.join(" ")),
+        )
+    }
 }
 
 /// Parse `/etc/os-release` into its `ID` and `ID_LIKE` values.

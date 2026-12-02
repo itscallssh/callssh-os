@@ -22,10 +22,14 @@ model go stale and never cover the next model.
    of that device and of every device above it in `/sys/devices`.
    Bluetooth keyboards and virtual ones (made by a program) are left out:
    neither can work before the disk is unlocked.
-2. They go into `/etc/mkinitcpio.conf.d/simurvan-input.conf` as
-   `MODULES+=(name? …)`. `MODULES` is not trimmed by `autodetect`, and `?`
-   keeps a later kernel that renamed or dropped a module from failing
-   mkinitcpio.
+2. They go into `/etc/mkinitcpio.conf.d/simurvan-input.conf`, which adds
+   each to `MODULES` when the kernel being built has it (`modinfo -k
+   $KERNELVERSION`), so a later kernel that renamed or dropped a module
+   does not fail mkinitcpio. `MODULES` is not trimmed by `autodetect`. Not
+   `MODULES+=(name? …)`: mkinitcpio's `systemd` hook copies `MODULES` as
+   it is into the image's `modules-load.d`, and systemd-modules-load
+   fails on `name?` at every boot (found by the install E2E's service
+   errors, run 46946869325).
 3. After `mkinitcpio -P`, an encrypted install reads every default image
    (`lsinitcpio -l`) and stops, naming the modules, when one lacks a module
    that is not built into the kernel: better a stopped install than a disk

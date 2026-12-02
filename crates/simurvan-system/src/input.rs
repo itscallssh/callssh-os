@@ -105,9 +105,22 @@ pub fn keyboard_modules(root: &Path) -> BTreeSet<String> {
 /// The drop-in for `mods`: each optional (`?`), so a module a later kernel
 /// renamed or dropped never stops mkinitcpio.
 pub fn conf(mods: &BTreeSet<String>) -> String {
-    let list: Vec<String> = mods.iter().map(|m| format!("{m}?")).collect();
+    let list: Vec<&str> = mods
+        .iter()
+        .map(String::as_str)
+        .filter(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
     format!(
-        "# Written by simurvan-installer (ADR 0033): the modules of this machine's\n# keyboards, so the passphrase can be typed before the disk is unlocked.\nMODULES+=({})\n",
+        "# Written by simurvan-installer (ADR 0033): the modules of this machine's\n\
+         # keyboards, so the passphrase can be typed before the disk is unlocked.\n\
+         # Each is added when the kernel being built has it (built in or as a\n\
+         # module), so a later kernel that renamed or dropped one still builds.\n\
+         # Not `name?`: mkinitcpio's systemd hook copies MODULES as it is into the\n\
+         # image's modules-load.d, where `name?` names no module.\n\
+         for _simurvan_kbd in {}; do\n\
+         \x20   modinfo -k \"${{KERNELVERSION:-$(uname -r)}}\" -- \"$_simurvan_kbd\" >/dev/null 2>&1 && MODULES+=(\"$_simurvan_kbd\")\n\
+         done\n\
+         unset _simurvan_kbd\n",
         list.join(" ")
     )
 }
@@ -353,13 +366,49 @@ mod tests {
     }
 
     #[test]
-    fn the_drop_in_lists_each_module_as_optional() {
-        let text = conf(&set(&["atkbd", "virtio_input"]));
+    fn the_drop_in_adds_only_the_modules_the_kernel_has_and_never_a_question_mark() {
+        let text = conf(&set(&["atkbd", "virtio_input", "bad name;rm"]));
+        assert!(text.starts_with("# Written by simurvan-installer (ADR 0033)"));
         assert!(
-            text.ends_with("MODULES+=(atkbd? virtio_input?)\n"),
+            text.contains("for _simurvan_kbd in atkbd virtio_input; do"),
             "{text}"
         );
-        assert!(text.starts_with("# Written by simurvan-installer (ADR 0033)"));
+        // Sourced the way mkinitcpio sources a drop-in, with a modinfo that
+        // knows atkbd only (the kernel being built has no virtio_input).
+        let Ok(t) = tempfile::tempdir() else { return };
+        let bin = t.path().join("modinfo");
+        assert!(
+            std::fs::write(
+                &bin,
+                "#!/bin/sh\n[ \"$1\" = -k ] && [ \"$2\" = 7.3.6-arch1-1 ] && [ \"$4\" = atkbd ]\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .is_ok()
+        );
+        let conf_file = t.path().join("simurvan-input.conf");
+        assert!(std::fs::write(&conf_file, &text).is_ok());
+        let path = format!(
+            "{}:{}",
+            t.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // What the systemd hook writes into the image's modules-load.d.
+        let out = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "MODULES=(); . \"$1\"; printf '%s\\n' \"${MODULES[@]}\"",
+                "-",
+            ])
+            .arg(&conf_file)
+            .env("PATH", path)
+            .env("KERNELVERSION", "7.3.6-arch1-1")
+            .output();
+        let Ok(out) = out else { return };
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "atkbd\n");
     }
 
     #[test]

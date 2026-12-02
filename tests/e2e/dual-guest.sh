@@ -139,12 +139,18 @@ stage1() {
     # passphrase above came through virtio_input in the initramfs.
     local kbd
     kbd=$(sed -n 's/^N: Name="\(.*\)"$/\1/p' /proc/bus/input/devices | tr '\n' ';')
-    if grep -q 'virtio_input?' /etc/mkinitcpio.conf.d/simurvan-input.conf &&
+    # The initramfs's systemd-modules-load reads the drop-in's MODULES as
+    # they are: a name it cannot find (`virtio_input?`) is an error at boot.
+    local modload
+    modload=$(journalctl -b -o cat -t systemd-modules-load 2>&1)
+    if grep -qw 'virtio_input' /etc/mkinitcpio.conf.d/simurvan-input.conf &&
+        ! grep -q '?' <(grep -v '^#' /etc/mkinitcpio.conf.d/simurvan-input.conf) &&
         lsinitcpio -l /boot/initramfs-linux.img | grep -q '/virtio_input\.ko' &&
+        ! grep -q 'Failed to find module' <<<"$modload" &&
         ! grep -q 'AT Translated Set 2 keyboard' <<<"$kbd"; then
         pass "the passphrase was typed on a virtio-only keyboard: virtio_input is in the initramfs (input devices: $kbd)"
     else
-        fail "keyboard modules in the initramfs" "$(cat /etc/mkinitcpio.conf.d/simurvan-input.conf 2>&1) | $kbd | $(lsinitcpio -l /boot/initramfs-linux.img 2>&1 | grep -c virtio)"
+        fail "keyboard modules in the initramfs" "$(cat /etc/mkinitcpio.conf.d/simurvan-input.conf 2>&1) | $kbd | $(lsinitcpio -l /boot/initramfs-linux.img 2>&1 | grep -c virtio) | modules-load: $modload"
     fi
     greeter_login
     # ADR 0032: the disk takes TRIM (discard=unmap), so the header carries

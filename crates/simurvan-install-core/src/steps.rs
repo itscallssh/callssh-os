@@ -2874,7 +2874,10 @@ mod install_tests {
         )
         .unwrap_or_default();
         assert!(
-            input.ends_with("MODULES+=(virtio_input? virtio_pci?)\n"),
+            input.contains("for _simurvan_kbd in virtio_input virtio_pci; do")
+                && !input
+                    .lines()
+                    .any(|l| !l.starts_with('#') && l.contains('?')),
             "{input}"
         );
         let built = seen.iter().position(|c| c.ends_with("mkinitcpio -P"));

@@ -218,6 +218,9 @@ login_screen() {
     local gid i
     grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet splash loglevel=3' /boot/limine/limine.conf &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
+    grep -qw 'fbcon=nodefer' /proc/cmdline &&
+        pass "the installed kernel binds its console early (fbcon=nodefer)" ||
+        fail "the installed kernel's command line lacks fbcon=nodefer" "$(cat /proc/cmdline)"
     # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
     # partition, and the config written again unchanged (no other system).
     grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
@@ -388,7 +391,8 @@ clean_boot() {
     done
     failed=$(systemctl list-units --failed --no-legend --plain 2>&1)
     [[ -z $failed ]] && pass "no unit failed on the installed system's first boot" ||
-        fail "failed units" "$failed $(systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40)"
+        fail "failed units" "$failed $(systemctl status --failed --no-pager --lines=5 2>&1 | head -n 40)
+when: $(journalctl -b -o short-monotonic --no-pager -q -u systemd-vconsole-setup -u simurvan-console-font -u plymouth-quit -u greetd 2>&1 | head -n 40)"
     kerr=$(kernel_errors)
     [[ -z $kerr ]] && pass "the kernel logged no error (drivers, firmware, file systems)" ||
         fail "kernel errors" "$kerr"

@@ -298,6 +298,8 @@ pub struct App {
     /// Reads the machine's power when the install is confirmed (tests
     /// replace it).
     pub power: fn() -> Option<hardware::Power>,
+    /// The hardware clock's offset from UTC, when known (tests replace it).
+    pub rtc_offset: fn() -> Option<i64>,
     /// The keymap last loaded on this console.
     pub loaded: Option<String>,
     pub zones: Vec<Zone>,
@@ -388,6 +390,7 @@ impl App {
             rescue: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
+            rtc_offset: || regions::rtc_offset(Path::new("/")),
             loaded: None,
             closed: None,
             zones: Vec::new(),
@@ -453,10 +456,16 @@ impl App {
     /// country means is selected (offline, nothing asked of the network);
     /// typing searches as before.
     fn guess_zone(&mut self) {
-        if !self.zone.query.is_empty() {
+        // Only while nothing was chosen: a zone picked by hand (the list
+        // moved off UTC, its first row) stays when the person comes back.
+        if !self.zone.query.is_empty() || self.zone.sel != 0 {
             return;
         }
-        let Some(name) = regions::guess_zone(&self.keymap()) else {
+        // The keyboard's country first; else a hardware clock kept in local
+        // time (a machine that runs Windows too) once the clock is synced.
+        let Some(name) = regions::guess_zone(&self.keymap())
+            .or_else(|| (self.rtc_offset)().and_then(regions::guess_zone_from_offset))
+        else {
             return;
         };
         if let Some(pos) = self
@@ -1824,7 +1833,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     // Wide screens: the steps as a rail at the card's left, the card the
     // same 96 columns as without it. Narrower: a line above the card.
     let outer = centre(body, 96 + RAIL_W);
-    let rail_on = outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
+    // Repair is not a step of the install: no rail beside it.
+    let rail_on =
+        app.screen != Screen::Rescue && outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
     let inner = if rail_on {
         Rect {
             x: outer.x + RAIL_W,
@@ -3888,6 +3899,10 @@ mod tests {
         assert!(a.error.is_none(), "{:?}", a.error);
         let text = render_text(&a, 120, 40);
         assert!(text.contains("It is open at /mnt"), "{text}");
+        assert!(
+            !text.contains("Look again"),
+            "no install steps beside Repair"
+        );
         // The doctor: its output on screen.
         for _ in 0..3 {
             let _ = a.key(key(KeyCode::Down));
@@ -3984,5 +3999,30 @@ mod tests {
         b.anim = ANIM_FRAMES;
         let _ = b.key(key(KeyCode::Enter));
         assert!(b.quit);
+    }
+
+    #[test]
+    fn a_us_keyboard_on_a_local_time_clock_in_iran_selects_tehran() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.rtc_offset = || Some(210);
+        a.map.sel = 0; // us
+        a.guess_zone();
+        assert_eq!(a.timezone(), "Asia/Tehran");
+        a.rtc_offset = || Some(60);
+        a.zone.sel = 0;
+        a.guess_zone();
+        assert_eq!(a.timezone(), "UTC");
+    }
+
+    #[test]
+    fn a_zone_chosen_by_hand_is_not_guessed_over() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.rtc_offset = || Some(210);
+        a.screen = Screen::Region;
+        a.zone.sel = 3; // Iraq, by hand
+        a.guess_zone();
+        assert_eq!(a.timezone(), "Asia/Baghdad");
     }
 }

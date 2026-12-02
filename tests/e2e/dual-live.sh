@@ -37,6 +37,15 @@ else
     say "FAIL the 2 GiB case: $(grep MemTotal /proc/meminfo)"
 fi
 
+# The medium is the slow USB stick, and the installer does not offer it.
+stick=$(lsblk -n -d -o PATH,TRAN | awk '$2 == "usb" {print $1; exit}')
+if [[ -n $stick ]]; then
+    say "PASS the ISO runs from a USB 2 stick ($stick, $(lsblk -n -d -o SIZE "$stick" | tr -d ' '))"
+    grep -q "$stick" <<<"$plan" && say "FAIL the plan names the stick the ISO runs from"
+else
+    say "FAIL no USB stick: $(lsblk -n -d -o PATH,TRAN | tr '\n' ' ')"
+fi
+
 t0=$(date +%s)
 if simurvan-install --answers /root/answers; then
     say "PASS installed into the free space in $(($(date +%s) - t0))s"

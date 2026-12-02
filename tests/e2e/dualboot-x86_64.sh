@@ -161,7 +161,12 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
 }
 
 say "installing into the free space, encrypted (serial log: $WORK/install.log)"
-vm install -cdrom "$ISO" \
+# The ISO on a slow USB 2 stick (gap 13): a USB mass-storage device behind
+# an EHCI controller, reads throttled to 30 MB/s like a cheap stick. The
+# medium check, the live system and the image all come from it.
+vm install -device usb-ehci,id=ehci \
+    -drive "if=none,id=stick,file=$ISO,format=raw,readonly=on,throttling.bps-read=31457280" \
+    -device usb-storage,bus=ehci.0,drive=stick,removable=on \
     -kernel "$WORK/iso/arch/boot/x86_64/vmlinuz-linux" \
     -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
     -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200"

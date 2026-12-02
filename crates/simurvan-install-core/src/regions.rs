@@ -108,6 +108,46 @@ pub fn guess_zone(keymap: &str) -> Option<&'static str> {
     })
 }
 
+/// The time zone a hardware clock kept in local time means, offline once
+/// the system clock is right: `offset_min` is the hardware clock minus UTC.
+/// Only offsets one zone owns (Iran, Afghanistan, India, Nepal, Myanmar);
+/// a whole-hour offset is shared by too many to guess.
+pub fn guess_zone_from_offset(offset_min: i64) -> Option<&'static str> {
+    const OWNED: [(i64, &str); 5] = [
+        (210, "Asia/Tehran"),
+        (270, "Asia/Kabul"),
+        (330, "Asia/Kolkata"),
+        (345, "Asia/Kathmandu"),
+        (390, "Asia/Yangon"),
+    ];
+    OWNED
+        .iter()
+        .find(|(m, _)| (offset_min - m).abs() <= 2)
+        .map(|(_, z)| *z)
+}
+
+/// The hardware clock's offset from UTC in minutes, when the system clock
+/// has been set from the network (systemd-timesyncd's flag file) and the
+/// RTC is readable; `None` otherwise.
+pub fn rtc_offset(root: &Path) -> Option<i64> {
+    if !root.join("run/systemd/timesync/synchronized").exists() {
+        return None;
+    }
+    let rtc: i64 = std::fs::read_to_string(root.join("sys/class/rtc/rtc0/since_epoch"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    Some((rtc - now) / 60)
+}
+
 /// The region list from `zoneinfo`'s `iso3166.tab` and `zone1970.tab`: UTC
 /// first, then one row per country and zone, by country then city. A zone
 /// shared by several countries appears under each.
@@ -499,5 +539,26 @@ mod tests {
         assert_eq!(guess_zone("ir"), Some("Asia/Tehran"));
         assert_eq!(guess_zone("us"), None);
         assert_eq!(guess_zone("dvorak"), None);
+    }
+
+    #[test]
+    fn a_local_hardware_clock_guesses_a_zone_only_it_has() {
+        assert_eq!(guess_zone_from_offset(210), Some("Asia/Tehran"));
+        assert_eq!(guess_zone_from_offset(211), Some("Asia/Tehran"));
+        assert_eq!(guess_zone_from_offset(330), Some("Asia/Kolkata"));
+        assert_eq!(guess_zone_from_offset(60), None);
+        assert_eq!(guess_zone_from_offset(0), None);
+        let Ok(t) = tempfile::tempdir() else { return };
+        let rtc = t.path().join("sys/class/rtc/rtc0");
+        assert!(std::fs::create_dir_all(&rtc).is_ok());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        assert!(std::fs::write(rtc.join("since_epoch"), format!("{}\n", now + 210 * 60)).is_ok());
+        // Not synchronised: the system clock may be the RTC itself.
+        assert_eq!(rtc_offset(t.path()), None);
+        assert!(std::fs::create_dir_all(t.path().join("run/systemd/timesync")).is_ok());
+        assert!(std::fs::write(t.path().join("run/systemd/timesync/synchronized"), "").is_ok());
+        assert!(rtc_offset(t.path()).is_some_and(|m| (209..=210).contains(&m)));
     }
 }

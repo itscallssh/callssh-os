@@ -166,6 +166,12 @@ else
     say "FAIL the hardware report: $(tr '\t\n' ' |' <"$hw" 2>&1)"
 fi
 
+# A Wi-Fi network as iwd keeps one joined on the ISO (gap 10): both
+# installs below must give it to the new system's NetworkManager.
+mkdir -p /var/lib/iwd
+printf '[Security]\nPassphrase=e2e-wifi-pass\n' >/var/lib/iwd/Simurvan-E2E.psk
+chmod 600 /var/lib/iwd/Simurvan-E2E.psk
+
 # An old system left on the disk (gap 9 of the installer comparison): LVM
 # inside an unlocked LUKS container, active and not mounted. The disk is
 # offered (not refused as before); the erase below stops both, innermost
@@ -308,6 +314,15 @@ if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     poweroff
 fi
 secs=$(($(date +%s) - t0))
+# R ran the same plan again: the log holds both runs, the stopped one and
+# this one (gap 3).
+runs=$(grep -c '^\[ *[0-9]*s\] === install begins' /run/simurvan/install.log 2>/dev/null || true)
+if ((${runs:-0} >= 2)) &&
+    grep -q '=== installed' /run/simurvan/install.log 2>/dev/null; then
+    say "PASS R ran the stopped install again to the end; the log keeps both runs"
+else
+    say "FAIL R: $(grep '===' /run/simurvan/install.log 2>&1 | tr '\n' ' ')"
+fi
 # Done asks for the stick only once nothing of the new system is in use.
 if ! findmnt /mnt >/dev/null && [[ ! -e /dev/mapper/simurvan ]]; then
     say "PASS the new system was let go of before Done asked to remove the USB stick"
@@ -373,6 +388,13 @@ if ! mount -o subvol=@ "$root" /mnt || ! mount -o subvol=@log "$root" /mnt/var/l
     ! mount -o subvol=@pkg "$root" /mnt/var/cache/pacman/pkg; then
     say "FAIL mount the installed system again ($root)"
     poweroff
+fi
+nm=/mnt/etc/NetworkManager/system-connections/Simurvan-E2E.nmconnection
+if [[ $(stat -c '%a %U' "$nm" 2>/dev/null) == "600 root" ]] && grep -qx 'psk=e2e-wifi-pass' "$nm" &&
+    grep -qx 'ssid=Simurvan-E2E' "$nm" && ! grep -rqF 'e2e-wifi-pass' /run/simurvan/install.log /run/simurvan/install.jsonl 2>/dev/null; then
+    say "PASS the Wi-Fi joined on the ISO is the new system's too (NetworkManager, 0600), in no log"
+else
+    say "FAIL the Wi-Fi from the ISO: $(stat -c '%a %U' "$nm" 2>&1) $(grep -c psk "$nm" 2>&1)"
 fi
 if [[ -e /mnt/var/lib/simurvan/installed ]]; then
     say "PASS the installed system is marked installed"

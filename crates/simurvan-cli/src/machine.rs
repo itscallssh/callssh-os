@@ -1,0 +1,755 @@
+//! The machine layer (ADR 0028): `simurvan machine detect` writes what it
+//! finds about this machine's screens and GPU into `/etc/simurvan`, and
+//! `simurvan monitors apply` scales a screen plugged in while the desktop
+//! runs. Both scale a screen the same way, from its real size: see
+//! [`scale_for`].
+
+use crate::{EXIT_FAILED, EXIT_IO};
+use serde::Deserialize;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+/// The first line of every file `machine detect` writes. A file in
+/// `/etc/simurvan` without it is the admin's and is never replaced.
+pub const MARKER: &str = "-- Written by `simurvan machine detect`";
+const MARKER_TXT: &str = "# Written by `simurvan machine detect`";
+
+/// Scales Hyprland can show without blur, as steps of 1/120 (the
+/// fractional-scale protocol's unit): 1, 1.25, 4/3, 1.5, 1.6, 5/3, 1.75, 2,
+/// 2.25, 2.4, 2.5, 8/3, 3.
+const STEPS: [u32; 13] = [
+    120, 150, 160, 180, 192, 200, 210, 240, 270, 288, 300, 320, 360,
+];
+
+/// Pixels per inch a screen is drawn for at scale 1: a laptop panel is
+/// seen from closer than a desktop monitor, so it takes more.
+const TARGET_INTERNAL: f64 = 135.0;
+const TARGET_EXTERNAL: f64 = 110.0;
+
+/// A laptop's own panel (seen from closer).
+pub fn is_internal(output: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|p| output.starts_with(p))
+}
+
+/// Pixels per inch along the diagonal, or `None` when the reported size
+/// cannot be the screen's: no size, smaller than 9 inches (a projector or
+/// TV that reports its aspect ratio, 16x9 cm), or a shape that differs
+/// from the picture's by more than a fifth.
+pub fn dpi(px: (u32, u32), mm: (u32, u32)) -> Option<f64> {
+    let (pw, ph) = (f64::from(px.0), f64::from(px.1));
+    let (mw, mh) = (f64::from(mm.0), f64::from(mm.1));
+    if px.0 == 0 || px.1 == 0 || mw.hypot(mh) < 230.0 {
+        return None;
+    }
+    let shape = (pw / ph) / (mw / mh);
+    if !(0.8..=1.25).contains(&shape) {
+        return None;
+    }
+    Some(pw.hypot(ph) / (mw.hypot(mh) / 25.4))
+}
+
+/// A scale is valid for a mode when the picture stays whole pixels.
+fn valid(px: (u32, u32), step: u32) -> bool {
+    (u64::from(px.0) * 120).is_multiple_of(u64::from(step))
+        && (u64::from(px.1) * 120).is_multiple_of(u64::from(step))
+}
+
+/// The scale for a screen, in 1/120 steps, or `None` when its size is
+/// unknown (Hyprland's own guess then stays). Never below 1: the nearest
+/// valid step to `dpi / target`; on a tie, the smaller one.
+pub fn scale_for(output: &str, px: (u32, u32), mm: (u32, u32)) -> Option<u32> {
+    let d = dpi(px, mm)?;
+    let target = if is_internal(output) {
+        TARGET_INTERNAL
+    } else {
+        TARGET_EXTERNAL
+    };
+    let want = (d / target).max(1.0);
+    let mut best = 120;
+    let mut best_diff = f64::MAX;
+    for &s in &STEPS {
+        if !valid(px, s) {
+            continue;
+        }
+        let diff = (f64::from(s) / 120.0 - want).abs();
+        if diff < best_diff - 1e-9 {
+            best = s;
+            best_diff = diff;
+        }
+    }
+    Some(best)
+}
+
+/// A step as Hyprland reads it: `1`, `1.25`, `1.333333`.
+pub fn show(step: u32) -> String {
+    if step.is_multiple_of(120) {
+        return (step / 120).to_string();
+    }
+    let mut s = format!("{:.6}", f64::from(step) / 120.0);
+    while s.ends_with('0') {
+        s.pop();
+    }
+    s
+}
+
+/// The screen size an EDID gives, in millimetres: the base block's
+/// centimetres (as the kernel reports it to Hyprland), else the first
+/// detailed timing's millimetres.
+pub fn edid_mm(edid: &[u8]) -> Option<(u32, u32)> {
+    if edid.len() < 128 || edid[..8] != [0, 255, 255, 255, 255, 255, 255, 0] {
+        return None;
+    }
+    let (w, h) = (u32::from(edid[21]) * 10, u32::from(edid[22]) * 10);
+    if w > 0 && h > 0 {
+        return Some((w, h));
+    }
+    let d = &edid[54..72];
+    if d[0] == 0 && d[1] == 0 {
+        return None;
+    }
+    let w = u32::from(d[12]) | (u32::from(d[14] >> 4) << 8);
+    let h = u32::from(d[13]) | (u32::from(d[14] & 0x0f) << 8);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// One connected screen as sysfs shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub output: String,
+    pub px: (u32, u32),
+    pub mm: Option<(u32, u32)>,
+}
+
+fn parse_mode(line: &str) -> Option<(u32, u32)> {
+    let (w, h) = line.trim().split_once('x')?;
+    let h: String = h.chars().take_while(char::is_ascii_digit).collect();
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Connected screens under `sys/class/drm`: `card1-eDP-1` is output
+/// `eDP-1`, its first mode is the preferred one.
+pub fn screens(sys: &Path) -> Vec<Screen> {
+    let drm = sys.join("class/drm");
+    let mut out = Vec::new();
+    for name in entries(&drm) {
+        let Some((card, output)) = name.split_once('-') else {
+            continue;
+        };
+        if !card.starts_with("card") {
+            continue;
+        }
+        let d = drm.join(&name);
+        let status = std::fs::read_to_string(d.join("status")).unwrap_or_default();
+        if status.trim() != "connected" {
+            continue;
+        }
+        let modes = std::fs::read_to_string(d.join("modes")).unwrap_or_default();
+        let Some(px) = modes.lines().next().and_then(parse_mode) else {
+            continue;
+        };
+        let mm = std::fs::read(d.join("edid")).ok().and_then(|e| edid_mm(&e));
+        out.push(Screen {
+            output: output.to_owned(),
+            px,
+            mm,
+        });
+    }
+    out
+}
+
+/// One GPU: its card, kernel driver and PCI vendor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpu {
+    pub card: String,
+    pub driver: String,
+    pub vendor: String,
+}
+
+/// GPUs under `sys/class/drm` (`card0`, `card1`, …).
+pub fn gpus(sys: &Path) -> Vec<Gpu> {
+    let drm = sys.join("class/drm");
+    let mut out = Vec::new();
+    for name in entries(&drm) {
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let dev = drm.join(&name).join("device");
+        let driver = std::fs::read_link(dev.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let vendor = std::fs::read_to_string(dev.join("vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        out.push(Gpu {
+            card: name,
+            driver,
+            vendor,
+        });
+    }
+    out
+}
+
+/// `VMware`'s virtual GPU: Quickshell's window stays black under Hyprland
+/// there (Hyprland #16175, aquamarine #360); Qt and GTK draw in software
+/// and the cursor is drawn by Hyprland.
+pub fn needs_software(gpus: &[Gpu]) -> bool {
+    gpus.iter().any(|g| g.driver == "vmwgfx")
+}
+
+/// `/etc/simurvan/monitors.lua`: one rule per screen whose size is known.
+pub fn monitors_lua(screens: &[Screen]) -> String {
+    let mut s = format!(
+        "{MARKER} at install and at every boot (ADR 0028).\n\
+         -- Machine layer: each screen connected then, at its preferred mode, with\n\
+         -- the scale its real size asks for. Remove the first line to keep\n\
+         -- this file as yours; your own changes are better in\n\
+         -- ~/.config/simurvan/monitors.lua.\n"
+    );
+    for sc in screens {
+        match sc
+            .mm
+            .and_then(|mm| scale_for(&sc.output, sc.px, mm).map(|st| (mm, st)))
+        {
+            Some((mm, step)) => {
+                let _ = writeln!(
+                    s,
+                    "-- {}: {}x{} px, {}x{} mm\nhl.monitor({{ output = \"{}\", mode = \"preferred\", position = \"auto\", scale = {} }})",
+                    sc.output,
+                    sc.px.0,
+                    sc.px.1,
+                    mm.0,
+                    mm.1,
+                    sc.output,
+                    show(step)
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    s,
+                    "-- {}: {}x{} px, size unknown: Hyprland's own scale",
+                    sc.output, sc.px.0, sc.px.1
+                );
+            }
+        }
+    }
+    s
+}
+
+/// `/etc/simurvan/env.lua`: GPU fallbacks.
+pub fn env_lua(gpus: &[Gpu]) -> String {
+    let mut s = format!(
+        "{MARKER} at install and at every boot (ADR 0028).\n\
+         -- Machine layer: environment this machine's GPU needs. Remove the first\n\
+         -- line to keep this file as yours.\n"
+    );
+    if needs_software(gpus) {
+        s.push_str(
+            "-- VMware's GPU (vmwgfx): Qt and GTK draw in software and Hyprland draws\n\
+             -- the cursor (Hyprland #16175, aquamarine #360).\n\
+             hl.env(\"QT_QUICK_BACKEND\", \"software\")\n\
+             hl.env(\"GSK_RENDERER\", \"cairo\")\n\
+             hl.config({ cursor = { no_hardware_cursors = true } })\n",
+        );
+    } else {
+        s.push_str("-- Nothing needed.\n");
+    }
+    s
+}
+
+/// GPU compute the machine could run (CUDA, ROCm): never installed by
+/// default (ADR 0028), named so the owner knows what to add.
+pub fn compute(gpus: &[Gpu]) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if gpus.iter().any(|g| g.vendor == "0x10de") {
+        v.push("nvidia: CUDA is not installed (it needs NVIDIA's driver, ADR 0005)");
+    }
+    if gpus
+        .iter()
+        .any(|g| g.vendor == "0x1002" && g.driver == "amdgpu")
+    {
+        v.push("amd: ROCm is not installed (sudo pacman -S rocm-hip-runtime)");
+    }
+    v
+}
+
+/// `/etc/simurvan/machine.txt`: what was found, for people and doctor.
+pub fn machine_txt(screens: &[Screen], gpus: &[Gpu]) -> String {
+    let mut s = format!("{MARKER_TXT} at install and at every boot (ADR 0028).\n");
+    for g in gpus {
+        let _ = writeln!(s, "gpu\t{}\t{}\t{}", g.card, g.driver, g.vendor);
+    }
+    for sc in screens {
+        let size = sc
+            .mm
+            .map_or_else(|| "?".into(), |m| format!("{}x{}mm", m.0, m.1));
+        let scale = sc
+            .mm
+            .and_then(|mm| scale_for(&sc.output, sc.px, mm))
+            .map_or_else(|| "auto".into(), show);
+        let _ = writeln!(
+            s,
+            "screen\t{}\t{}x{}\t{size}\tscale {scale}",
+            sc.output, sc.px.0, sc.px.1
+        );
+    }
+    if needs_software(gpus) {
+        s.push_str("quirk\tvmwgfx: software rendering for Qt and GTK, no hardware cursor\n");
+    }
+    for c in compute(gpus) {
+        let _ = writeln!(s, "compute\t{c}");
+    }
+    s
+}
+
+/// Write `path` unless it exists without our marker (the admin's file).
+/// Returns whether it was written.
+fn write_ours(path: &Path, text: &str) -> std::io::Result<bool> {
+    if let Ok(old) = std::fs::read_to_string(path) {
+        if !(old.starts_with(MARKER) || old.starts_with(MARKER_TXT)) {
+            return Ok(false);
+        }
+        if old == text {
+            return Ok(true);
+        }
+    }
+    let dir = path.parent().unwrap_or_else(|| Path::new("/"));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        path.file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned())
+    ));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(true)
+}
+
+/// `simurvan machine detect`: write the machine layer's generated files.
+pub fn detect(root: &Path) -> ExitCode {
+    let sys = root.join("sys");
+    let etc = root.join("etc/simurvan");
+    let (sc, gp) = (screens(&sys), gpus(&sys));
+    let files: [(&str, String); 3] = [
+        ("monitors.lua", monitors_lua(&sc)),
+        ("env.lua", env_lua(&gp)),
+        ("machine.txt", machine_txt(&sc, &gp)),
+    ];
+    for (name, text) in files {
+        let p = etc.join(name);
+        match write_ours(&p, &text) {
+            Ok(true) => {}
+            Ok(false) => println!("{}: kept (the admin's file)", p.display()),
+            Err(e) => {
+                eprintln!("error: {}: {e}", p.display());
+                return ExitCode::from(EXIT_IO);
+            }
+        }
+    }
+    print!("{}", machine_txt(&sc, &gp));
+    ExitCode::SUCCESS
+}
+
+/// A screen as `hyprctl -j monitors` lists it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HyprMonitor {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub physical_width: u32,
+    #[serde(default)]
+    pub physical_height: u32,
+    pub scale: f64,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// The screens whose scale should change: (output, step). A screen that
+/// reports no size gets its size from the EDID under `sys`, else is left
+/// alone; one already at its scale is left alone.
+pub fn plan(monitors: &[HyprMonitor], sys: &Path) -> Vec<(String, u32)> {
+    let known = screens(sys);
+    let mut out = Vec::new();
+    for m in monitors.iter().filter(|m| !m.disabled) {
+        let mm = if m.physical_width > 0 && m.physical_height > 0 {
+            Some((m.physical_width, m.physical_height))
+        } else {
+            known.iter().find(|s| s.output == m.name).and_then(|s| s.mm)
+        };
+        let Some(step) = mm.and_then(|mm| scale_for(&m.name, (m.width, m.height), mm)) else {
+            continue;
+        };
+        if (f64::from(step) / 120.0 - m.scale).abs() > 0.01 {
+            out.push((m.name.clone(), step));
+        }
+    }
+    out
+}
+
+/// The `hyprctl eval` argument that sets one screen's scale.
+pub fn eval_rule(output: &str, step: u32) -> String {
+    format!(
+        "hl.monitor({{ output = \"{output}\", mode = \"preferred\", position = \"auto\", scale = {} }})",
+        show(step)
+    )
+}
+
+/// `simurvan monitors apply`: scale the running desktop's screens.
+pub fn apply(dry_run: bool) -> ExitCode {
+    let out = match Command::new("hyprctl").args(["-j", "monitors"]).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        Ok(o) => {
+            eprintln!(
+                "error: hyprctl monitors: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return ExitCode::from(EXIT_FAILED);
+        }
+        Err(e) => {
+            eprintln!("error: hyprctl: {e}");
+            return ExitCode::from(EXIT_IO);
+        }
+    };
+    let monitors: Vec<HyprMonitor> = match serde_json::from_slice(&out) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: hyprctl monitors: {e}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+    };
+    let mut code = ExitCode::SUCCESS;
+    for (output, step) in plan(&monitors, &PathBuf::from("/sys")) {
+        let rule = eval_rule(&output, step);
+        println!("{output}: scale {}", show(step));
+        if dry_run {
+            continue;
+        }
+        match Command::new("hyprctl").args(["eval", &rule]).output() {
+            Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok" => {}
+            Ok(o) => {
+                eprintln!(
+                    "error: hyprctl eval: {}",
+                    String::from_utf8_lossy(&o.stdout).trim()
+                );
+                code = ExitCode::from(EXIT_FAILED);
+            }
+            Err(e) => {
+                eprintln!("error: hyprctl: {e}");
+                return ExitCode::from(EXIT_IO);
+            }
+        }
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn scale(out: &str, px: (u32, u32), mm: (u32, u32)) -> Option<String> {
+        scale_for(out, px, mm).map(show)
+    }
+
+    #[test]
+    fn desktop_monitors() {
+        // 24" 1080p, 27" 1440p: drawn as they are.
+        assert_eq!(
+            scale("DP-1", (1920, 1080), (531, 299)).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            scale("DP-1", (2560, 1440), (597, 336)).as_deref(),
+            Some("1")
+        );
+        // 27" 4K: 163 dpi.
+        assert_eq!(
+            scale("DP-1", (3840, 2160), (597, 336)).as_deref(),
+            Some("1.5")
+        );
+        // 32" 4K: 138 dpi.
+        assert_eq!(
+            scale("HDMI-A-1", (3840, 2160), (708, 398)).as_deref(),
+            Some("1.25")
+        );
+        // 24" 4K: 185 dpi; 1.75 would cut pixels.
+        assert_eq!(
+            scale("DP-2", (3840, 2160), (527, 296)).as_deref(),
+            Some("1.666667")
+        );
+    }
+
+    #[test]
+    fn laptop_panels() {
+        // 15.6" 1080p.
+        assert_eq!(
+            scale("eDP-1", (1920, 1080), (344, 194)).as_deref(),
+            Some("1")
+        );
+        // 14" 1080p.
+        assert_eq!(
+            scale("eDP-1", (1920, 1080), (309, 174)).as_deref(),
+            Some("1.25")
+        );
+        // 14" 2880x1800: 1.75 would cut pixels, so 5/3 (1728x1080).
+        assert_eq!(
+            scale("eDP-1", (2880, 1800), (302, 189)).as_deref(),
+            Some("1.666667")
+        );
+        // 13.3" 2560x1600.
+        assert_eq!(
+            scale("eDP-1", (2560, 1600), (286, 179)).as_deref(),
+            Some("1.666667")
+        );
+    }
+
+    #[test]
+    fn the_same_size_is_bigger_on_a_laptop_panel() {
+        let mm = (309, 174);
+        assert_eq!(scale("eDP-1", (1920, 1080), mm).as_deref(), Some("1.25"));
+        assert_eq!(scale("HDMI-A-1", (1920, 1080), mm).as_deref(), Some("1.5"));
+    }
+
+    #[test]
+    fn unknown_or_impossible_sizes_keep_hyprlands_scale() {
+        assert_eq!(scale_for("Virtual-1", (1280, 800), (0, 0)), None);
+        // A TV reporting its aspect ratio (16x9 cm).
+        assert_eq!(scale_for("HDMI-A-1", (1920, 1080), (160, 90)), None);
+        assert_eq!(scale_for("HDMI-A-1", (1920, 1080), (16, 9)), None);
+        // A size whose shape is not the picture's.
+        assert_eq!(scale_for("DP-1", (1920, 1080), (400, 400)), None);
+        assert_eq!(scale_for("DP-1", (0, 0), (531, 299)), None);
+    }
+
+    #[test]
+    fn every_scale_keeps_whole_pixels_and_never_goes_below_one() {
+        for &(w, h) in &[
+            (1366, 768),
+            (1920, 1200),
+            (2256, 1504),
+            (3000, 2000),
+            (5120, 2880),
+        ] {
+            for mm in [(200u32, 120u32), (300, 190), (600, 340), (1200, 700)] {
+                if let Some(s) = scale_for("eDP-1", (w, h), mm) {
+                    assert!(s >= 120, "{w}x{h} {mm:?}");
+                    assert_eq!((w * 120) % s, 0, "{w}x{h} at {s}");
+                    assert_eq!((h * 120) % s, 0, "{w}x{h} at {s}");
+                }
+            }
+        }
+        // 1366x768 has no valid fractional step: always 1.
+        assert_eq!(scale_for("eDP-1", (1366, 768), (256, 144)), Some(120));
+    }
+
+    #[test]
+    fn shows_scales_as_hyprland_reads_them() {
+        assert_eq!(show(120), "1");
+        assert_eq!(show(240), "2");
+        assert_eq!(show(150), "1.25");
+        assert_eq!(show(160), "1.333333");
+        assert_eq!(show(192), "1.6");
+    }
+
+    fn edid(cm: (u8, u8), dtd_mm: (u16, u16)) -> Vec<u8> {
+        let mut e = vec![0u8; 128];
+        e[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+        e[21] = cm.0;
+        e[22] = cm.1;
+        e[54] = 0x01;
+        e[55] = 0x1d;
+        let [wl, wh] = dtd_mm.0.to_le_bytes();
+        let [hl, hh] = dtd_mm.1.to_le_bytes();
+        e[66] = wl;
+        e[67] = hl;
+        e[68] = (wh << 4) | (hh & 0x0f);
+        e
+    }
+
+    #[test]
+    fn edid_size_from_the_base_block_then_the_timing() {
+        assert_eq!(edid_mm(&edid((60, 34), (597, 336))), Some((600, 340)));
+        assert_eq!(edid_mm(&edid((0, 0), (597, 336))), Some((597, 336)));
+        assert_eq!(edid_mm(&[0u8; 128]), None);
+        assert_eq!(edid_mm(&[0u8; 10]), None);
+    }
+
+    fn fake_sys(
+        t: &Path,
+        card: &str,
+        driver: &str,
+        vendor: &str,
+        screens: &[(&str, &str, &str, Option<Vec<u8>>)],
+    ) {
+        let dev = t.join(format!("sys/class/drm/{card}/device"));
+        std::fs::create_dir_all(&dev).unwrap();
+        let drv = t.join(format!("sys/bus/pci/drivers/{driver}"));
+        std::fs::create_dir_all(&drv).unwrap();
+        std::os::unix::fs::symlink(&drv, dev.join("driver")).unwrap();
+        std::fs::write(dev.join("vendor"), format!("{vendor}\n")).unwrap();
+        for (out, status, modes, e) in screens {
+            let d = t.join(format!("sys/class/drm/{card}-{out}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("status"), format!("{status}\n")).unwrap();
+            std::fs::write(d.join("modes"), modes).unwrap();
+            if let Some(e) = e {
+                std::fs::write(d.join("edid"), e).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn detect_writes_the_machine_layer() {
+        let t = tempfile::tempdir().unwrap();
+        fake_sys(
+            t.path(),
+            "card1",
+            "i915",
+            "0x8086",
+            &[
+                (
+                    "eDP-1",
+                    "connected",
+                    "1920x1080\n1280x720\n",
+                    Some(edid((31, 17), (309, 174))),
+                ),
+                ("HDMI-A-1", "disconnected", "", None),
+                (
+                    "DP-1",
+                    "connected",
+                    "3840x2160\n",
+                    Some(edid((60, 34), (597, 336))),
+                ),
+            ],
+        );
+        assert_eq!(detect(t.path()), ExitCode::SUCCESS);
+        let lua = std::fs::read_to_string(t.path().join("etc/simurvan/monitors.lua")).unwrap();
+        assert!(lua.starts_with(MARKER));
+        assert!(
+            lua.contains(
+                "output = \"eDP-1\", mode = \"preferred\", position = \"auto\", scale = 1.25"
+            ),
+            "{lua}"
+        );
+        assert!(
+            lua.contains(
+                "output = \"DP-1\", mode = \"preferred\", position = \"auto\", scale = 1.5"
+            ),
+            "{lua}"
+        );
+        assert!(!lua.contains("HDMI-A-1"));
+        let env = std::fs::read_to_string(t.path().join("etc/simurvan/env.lua")).unwrap();
+        assert!(env.contains("Nothing needed") && !env.contains("QT_QUICK_BACKEND"));
+        let txt = std::fs::read_to_string(t.path().join("etc/simurvan/machine.txt")).unwrap();
+        assert!(txt.contains("gpu\tcard1\ti915\t0x8086"), "{txt}");
+        assert!(
+            txt.contains("screen\teDP-1\t1920x1080\t310x170mm\tscale 1.25"),
+            "{txt}"
+        );
+    }
+
+    #[test]
+    fn vmware_gets_software_rendering() {
+        let t = tempfile::tempdir().unwrap();
+        fake_sys(
+            t.path(),
+            "card0",
+            "vmwgfx",
+            "0x15ad",
+            &[("Virtual-1", "connected", "1280x800\n", None)],
+        );
+        assert_eq!(detect(t.path()), ExitCode::SUCCESS);
+        let env = std::fs::read_to_string(t.path().join("etc/simurvan/env.lua")).unwrap();
+        assert!(env.contains("hl.env(\"QT_QUICK_BACKEND\", \"software\")"));
+        assert!(env.contains("hl.env(\"GSK_RENDERER\", \"cairo\")"));
+        assert!(env.contains("no_hardware_cursors = true"));
+        let lua = std::fs::read_to_string(t.path().join("etc/simurvan/monitors.lua")).unwrap();
+        assert!(
+            lua.contains("Virtual-1: 1280x800 px, size unknown") && !lua.contains("hl.monitor(")
+        );
+    }
+
+    #[test]
+    fn the_admins_file_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        fake_sys(t.path(), "card0", "vmwgfx", "0x15ad", &[]);
+        let p = t.path().join("etc/simurvan/env.lua");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "-- mine\n").unwrap();
+        assert_eq!(detect(t.path()), ExitCode::SUCCESS);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "-- mine\n");
+        // Ours is replaced when the machine changes.
+        let m = t.path().join("etc/simurvan/monitors.lua");
+        std::fs::write(&m, format!("{MARKER} old\n")).unwrap();
+        assert_eq!(detect(t.path()), ExitCode::SUCCESS);
+        assert!(
+            std::fs::read_to_string(&m)
+                .unwrap()
+                .contains("Machine layer")
+        );
+    }
+
+    #[test]
+    fn compute_is_named_never_installed() {
+        let g = |driver: &str, vendor: &str| Gpu {
+            card: "card0".into(),
+            driver: driver.into(),
+            vendor: vendor.into(),
+        };
+        assert_eq!(compute(&[g("i915", "0x8086")]), Vec::<&str>::new());
+        assert!(compute(&[g("nouveau", "0x10de")])[0].starts_with("nvidia"));
+        assert!(compute(&[g("amdgpu", "0x1002")])[0].starts_with("amd"));
+    }
+
+    #[test]
+    fn plan_from_hyprctl() {
+        let t = tempfile::tempdir().unwrap();
+        fake_sys(
+            t.path(),
+            "card0",
+            "virtio-pci",
+            "0x1af4",
+            &[(
+                "Virtual-1",
+                "connected",
+                "2560x1440\n",
+                Some(edid((60, 34), (0, 0))),
+            )],
+        );
+        let json = r#"[
+          {"id":0,"name":"DP-1","width":3840,"height":2160,"physicalWidth":600,"physicalHeight":340,"scale":1.00,"disabled":false},
+          {"id":1,"name":"eDP-1","width":1920,"height":1080,"physicalWidth":309,"physicalHeight":174,"scale":1.25,"disabled":false},
+          {"id":2,"name":"Virtual-1","width":3840,"height":2160,"physicalWidth":0,"physicalHeight":0,"scale":1.00,"disabled":false},
+          {"id":3,"name":"HDMI-A-1","width":1920,"height":1080,"physicalWidth":0,"physicalHeight":0,"scale":1.00,"disabled":false},
+          {"id":4,"name":"DP-2","width":3840,"height":2160,"physicalWidth":600,"physicalHeight":340,"scale":1.00,"disabled":true}
+        ]"#;
+        let m: Vec<HyprMonitor> = serde_json::from_str(json).unwrap();
+        let p = plan(&m, &t.path().join("sys"));
+        // DP-1 changes, eDP-1 is already right, Virtual-1 gets its size
+        // from sysfs, HDMI-A-1 has none, DP-2 is off.
+        assert_eq!(
+            p,
+            vec![("DP-1".to_owned(), 180), ("Virtual-1".to_owned(), 180)]
+        );
+        assert_eq!(
+            eval_rule("DP-1", 180),
+            "hl.monitor({ output = \"DP-1\", mode = \"preferred\", position = \"auto\", scale = 1.5 })"
+        );
+    }
+}

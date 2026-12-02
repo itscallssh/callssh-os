@@ -26,7 +26,7 @@
 | `simurvan power-profile <power-saver\|balanced\|performance>` | Unreleased | yes |
 | `simurvan dnd <on\|off>`, `simurvan night-light <on\|off>` | Unreleased | yes |
 | `simurvan project list [--file F]` | Unreleased | never; JSON, `~/` expanded |
-| `simurvan update [--dry-run] [-y] [--file F]` | Unreleased | yes, between a snapper pre/post pair; undone automatically on failure; needs root (not for `--dry-run`) |
+| `simurvan update [--dry-run] [-y] [--file F] [--add PKG...]` | Unreleased | yes, between a snapper pre/post pair; undone automatically on failure; needs root (not for `--dry-run`). `--add` installs the named packages on the machine's current Arch snapshot and upgrades nothing else; refused while an installed package has an upgrade |
 | `simurvan rollback N`, `simurvan rollback --list` | Unreleased | yes, from the next boot; the current root is kept; needs root |
 | `simurvan apply [--dry-run]` | phase 2 | yes, snapshotted |
 

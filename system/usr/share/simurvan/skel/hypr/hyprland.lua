@@ -1,9 +1,10 @@
 -- Simurvan: your Hyprland config.
 --
--- The system part is read-only and verified by `simurvan doctor`; it holds
--- the keys, the session and the defaults. Your colors come next, generated
--- from your theme. Your own changes go in ~/.config/hypr/user.lua, which
--- is loaded last, so anything there wins. Hyprland reloads on save.
+-- The system part is read-only and verified by `simurvan doctor`; it loads
+-- every section (monitors, env, input, look, apps, autostart, rules, keys)
+-- from three layers: Simurvan's, the machine's (/etc/simurvan) and yours
+-- (~/.config/simurvan/<section>.lua). Your colors come next, generated
+-- from your theme, then ~/.config/hypr/user.lua. Hyprland reloads on save.
 
 require("/usr/share/simurvan/hypr/simurvan")
 

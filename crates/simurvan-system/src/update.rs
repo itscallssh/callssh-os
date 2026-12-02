@@ -28,7 +28,7 @@ use crate::{Error, Exec, Machine, boot, fallback, layout, snapper};
 use std::path::PathBuf;
 
 /// What the user asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     /// Show what would be upgraded; change nothing.
     pub dry_run: bool,
@@ -38,6 +38,13 @@ pub struct Options {
     pub snapshot: bool,
     /// `update.keep_snapshots` from system.toml.
     pub keep_snapshots: u32,
+    /// Packages to install, inside the same snapshot pair, health check and
+    /// trial boot as an upgrade (`simurvan update --add`). With packages
+    /// named, nothing else is upgraded and the machine stays on its Arch
+    /// snapshot; the update is refused when an installed package has an
+    /// upgrade in those databases, since installing beside it would be a
+    /// partial upgrade.
+    pub add: Vec<String>,
 }
 
 /// How an update ended.
@@ -113,7 +120,7 @@ pub const MIN_FREE_BYTES: u64 = 1 << 30;
 /// is wrong, or there is too little free space. Fails after pacman only when
 /// the automatic undo fails too; the journal then makes the next boot try
 /// again, and the message names the snapshot to roll back to.
-pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
+pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
     if opts.dry_run {
         if opts.snapshot {
             layout::check(m)?;
@@ -126,15 +133,13 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     let _lock = lock(m)?;
     ready(m)?;
 
-    let mut pacman_args = vec!["-Su"];
-    if opts.yes {
-        pacman_args.push("--noconfirm");
-    }
+    let transaction = transaction(opts);
+    let pacman_args: Vec<&str> = transaction.iter().map(String::as_str).collect();
 
     if !opts.snapshot {
-        sync_databases(m)?;
-        download(m)?;
-        let installs = incoming(m)?;
+        sync_for(m, &opts.add)?;
+        download(m, &opts.add)?;
+        let installs = incoming(m, &opts.add)?;
         return unprotected(m, &pacman_args, &installs);
     }
 
@@ -152,15 +157,15 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: Options) -> Result<Outcome, Error> {
     // be reached, or is half way through publishing (database and signature
     // from different moments), stops the update here, with nothing to undo.
     // Then -Su upgrades from exactly these databases.
-    sync_databases(m)?;
+    sync_for(m, &opts.add)?;
     // Every package before the snapshot: a download that fails (a cache
     // without a signature and the archive down too) stops here, with no
     // snapshot to clean up and nothing changed (ADR 0019).
-    download(m)?;
+    download(m, &opts.add)?;
     // What the transaction installs, while nothing has changed yet: a kept
     // kernel directory of a release that comes back is moved out of
     // pacman's way just before it runs (modules::stash_for).
-    let installs = incoming(m)?;
+    let installs = incoming(m, &opts.add)?;
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
     let desktop = present_desktop(m);
@@ -324,16 +329,77 @@ fn sync_once<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
 /// Downloads a transaction's packages first, from the package caches and,
 /// if one fails (a signature missing on a live mirror), again from the
 /// archive alone (ADR 0019). Shipped by the simurvan package.
-pub const PACMAN_FETCH: &str = "/usr/lib/simurvan/pacman-fetch";
+pub const PACMAN_FETCH: &str = "/usr/share/simurvan/bin/pacman-fetch";
 
 /// Download what `pacman -Su` will install, before anything changes. A
 /// system without pacman-fetch (a simurvan older than ADR 0019) skips this
 /// and lets pacman download, as before.
-fn download<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+/// pacman's sync arguments for the transaction: `-Su` for an upgrade,
+/// `-S --needed PKG...` for packages added on the current snapshot.
+fn transaction(opts: &Options) -> Vec<String> {
+    let mut args: Vec<String> = if opts.add.is_empty() {
+        vec!["-Su".into()]
+    } else {
+        ["-S", "--needed"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(opts.add.iter().cloned())
+            .collect()
+    };
+    if opts.yes {
+        args.push("--noconfirm".into());
+    }
+    args
+}
+
+/// The transaction's arguments without `-S`, for `pacman-fetch` and
+/// `pacman -Sp`: `-u`, or `--needed PKG...`.
+fn targets(add: &[String]) -> Vec<&str> {
+    if add.is_empty() {
+        vec!["-u"]
+    } else {
+        std::iter::once("--needed")
+            .chain(add.iter().map(String::as_str))
+            .collect()
+    }
+}
+
+/// Sync before the transaction. An upgrade may move the machine to a newer
+/// Arch snapshot ([`sync_databases`]); packages added on their own keep it
+/// where it is, and only when nothing installed is behind those databases.
+///
+/// # Errors
+///
+/// Fails when the databases cannot be synced, or when an installed package
+/// has an upgrade and packages were named to add; nothing is changed then.
+fn sync_for<E: Exec>(m: &Machine<E>, add: &[String]) -> Result<(), Error> {
+    if add.is_empty() {
+        return sync_databases(m);
+    }
+    sync_once(m)?;
+    // pacman -Qu exits 1 when nothing has an upgrade.
+    let behind = m.exec.output("pacman", &["-Qqu"]).unwrap_or_default();
+    let behind: Vec<&str> = behind
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if behind.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Busy(format!(
+        "{} installed package(s) have upgrades ({}); installing {} now would be a partial upgrade. Run `sudo simurvan update` first",
+        behind.len(),
+        behind.join(" "),
+        add.join(" ")
+    )))
+}
+
+fn download<E: Exec>(m: &Machine<E>, add: &[String]) -> Result<(), Error> {
     if !m.path(PACMAN_FETCH).exists() {
         return Ok(());
     }
-    let code = m.exec.live(PACMAN_FETCH, &["-u"])?;
+    let code = m.exec.live(PACMAN_FETCH, &targets(add))?;
     if code != 0 {
         return Err(Error::Failed {
             program: PACMAN_FETCH.into(),
@@ -354,13 +420,19 @@ fn download<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
 ///
 /// Fails when pacman cannot say what it will install; nothing has been
 /// changed then.
-fn incoming<E: Exec>(m: &Machine<E>) -> Result<Vec<(String, PathBuf)>, Error> {
+fn incoming<E: Exec>(m: &Machine<E>, add: &[String]) -> Result<Vec<(String, PathBuf)>, Error> {
     if !crate::modules::any_kept(m) {
         return Ok(Vec::new());
     }
-    let list = m
-        .exec
-        .output("pacman", &["-Sup", "--print-format", "%n %l"])?;
+    let mut args = if add.is_empty() {
+        vec!["-Sup"]
+    } else {
+        let mut print = vec!["-Sp"];
+        print.extend(targets(add));
+        print
+    };
+    args.extend(["--print-format", "%n %l"]);
+    let list = m.exec.output("pacman", &args)?;
     let caches: Vec<String> = m.exec.output("pacman-conf", &["CacheDir"]).map_or_else(
         |_| vec!["/var/cache/pacman/pkg/".to_owned()],
         |o| {
@@ -1310,6 +1382,7 @@ mod tests {
             yes: true,
             snapshot: true,
             keep_snapshots: 10,
+            add: Vec::new(),
         }
     }
 
@@ -1360,7 +1433,7 @@ mod tests {
         .out(PRUNE[1], "");
         let m = machine(r, s);
         assert_eq!(
-            run(&m, opts()).ok(),
+            run(&m, &opts()).ok(),
             Some(Outcome::Updated {
                 pre: 10,
                 post: 11,
@@ -1374,6 +1447,86 @@ mod tests {
             "k6.18"
         );
         assert_eq!(phase(r), "finished");
+    }
+
+    fn chromium() -> Options {
+        Options {
+            add: vec!["chromium".into()],
+            ..opts()
+        }
+    }
+
+    #[test]
+    fn added_packages_install_inside_the_snapshot_pair_on_the_same_snapshot() {
+        // No newer Arch snapshot is installed and nothing else is upgraded:
+        // only the named package, inside the pair, with the health check.
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = healthy(
+            healthy(
+                Script::default()
+                    .out(DF, "Avail\n53687091200\n")
+                    .out(SYNC, "")
+                    .code("pacman -Qqu", 1),
+                &[],
+            )
+            .out(PRE, "20\n")
+            .code(
+                "env SNAP_PAC_SKIP=y pacman -S --needed chromium --noconfirm",
+                0,
+            )
+            .out(&post(20), "21\n")
+            .out(
+                "snapper --no-dbus -c root status 20..21",
+                "+..... /usr/bin/chromium\n",
+            ),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        assert_eq!(
+            run(&m, &chromium()).ok(),
+            Some(Outcome::Updated {
+                pre: 20,
+                post: 21,
+                reboot: false,
+                warnings: vec![]
+            })
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn added_packages_are_refused_while_an_installed_one_is_behind() {
+        // Installing beside an outdated package is a partial upgrade: refused
+        // before any snapshot, with nothing changed.
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        let s = Script::default()
+            .out(DF, "Avail\n53687091200\n")
+            .out(SYNC, "")
+            .out("pacman -Qqu", "linux\nmesa\n");
+        let m = machine(r, s);
+        let refused = run(&m, &chromium());
+        assert!(
+            matches!(&refused, Err(Error::Busy(why)) if why.contains("partial upgrade") && why.contains("linux mesa")),
+            "{refused:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(!r.join("var/lib/simurvan/update/journal").exists());
+    }
+
+    #[test]
+    fn the_transaction_is_an_upgrade_or_the_named_packages() {
+        assert_eq!(transaction(&opts()), ["-Su", "--noconfirm"]);
+        assert_eq!(
+            transaction(&chromium()),
+            ["-S", "--needed", "chromium", "--noconfirm"]
+        );
+        assert_eq!(targets(&[]), ["-u"]);
+        assert_eq!(targets(&["chromium".to_owned()]), ["--needed", "chromium"]);
     }
 
     #[test]
@@ -1393,7 +1546,7 @@ mod tests {
             .out(&post(12), "13\n")
             .out("snapper --no-dbus -c root status 12..13", "");
         let m = machine(&r, s);
-        assert!(matches!(run(&m, opts()), Ok(Outcome::Unchanged { .. })));
+        assert!(matches!(run(&m, &opts()), Ok(Outcome::Unchanged { .. })));
         let at_pacman = Entry::parse(&seen.borrow()).ok().map(|e| e.phase);
         assert_eq!(at_pacman, Some(Phase::Pacman { pre: 12 }));
     }
@@ -1418,7 +1571,7 @@ mod tests {
         );
         let m = machine(&r, s);
         assert_eq!(
-            run(&m, opts()).ok(),
+            run(&m, &opts()).ok(),
             Some(Outcome::Undone {
                 pre: 20,
                 post: Some(21),
@@ -1450,7 +1603,7 @@ mod tests {
             &[],
         );
         let m = machine(&r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Ok(Outcome::Undone { pre: 22, post: None, reasons })
                 if reasons[0].contains("post-update snapshot")),
@@ -1474,7 +1627,7 @@ mod tests {
         .out(PRUNE[0], "")
         .out(PRUNE[1], "");
         let m = machine(r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Ok(Outcome::Updated { pre: 24, warnings, .. })
                 if warnings[0].contains("could not compare")),
@@ -1515,7 +1668,7 @@ mod tests {
             .out(&cp, "");
         let s = healthy(s, &["Hyprland"]);
         let m = machine(r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Ok(Outcome::Undone { pre: 30, reasons, .. }) if reasons[0].contains("Hyprland does not start")),
             "{got:?}"
@@ -1558,7 +1711,7 @@ mod tests {
             );
         let s = healthy(s, &["qs"]);
         let m = machine(&r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Ok(Outcome::Undone { pre: 32, reasons, .. }) if reasons == &["qs is missing (/usr/bin/qs)"]),
             "{got:?}"
@@ -1581,7 +1734,7 @@ mod tests {
         .out(PRUNE[0], "")
         .out(PRUNE[1], "");
         let m = machine(r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Ok(Outcome::Updated { pre: 34, warnings, .. })
                 if warnings == &["already before the update: /etc/passwd is missing or has no root user"]),
@@ -1600,14 +1753,14 @@ mod tests {
             .out("snapper --no-dbus -c root status 40..41", "c..... /usr\n")
             .fail("snapper --no-dbus -c root undochange 40..41", "boom");
         let m = machine(r, s);
-        let got = run(&m, opts());
+        let got = run(&m, &opts());
         assert!(
             matches!(&got, Err(Error::Invalid(msg)) if msg.contains("sudo simurvan rollback 40") && msg.contains("next boot")),
             "{got:?}"
         );
         assert_eq!(phase(r), "undoing");
         // And a new update refuses until it is recovered.
-        let again = run(&machine(r, Script::default()), opts());
+        let again = run(&machine(r, Script::default()), &opts());
         assert!(
             matches!(&again, Err(Error::Busy(msg)) if msg.contains("--recover")),
             "{again:?}"
@@ -1627,7 +1780,7 @@ mod tests {
             ..opts()
         };
         assert_eq!(
-            run(&m, o).ok(),
+            run(&m, &o).ok(),
             Some(Outcome::Unchanged {
                 pre: 50,
                 post: 51,
@@ -1649,7 +1802,7 @@ mod tests {
         )
         .fail(PRE, "No space left on device");
         let m = machine(t.path(), s);
-        assert!(run(&m, opts()).is_err());
+        assert!(run(&m, &opts()).is_err());
         assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
         assert_eq!(phase(t.path()), "finished");
     }
@@ -1660,7 +1813,7 @@ mod tests {
         let r = t.path();
         let refused = |e: fn(&Error) -> bool| {
             let m = machine(r, Script::default());
-            let got = run(&m, opts());
+            let got = run(&m, &opts());
             assert!(got.as_ref().is_err_and(e), "{got:?}");
             assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
         };
@@ -1691,7 +1844,7 @@ mod tests {
         write(r, "etc/snapper/configs/root", "SUBVOLUME=\"/\"\n");
 
         let m = machine(r, Script::default().out(DF, "Avail\n104857600\n"));
-        assert!(matches!(run(&m, opts()), Err(Error::NoSpace(_))));
+        assert!(matches!(run(&m, &opts()), Err(Error::NoSpace(_))));
         assert!(m.exec.done());
     }
 
@@ -1705,7 +1858,7 @@ mod tests {
             .code(SYNC, 1)
             .code(SYNC, 1);
         let m = machine(root, script);
-        let e = run(&m, opts());
+        let e = run(&m, &opts());
         assert!(
             matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
             "{e:?}"
@@ -1716,14 +1869,18 @@ mod tests {
         assert!(!root.join("var/lib/simurvan/update/journal").exists());
     }
 
-    const FETCH: &str = "/usr/lib/simurvan/pacman-fetch -u";
+    const FETCH: &str = "/usr/share/simurvan/bin/pacman-fetch -u";
 
     #[test]
     fn packages_are_downloaded_first_when_pacman_fetch_is_there() {
         let Some(tmp) = setup() else { return };
-        write(tmp.path(), "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        write(
+            tmp.path(),
+            "usr/share/simurvan/bin/pacman-fetch",
+            "#!/bin/sh\n",
+        );
         let m = machine(tmp.path(), Script::default().code(FETCH, 0));
-        assert!(download(&m).is_ok());
+        assert!(download(&m, &[]).is_ok());
         assert!(m.exec.done(), "{:?}", m.exec.seen());
     }
 
@@ -1731,7 +1888,7 @@ mod tests {
     fn without_pacman_fetch_pacman_downloads_as_before() {
         let Some(tmp) = setup() else { return };
         let m = machine(tmp.path(), Script::default());
-        assert!(download(&m).is_ok());
+        assert!(download(&m, &[]).is_ok());
         assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
     }
 
@@ -1739,14 +1896,14 @@ mod tests {
     fn a_failed_download_stops_the_update_before_the_snapshot() {
         let Some(tmp) = setup() else { return };
         let root = tmp.path();
-        write(root, "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        write(root, "usr/share/simurvan/bin/pacman-fetch", "#!/bin/sh\n");
         let script = Script::default()
             .out(DF, "Avail\n53687091200\n")
             .out(SYNC, "")
             .fail(QSNAP, "error: package 'simurvan-snapshot' was not found")
             .code(FETCH, 1);
         let m = machine(root, script);
-        let e = run(&m, opts());
+        let e = run(&m, &opts());
         assert!(
             matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
             "{e:?}"
@@ -1837,7 +1994,7 @@ mod tests {
         .out(PRE, "7\n");
         let m = machine(root, script);
         // It got past the sync to the pre snapshot (the script ends there).
-        let _ = run(&m, opts());
+        let _ = run(&m, &opts());
         assert!(
             m.exec.seen().iter().any(|c| c.starts_with("snapper")),
             "{:?}",
@@ -1852,7 +2009,7 @@ mod tests {
         let m = machine(t.path(), Script::default());
         let held = lock(&m);
         assert!(held.is_ok());
-        assert!(matches!(run(&m, opts()), Err(Error::Busy(_))));
+        assert!(matches!(run(&m, &opts()), Err(Error::Busy(_))));
         assert!(matches!(recover(&m), Err(Error::Busy(_))));
     }
 
@@ -1873,13 +2030,13 @@ mod tests {
             ..opts()
         };
         assert_eq!(
-            run(&m, dry).ok(),
+            run(&m, &dry).ok(),
             Some(Outcome::Pending(vec![
                 "linux 6.17.0 -> 6.18.0".into(),
                 "mesa 25.2 -> 25.3".into()
             ]))
         );
-        assert_eq!(run(&m, dry).ok(), Some(Outcome::UpToDate));
+        assert_eq!(run(&m, &dry).ok(), Some(Outcome::UpToDate));
     }
 
     // Recovery: one test per journal phase a crash can leave behind.
@@ -2270,7 +2427,7 @@ mod tests {
         .out(DISARM, "");
         let m = machine(&r, s);
         assert!(matches!(
-            run(&m, opts()),
+            run(&m, &opts()),
             Ok(Outcome::Updated { pre: 70, .. })
         ));
         assert!(m.exec.done(), "{:?}", m.exec.seen());
@@ -2296,7 +2453,7 @@ mod tests {
         with_entry(r);
         let s = begin(&[], 72).fail(ARM, "Failed to write EFI variable");
         let m = machine(r, s);
-        assert!(run(&m, opts()).is_err());
+        assert!(run(&m, &opts()).is_err());
         assert!(m.exec.done(), "pacman must not run: {:?}", m.exec.seen());
         assert!(!fallback::is_armed(&m));
         assert_eq!(phase(r), "finished");
@@ -2315,7 +2472,7 @@ mod tests {
             .out("snapper --no-dbus -c root status 74..75", "c..... /usr\n")
             .fail("snapper --no-dbus -c root undochange 74..75", "boom");
         let m = machine(r, s);
-        assert!(run(&m, opts()).is_err());
+        assert!(run(&m, &opts()).is_err());
         assert!(fallback::is_armed(&m));
         assert_eq!(phase(r), "undoing");
     }

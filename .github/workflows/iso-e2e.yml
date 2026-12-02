@@ -45,7 +45,9 @@ jobs:
       # The ISO is built from Simurvan's Arch snapshot (ADR 0012), so the
       # Quickshell built here links the Qt installed systems have (ADR 0015).
       - run: bash packaging/use-snapshot.sh
-      - run: pacman -S --noconfirm --needed archiso base-devel rust git file libarchive
+      # Through pacman-fetch (ADR 0019): a live mirror missing a signature
+      # (openssl-3 on 2026-12-02) falls back to the archive.
+      - run: bash packaging/pacman-fetch.sh --needed archiso base-devel rust git file libarchive && pacman -S --noconfirm --needed archiso base-devel rust git file libarchive
       - run: bash iso/build.sh --out out
       - uses: actions/upload-artifact@v4
         with:

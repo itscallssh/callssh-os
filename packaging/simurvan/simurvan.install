@@ -12,6 +12,14 @@ post_install() {
     # The console's font for the screen (packaging/console-font).
     systemctl enable --quiet simurvan-console-font.service 2>/dev/null ||
         echo "simurvan: enable simurvan-console-font.service by hand"
+    # The machine layer, /etc/simurvan (ADR 0028): written now when the
+    # package can see the machine, and at every boot.
+    systemctl enable --quiet simurvan-machine.service 2>/dev/null ||
+        echo "simurvan: enable simurvan-machine.service by hand"
+    if [ -d /sys/class/drm ]; then
+        simurvan machine detect >/dev/null 2>&1 ||
+            echo "simurvan: \`simurvan machine detect\` failed; it runs again at boot"
+    fi
     repo_section
 }
 
@@ -22,7 +30,7 @@ post_install() {
 repo_section() {
     [ -f /etc/pacman.conf ] || return 0
     grep -q '^\[simurvan\]' /etc/pacman.conf || return 0
-    bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf ||
+    bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf ||
         echo "simurvan: could not update the [simurvan] section of /etc/pacman.conf"
 }
 
@@ -31,5 +39,5 @@ post_upgrade() {
 }
 
 pre_remove() {
-    systemctl disable --quiet simurvan-update-recover.service simurvan-boot-check.service simurvan-console-font.service 2>/dev/null || true
+    systemctl disable --quiet simurvan-update-recover.service simurvan-boot-check.service simurvan-console-font.service simurvan-machine.service 2>/dev/null || true
 }

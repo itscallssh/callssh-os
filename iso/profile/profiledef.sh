@@ -30,5 +30,5 @@ file_permissions=(
   ["/usr/local/bin/simurvan-installer"]="0:0:755"
   ["/usr/local/lib/simurvan/live-identity"]="0:0:755"
   ["/usr/local/lib/simurvan/netcheck"]="0:0:755"
-  ["/usr/lib/simurvan/console-font"]="0:0:755"
+  ["/usr/share/simurvan/bin/console-font"]="0:0:755"
 )

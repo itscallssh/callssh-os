@@ -74,6 +74,27 @@ migrate() { # the move, checked up to the restart
         pass "$1: Limine's entries have systemd-boot's command line" || fail "$1: cmdline" "$(cat /boot/limine/limine.conf)"
 }
 
+# simurvan-apps-online installs Chromium through simurvan update at boot;
+# the test's own updates start only once it is done, so the two never meet
+# at the update lock.
+apps_online_settled() {
+    local i
+    systemctl is-enabled --quiet simurvan-apps-online.service || return 0
+    for i in $(seq 1 900); do
+        # Ran and ended in this boot (it may not have started yet). A
+        # success disables the unit, and systemd then unloads it, which
+        # resets its exit timestamp to 0: disabled and inactive is done too.
+        if ! systemctl is-active --quiet simurvan-apps-online.service; then
+            [[ $(systemctl show -P ExecMainExitTimestampMonotonic simurvan-apps-online.service) != 0 ]] && return 0
+            systemctl is-enabled --quiet simurvan-apps-online.service || return 0
+        fi
+        ((i % 60)) || say "waiting for simurvan-apps-online ($i s)"
+        sleep 1
+    done
+    return 1
+}
+apps_online_settled || say "simurvan-apps-online still running after 900 s"
+
 case $stage in
 1)
     on_systemd_boot && pass "boot 1: started by systemd-boot ($(efivar LoaderInfo))" || fail "boot 1 loader" "$(efivar LoaderInfo)"

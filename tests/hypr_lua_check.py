@@ -8,7 +8,14 @@ generates from its source (tests/fixtures/hyprland-0.57.2-stubs.lua).
 
 It checks: every hl.config key exists, every hl.* and hl.dsp.* function
 exists, bind options and layer/monitor spec fields exist, no chord is
-bound twice, and the theme file `simurvan theme render hyprland` writes.
+bound twice, every event exists, and the theme file `simurvan theme
+render hyprland` writes.
+
+And the layers (ADR 0028 decision 2): every section loads system, then
+machine (/etc/simurvan, as `simurvan machine detect` and the installer
+write it), then user (~/.config/simurvan, as setup-user writes it), in
+that order; a later layer wins; a missing file is silent; a broken one is
+printed and the rest still loads.
 
 Usage: python3 tests/hypr_lua_check.py [path/to/simurvan]
 """
@@ -22,10 +29,18 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUBS = os.path.join(ROOT, "tests/fixtures/hyprland-0.57.2-stubs.lua")
-SYSTEM = os.path.join(ROOT, "system/usr/share/simurvan/hypr/simurvan.lua")
-USER_SKEL = os.path.join(ROOT, "system/usr/share/simurvan/skel/hypr/hyprland.lua")
+SHARE = os.path.join(ROOT, "system/usr/share/simurvan")
+SYSTEM = os.path.join(SHARE, "hypr/simurvan.lua")
+USER_SKEL = os.path.join(SHARE, "skel/hypr/hyprland.lua")
+USER_LAYER_SKEL = os.path.join(SHARE, "skel/simurvan")
 # The login screen's compositor (ADR 0014): checked the same way.
-GREETER = os.path.join(ROOT, "system/usr/share/simurvan/hypr/greeter.lua")
+GREETER = os.path.join(SHARE, "greeter/hyprland.lua")
+SECTIONS = ["monitors", "env", "input", "look", "apps", "autostart", "rules", "keys"]
+
+
+def parse_events(text):
+    m = re.search(r"^---@alias HL\.EventName\n((?:---\|.*\n)+)", text, re.M)
+    return set(re.findall(r'"([a-z_.]+)"', m.group(1))) if m else set()
 
 
 def parse_stubs(text):
@@ -59,6 +74,13 @@ for ns, names in pairs(spec.dsp) do dsp[ns] = set(names) end
 local bindopts = set(spec.bindopts)
 local layerspec = set(spec.layerspec)
 local monitorspec = set(spec.monitorspec)
+local events = set(spec.events)
+local prints = {}
+print = function(...)
+  local t = {}
+  for i = 1, select("#", ...) do t[#t + 1] = tostring(select(i, ...)) end
+  prints[#prints + 1] = table.concat(t, " ")
+end
 
 local function check_fields(what, t, allowed)
   for k in pairs(t) do
@@ -83,7 +105,7 @@ local function dispatcher(ns)
     __index = function(_, name)
       if dsp[ns .. "." .. name] then return dispatcher(ns .. "." .. name) end
       if not allowed[name] then err("unknown dispatcher hl.dsp." .. (ns == "root" and "" or ns:gsub("^root%.", "") .. ".") .. name) end
-      return function(...) return { __dispatcher = name } end
+      return function(a) return { __dispatcher = name, arg = a } end
     end,
   })
 end
@@ -96,7 +118,7 @@ hl = setmetatable({
     if type(chord) ~= "string" or chord == "" then err("hl.bind: empty chord") end
     local norm = chord:upper():gsub("%s+", "")
     if chords[norm] then err("hl.bind: '" .. chord .. "' is bound twice") end
-    chords[norm] = true
+    chords[norm] = (type(d) == "table" and type(d.arg) == "string") and d.arg or true
     if type(d) ~= "table" and type(d) ~= "function" then err("hl.bind '" .. chord .. "': not a dispatcher") end
     if opts then check_fields("hl.bind '" .. chord .. "' options", opts, bindopts) end
     return {}
@@ -112,7 +134,11 @@ hl = setmetatable({
   env = function(k, v)
     if type(k) ~= "string" or type(v) ~= "string" then err("hl.env: needs two strings") end
   end,
-  on = function(event, fn) starts[#starts + 1] = { event, fn } return {} end,
+  on = function(event, fn)
+    if not events[event] then err("hl.on: unknown event " .. tostring(event)) end
+    starts[#starts + 1] = { event, fn }
+    return {}
+  end,
   exec_cmd = function(cmd) if type(cmd) ~= "string" then err("hl.exec_cmd: not a string") end end,
   curve = function(name, t) if type(name) ~= "string" or type(t) ~= "table" then err("hl.curve: bad arguments") end end,
   animation = function(t)
@@ -133,18 +159,27 @@ for _, file in ipairs(FILES) do
     if not ok then err(file .. ": " .. tostring(e2)) end
   end
 end
+local monitor = { name = "eDP-1", width = 1920, height = 1080, physical_width = 309, physical_height = 174, scale = 1.25 }
 for _, s in ipairs(starts) do
-  if s[1] ~= "hyprland.start" then err("hl.on: unexpected event " .. s[1]) end
-  local ok, e = pcall(s[2])
+  local ok, e = pcall(s[2], monitor)
   if not ok then err("hl.on(" .. s[1] .. "): " .. tostring(e)) end
 end
+local layers = package.loaded["/usr/share/simurvan/hypr/layers"]
+if layers then
+  for _, l in ipairs(layers.log) do
+    io.write("LOG " .. l.section .. " " .. l.layer .. " " .. l.file .. " " .. l.state .. "\n")
+  end
+end
+for _, p in ipairs(prints) do io.write("PRINT " .. p .. "\n") end
+local b = chords[("SUPER + B"):upper():gsub("%s+", "")]
+io.write("BIND SUPER+B " .. tostring(b) .. "\n")
 
 local n = 0 for _ in pairs(chords) do n = n + 1 end
 if #errors > 0 then
   for _, e in ipairs(errors) do io.stderr:write("error: " .. e .. "\n") end
   os.exit(1)
 end
-print("ok: " .. #FILES .. " file(s), " .. n .. " binds")
+io.write("ok: " .. #FILES .. " file(s), " .. n .. " binds\n")
 """
 
 
@@ -159,7 +194,9 @@ def main():
         return 0
     simurvan = sys.argv[1] if len(sys.argv) > 1 else shutil.which("simurvan")
     with open(STUBS, encoding="utf-8") as f:
-        keys, classes = parse_stubs(f.read())
+        text = f.read()
+    keys, classes = parse_stubs(text)
+    events = parse_events(text)
     api = classes.get("HL.API", set())
     dsp = {
         "root": classes.get("HL.DspNamespace", set()),
@@ -179,9 +216,10 @@ def main():
         + ",bindopts=" + lua_list(classes.get("HL.BindOptions", set()) | {"mouse"})
         + ",layerspec=" + lua_list(classes.get("HL.LayerRuleSpec", set()))
         + ",monitorspec=" + lua_list(classes.get("HL.MonitorSpec", set()))
+        + ",events=" + lua_list(events)
         + "}"
     )
-    if len(keys) < 100 or not api:
+    if len(keys) < 100 or not api or "monitor.added" not in events:
         print("error: stubs did not parse", file=sys.stderr)
         return 1
 
@@ -197,16 +235,71 @@ def main():
                 files.append(theme)
         else:
             print("note: no simurvan binary; theme file not checked", file=sys.stderr)
+        root = os.path.join(tmp, "root")
+        machine = make_machine_layer(tmp, root, simurvan)
         mock = "local FILES = " + "{" + ",".join(json.dumps(f) for f in files) + "}\n"
         mock += MOCK.replace("SPEC", spec, 1)
         path = os.path.join(tmp, "check.lua")
         with open(path, "w", encoding="utf-8") as f:
             f.write(mock)
-        r = subprocess.run([lua, path], capture_output=True, text=True)
-        sys.stdout.write(r.stdout)
-        sys.stderr.write(r.stderr)
-        if r.returncode != 0:
-            return r.returncode
+
+        def run(home):
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "SIMURVAN_ROOT": root,
+                   "LUA_PATH": root + "?.lua"}
+            r = subprocess.run([lua, path], capture_output=True, text=True, env=env)
+            sys.stderr.write(r.stderr)
+            out = r.stdout.splitlines()
+            for line in out:
+                if line.startswith("ok:"):
+                    print(line)
+            return r.returncode, out
+
+        # 1. A fresh install: setup-user's stubs in the user layer.
+        home = os.path.join(tmp, "home")
+        shutil.copytree(USER_LAYER_SKEL, os.path.join(home, ".config/simurvan"))
+        rc, out = run(home)
+        if rc != 0:
+            return rc
+        want = expected_log(machine, {s: "loaded" for s in SECTIONS})
+        if not same_log(out, want, "fresh install"):
+            return 1
+        if any(l.startswith("PRINT ") for l in out):
+            print("error: a fresh install printed: " + "; ".join(l for l in out if l.startswith("PRINT ")), file=sys.stderr)
+            return 1
+        if "BIND SUPER+B /usr/share/simurvan/bin/open-app chromium" not in out:
+            print("error: SUPER+B does not open the apps section's browser", file=sys.stderr)
+            return 1
+
+        # 2. The user's own files: a later layer wins (apps before keys), a
+        # missing file is silent, a broken one is printed and the rest loads.
+        home2 = os.path.join(tmp, "home2")
+        u = os.path.join(home2, ".config/simurvan")
+        os.makedirs(u)
+        with open(os.path.join(u, "apps.lua"), "w", encoding="utf-8") as f:
+            f.write('simurvan.apps.browser = "firefox"\n')
+        with open(os.path.join(u, "look.lua"), "w", encoding="utf-8") as f:
+            f.write('error("boom")\n')
+        with open(os.path.join(u, "rules.lua"), "w", encoding="utf-8") as f:
+            f.write("hl.window_rule({ name = \n")
+        rc, out = run(home2)
+        if rc != 0:
+            return rc
+        states = {s: "missing" for s in SECTIONS}
+        states.update(apps="loaded", look="broken", rules="broken")
+        if not same_log(out, expected_log(machine, states), "the user's own files"):
+            return 1
+        printed = [l for l in out if l.startswith("PRINT ")]
+        for name in ("look", "rules"):
+            if not any(f"/.config/simurvan/{name}.lua" in l for l in printed):
+                print(f"error: a broken user {name}.lua was not printed: {printed}", file=sys.stderr)
+                return 1
+        if len(printed) != 2:
+            print(f"error: only the two broken files should print: {printed}", file=sys.stderr)
+            return 1
+        if "BIND SUPER+B /usr/share/simurvan/bin/open-app firefox" not in out:
+            print("error: the user's apps.lua did not win over the system's", file=sys.stderr)
+            return 1
+        print("ok: layers load system, machine, user in order; later wins; missing silent; broken printed")
 
         # The user's entry file must require the system part and stay
         # tolerant of a missing user.lua.
@@ -216,10 +309,85 @@ def main():
             if needle not in user:
                 print(f"error: {USER_SKEL} lacks {needle}", file=sys.stderr)
                 return 1
-        r = subprocess.run(["luac5.4" if shutil.which("luac5.4") else "luac", "-p", USER_SKEL])
-        if r.returncode != 0:
-            return r.returncode
+        luac = "luac5.4" if shutil.which("luac5.4") else "luac"
+        for f in [USER_SKEL] + [os.path.join(USER_LAYER_SKEL, n) for n in sorted(os.listdir(USER_LAYER_SKEL)) if n.endswith(".lua")]:
+            r = subprocess.run([luac, "-p", "-o", os.devnull, f])
+            if r.returncode != 0:
+                return r.returncode
     return 0
+
+
+def make_machine_layer(tmp, root, simurvan):
+    """A root whose /usr/share/simurvan is the checkout's and whose
+    /etc/simurvan is what the installer and `simurvan machine detect` write
+    on a VMware machine with a 14" laptop panel. Returns which machine files
+    exist."""
+    os.makedirs(os.path.join(root, "usr/share"))
+    os.symlink(SHARE, os.path.join(root, "usr/share/simurvan"))
+    etc = os.path.join(root, "etc/simurvan")
+    os.makedirs(etc)
+    with open(os.path.join(etc, "keyboard.lua"), "w", encoding="utf-8") as f:
+        f.write('hl.config({\n    input = {\n        kb_layout = "de,ir",\n    },\n})\n')
+    if simurvan:
+        sysd = os.path.join(root, "sys/class/drm")
+        dev = os.path.join(sysd, "card0/device")
+        os.makedirs(dev)
+        drv = os.path.join(root, "sys/bus/pci/drivers/vmwgfx")
+        os.makedirs(drv)
+        os.symlink(drv, os.path.join(dev, "driver"))
+        with open(os.path.join(dev, "vendor"), "w") as f:
+            f.write("0x15ad\n")
+        conn = os.path.join(sysd, "card0-eDP-1")
+        os.makedirs(conn)
+        with open(os.path.join(conn, "status"), "w") as f:
+            f.write("connected\n")
+        with open(os.path.join(conn, "modes"), "w") as f:
+            f.write("1920x1080\n")
+        edid = bytearray(128)
+        edid[:8] = bytes([0, 255, 255, 255, 255, 255, 255, 0])
+        edid[21], edid[22] = 31, 17
+        with open(os.path.join(conn, "edid"), "wb") as f:
+            f.write(edid)
+        subprocess.run([simurvan, "machine", "detect", "--root", root], check=True, capture_output=True)
+        for name, needle in (("monitors.lua", 'output = "eDP-1"'), ("env.lua", "QT_QUICK_BACKEND")):
+            with open(os.path.join(etc, name), encoding="utf-8") as f:
+                if needle not in f.read():
+                    raise SystemExit(f"error: machine detect wrote no {needle} in {name}")
+    else:
+        print("note: no simurvan binary; the machine layer has only keyboard.lua", file=sys.stderr)
+    return {n[:-4] for n in os.listdir(etc) if n.endswith(".lua")}
+
+
+def expected_log(machine, user_states):
+    """The load order: every desktop section, system then machine (the
+    installer's keyboard first in input) then user; then the login screen's
+    machine sections."""
+    def m(file):
+        return "loaded" if file in machine else "missing"
+
+    log = []
+    for s in SECTIONS:
+        log.append(f"LOG {s} system {s} loaded")
+        if s == "input":
+            log.append(f"LOG input machine keyboard {m('keyboard')}")
+        log.append(f"LOG {s} machine {s} {m(s)}")
+        log.append(f"LOG {s} user {s} {user_states[s]}")
+    log.append(f"LOG monitors machine monitors {m('monitors')}")
+    log.append(f"LOG env machine env {m('env')}")
+    log.append(f"LOG input machine keyboard {m('keyboard')}")
+    log.append(f"LOG input machine input {m('input')}")
+    return log
+
+
+def same_log(out, want, what):
+    got = [l for l in out if l.startswith("LOG ")]
+    if got != want:
+        print(f"error: layer order ({what}):", file=sys.stderr)
+        for g, w in zip(got + [""] * len(want), want + [""] * len(got)):
+            mark = "  " if g == w else "! "
+            print(f"  {mark}got {g!r:48} want {w!r}", file=sys.stderr)
+        return False
+    return True
 
 
 if __name__ == "__main__":

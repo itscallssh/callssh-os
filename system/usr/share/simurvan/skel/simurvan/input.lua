@@ -1,0 +1,4 @@
+-- Your keyboard, mouse and touchpad. Loaded after Simurvan's and the
+-- keyboard chosen at install (/etc/simurvan/keyboard.lua). Example:
+--
+-- hl.config({ input = { repeat_rate = 50, touchpad = { natural_scroll = false } } })

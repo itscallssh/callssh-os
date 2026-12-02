@@ -141,14 +141,14 @@ fn check_aarch64(host: &Host, conf: &str, now_days: i64) -> CheckResult {
         return warn(
             ID,
             "the aarch64 base is not read from the pinned copy's lists",
-            "let simurvan set them again: sudo bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf",
+            "let simurvan set them again: sudo bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf",
         );
     }
     if !official_includes(conf).is_empty() {
         return warn(
             ID,
             "an Arch repository is on next to the pinned aarch64 copy: a partial upgrade",
-            "let simurvan set them again: sudo bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf",
+            "let simurvan set them again: sudo bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf",
         );
     }
     let Some(date) = host.read(A64_LISTS[0]).as_deref().and_then(copy_date) else {
@@ -191,7 +191,7 @@ pub(crate) fn check(host: &Host, now_days: i64) -> CheckResult {
         return warn(
             ID,
             "Arch's repositories are read from live mirrors, not the tested snapshot",
-            "let simurvan set them again: sudo bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf",
+            "let simurvan set them again: sudo bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf",
         );
     }
     let Some(date) = list.as_deref().and_then(snapshot_date) else {

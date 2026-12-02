@@ -111,8 +111,8 @@ impl Level {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub level: Level,
-    /// `firmware`, `secure boot`, `gpu`, `wifi`, `bluetooth`, `memory`, or
-    /// `disk /dev/…`.
+    /// `firmware`, `secure boot`, `gpu`, `gpu compute`, `wifi`,
+    /// `bluetooth`, `memory`, or `disk /dev/…`.
     pub what: String,
     /// What was found, in words.
     pub found: String,
@@ -540,6 +540,11 @@ pub fn report(root: &Path, x: &Extra) -> Report {
                 format!("virtual GPU (virtio), driver {d}"),
                 String::new(),
             ),
+            (0x15ad, Some("vmwgfx")) => (
+                Level::Note,
+                "VMware's virtual GPU, driver vmwgfx".into(),
+                "the login screen and the shell draw in software here (ADR 0028); virtio-gpu with 3D is faster".into(),
+            ),
             (0x1234 | 0x15ad | 0x80ee | 0x1b36, _) => (
                 Level::Note,
                 format!("virtual GPU without 3D ({name})"),
@@ -557,6 +562,26 @@ pub fn report(root: &Path, x: &Extra) -> Report {
             ),
         };
         r.push(level, "gpu", found, &todo);
+    }
+    // GPU compute for machine learning (ADR 0028): never installed by
+    // default, named here so the owner knows what the machine can run.
+    if let Some(g) = gpus.iter().find(|g| g.vendor == 0x10de) {
+        r.push(
+            Level::Note,
+            "gpu compute",
+            format!("CUDA possible on {}", label.of(g.vendor, g.device)),
+            "not installed: CUDA needs NVIDIA's own driver, which Simurvan does not ship yet (ADR 0005)",
+        );
+    } else if let Some(g) = gpus
+        .iter()
+        .find(|g| g.vendor == 0x1002 && g.driver.as_deref() == Some("amdgpu"))
+    {
+        r.push(
+            Level::Note,
+            "gpu compute",
+            format!("ROCm possible on {}", label.of(g.vendor, g.device)),
+            "not installed: after the install, sudo pacman -S rocm-hip-runtime",
+        );
     }
 
     // Wi-Fi: PCI wireless controllers, and any wireless interface (USB).
@@ -935,6 +960,14 @@ C 00  Unclassified device
         assert!(gpus[0].found.contains("Iris Xe") && gpus[0].found.contains("i915"));
         assert_eq!(gpus[1].level, Level::Note);
         assert!(gpus[1].found.contains("RTX 3060") && gpus[1].todo.contains("other GPU"));
+        // ADR 0028: CUDA is named, never installed by default.
+        let c = line(&r, "gpu compute");
+        assert_eq!(c.level, Level::Note);
+        assert!(
+            c.found.contains("CUDA possible on") && c.found.contains("RTX 3060"),
+            "{c:?}"
+        );
+        assert!(c.todo.starts_with("not installed"));
         let w = line(&r, "wifi");
         assert_eq!(w.level, Level::Note);
         assert!(w.found.contains("AX201") && w.found.contains("iwlwifi-QuZ-a0-hr-b0-77.ucode"));
@@ -950,6 +983,11 @@ C 00  Unclassified device
             return;
         };
         assert!(line(&r, "gpu").found.contains("Radeon 680M"));
+        assert!(
+            line(&r, "gpu compute")
+                .found
+                .starts_with("ROCm possible on")
+        );
         assert_eq!(line(&r, "secure boot").level, Level::Stop);
         assert_eq!(r.blockers().len(), 1);
         let why = r.stops_install_to("/dev/nvme0n1").unwrap_or_default();

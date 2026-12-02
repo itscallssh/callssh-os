@@ -98,16 +98,18 @@ if grep -rniE 'arch ?linux|install medium|memtest' "$P/efiboot" "$P/syslinux"; t
 fi
 # The boot screen on the live system: the installed system's theme, the
 # plymouth package, and its hook in the live initramfs right after udev.
-install -d "$P/airootfs/usr/share/plymouth/themes"
-cp -r "$ROOT/system/usr/share/plymouth/themes/simurvan" "$P/airootfs/usr/share/plymouth/themes/"
+# Its source is Simurvan's boot/plymouth (ADR 0028); Plymouth reads a
+# real copy in its own place.
+install -d "$P/airootfs/usr/share/plymouth/themes/simurvan"
+cp -- "$ROOT"/system/usr/share/simurvan/boot/plymouth/* "$P/airootfs/usr/share/plymouth/themes/simurvan/"
 grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x86_64"
 # The console font sized for the screen (packaging/console-font): the
 # installer's glyphs (check, cross, spinner) on every console of the live
 # system, as on the installed one.
-install -d "$P/airootfs/usr/share/kbd/consolefonts" "$P/airootfs/usr/lib/simurvan" \
+install -d "$P/airootfs/usr/share/kbd/consolefonts" "$P/airootfs/usr/share/simurvan/bin" \
     "$P/airootfs/etc/systemd/system/multi-user.target.wants"
-cp -- "$ROOT"/system/usr/share/kbd/consolefonts/simurvan-*.psf.gz "$P/airootfs/usr/share/kbd/consolefonts/"
-install -m755 -- "$ROOT/system/usr/lib/simurvan/console-font" "$P/airootfs/usr/lib/simurvan/console-font"
+cp -- "$ROOT"/system/usr/share/simurvan/fonts/simurvan-*.psf.gz "$P/airootfs/usr/share/kbd/consolefonts/"
+install -m755 -- "$ROOT/system/usr/share/simurvan/bin/console-font" "$P/airootfs/usr/share/simurvan/bin/console-font"
 install -m644 -- "$ROOT/system/usr/lib/systemd/system/simurvan-console-font.service" \
     "$P/airootfs/etc/systemd/system/simurvan-console-font.service"
 ln -sf ../simurvan-console-font.service \
@@ -229,7 +231,19 @@ say "checking the snapshot's limine against the pin"
 say "downloading the ISO's packages"
 mapfile -t iso_pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$P/packages.x86_64" | grep -v '^$')
 ((${#iso_pkgs[@]})) || die "$P/packages.x86_64 lists no packages"
-bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
+# The whole dependency closure, not only what this build machine lacks:
+# a package already installed here (openssl in the CI image, 2026-12-02)
+# is not in the cache, so pacstrap would download it from a live mirror
+# with no archive fallback. An empty local database with this machine's
+# sync databases (the snapshot's, packaging/use-snapshot.sh) resolves
+# every package as missing; the downloads still land in the shared cache.
+fetchdb=$WORK/fetch-db
+rm -rf -- "$fetchdb"
+install -d "$fetchdb/local"
+cp -a /var/lib/pacman/sync "$fetchdb/sync"
+compgen -G "$fetchdb/sync/*.db" >/dev/null || die "this machine has no synced package databases"
+bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" --dbpath "$fetchdb" "${iso_pkgs[@]}"
+rm -rf -- "$fetchdb"
 
 # Two passes of mkarchiso, so the manifest can cover the root image it
 # makes. mkarchiso runs each stage once and marks it done in its work

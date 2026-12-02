@@ -1,0 +1,4 @@
+-- What starts with your desktop, after Simurvan's shell and services.
+-- Example:
+--
+-- hl.on("hyprland.start", function() hl.exec_cmd("chromium") end)

@@ -129,7 +129,7 @@ expect 0 "other repositories are left alone" bash -c "sed -n '/^\[mine\]/,\$p' '
 expect 0 "--print on aarch64" bash -c "SIMURVAN_MACHINE=aarch64 bash '$REPOSH' --print | grep -qx '\[simurvan-extra\]'"
 
 # setup-user: needs a simurvan binary (SIMURVAN_BIN, or simurvan on PATH).
-SETUP="$ROOT/system/usr/lib/simurvan/setup-user"
+SETUP="$ROOT/system/usr/share/simurvan/bin/setup-user"
 BIN=${SIMURVAN_BIN:-$(command -v simurvan || true)}
 if [[ -n $BIN && -x $BIN ]]; then
     h="$tmp/home"
@@ -154,6 +154,19 @@ if [[ -n $BIN && -x $BIN ]]; then
     expect 0 "user edits survive a rerun" grep -qx '# mine' "$c/mako/config"
     expect 0 "a theme change reaches mako" grep -q 'theme lajvard' "$c/mako/simurvan-theme"
     expect 0 "desktop start added once" test "$(grep -c 'simurvan: start desktop' "$h/.bash_profile")" = 1
+    # The user layer (ADR 0028): one stub per section, never overwritten.
+    for f in monitors env input look apps autostart rules keys; do
+        expect 0 "the user layer has $f.lua" test -s "$c/simurvan/$f.lua"
+    done
+    expect 0 "and the shell's bar.json and panels.json" test -s "$c/simurvan/bar.json" -a -s "$c/simurvan/panels.json"
+    echo 'simurvan.apps.browser = "firefox"' >"$c/simurvan/apps.lua"
+    expect 0 "setup-user runs a third time" su_run chini
+    expect 0 "the user's section file survives it" grep -qx 'simurvan.apps.browser = "firefox"' "$c/simurvan/apps.lua"
+    # Default apps for files and links, and Chromium on Wayland.
+    expect 0 "folders open in Nautilus" grep -qx 'inode/directory=org.gnome.Nautilus.desktop' "$c/mimeapps.list"
+    expect 0 "links open in Chromium" grep -qx 'x-scheme-handler/https=chromium.desktop' "$c/mimeapps.list"
+    expect 0 "text opens in Neovim" grep -qx 'text/plain=nvim.desktop' "$c/mimeapps.list"
+    expect 0 "Chromium runs on Wayland" grep -qx -- '--ozone-platform-hint=auto' "$c/chromium-flags.conf"
 else
     echo "skip: setup-user tests (no simurvan binary; set SIMURVAN_BIN)" >&2
 fi

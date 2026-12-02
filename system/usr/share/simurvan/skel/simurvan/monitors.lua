@@ -1,0 +1,6 @@
+-- Your monitors. Loaded after Simurvan's and the machine's
+-- (/etc/simurvan/monitors.lua: every screen's scale from its real size).
+-- A line here wins. Example:
+--
+-- simurvan.monitors.auto = false   -- keep your own scale on screens plugged in later
+-- hl.monitor({ output = "eDP-1", mode = "preferred", position = "auto", scale = 1.25 })

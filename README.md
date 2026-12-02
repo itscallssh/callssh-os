@@ -48,6 +48,7 @@ is a system with a core:
 | `simurvan` as a signed pacman package (`testing` channel); installed systems update from the signed repository | 🧪 alpha, see [packaging](packaging/README.md) |
 | `simurvan apply` | ⏳ phase 2 |
 | Shell, palette, project workspaces | ⏳ phases 3–4 |
+| Desktop config in sections (`monitors`, `apps`, `keys`, `bar`, ...), each read from three layers: `/usr/share/simurvan`, `/etc/simurvan`, `~/.config/simurvan`; screens scaled from their real size ([CONFIG.md](docs/CONFIG.md), ADR 0028) | 🧪 alpha, VM only |
 | Chini / Lajvard themes with contrast tests, `simurvan theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
 | Installer ISO (guided whole-disk install) | 🧪 alpha, VM only, see [ISO.md](docs/ISO.md) |
 

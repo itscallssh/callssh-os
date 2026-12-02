@@ -12,10 +12,22 @@
 | `packaging/build-aarch64.sh WORK OUT [--quickshell]` | builds the same packages for aarch64 inside an Arch root made only from the pinned copy (ADR 0018); used by the aarch64 Packages workflow |
 | `tests/package_test.sh` | builds, installs, checks and removes the package (CI, Arch container) |
 
-Installed paths: `/usr/bin/simurvan`, `/usr/lib/simurvan/`, `/usr/share/simurvan/`,
-`/usr/lib/systemd/system/simurvan-*.service`,
-`/usr/share/libalpm/hooks/95-simurvan-boot-backup.hook`,
-`/etc/snapper/filters/simurvan.txt` (a backup file). Nothing under `/usr/local`.
+Installed paths (ADR 0028): everything Simurvan owns is under
+`/usr/share/simurvan/`, by purpose: `bin/` (greeter, session, firstboot,
+setup-user, console-font, pacman-fetch, pacman-repo, apps-online, open-app; mode 755), `config/`
+(greetd.toml, repo.conf), `hypr/` (the desktop's sections and their loader
+`layers.lua`), `greeter/`, `shell/`, `themes/`, `boot/`, `fonts/`, `skel/`,
+all sealed by `MANIFEST.sha256`. Outside it, only what another tool reads in
+its own place: `/usr/bin/simurvan`, `/usr/lib/systemd/{system,user}/`
+units and drop-ins, `/usr/share/libalpm/hooks/*simurvan*.hook`, real copies
+of the boot screen in `/usr/share/plymouth/themes/simurvan/` and of the
+console fonts in `/usr/share/kbd/consolefonts/` (mkinitcpio copies them into
+the initramfs, where a link could dangle; doctor compares each copy with
+its source), `/etc/fonts/local.conf` and `/etc/snapper/filters/simurvan.txt`
+(backup files), the license and docs. `/usr/lib/simurvan/` holds only
+links into `bin/` and `config/` for one transition, so an existing install
+keeps working while it updates; `stage.sh` refuses a dangling one. Nothing
+under `/usr/local`.
 
 The package enables `simurvan-update-recover.service` itself: a system that
 cannot finish an interrupted update is not safe to update.

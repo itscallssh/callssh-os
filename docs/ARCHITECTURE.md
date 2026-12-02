@@ -31,6 +31,28 @@ docs/              vision, architecture, ADRs, specs
 tests/             installer tests (Rust tests live next to each crate)
 ```
 
+## Installed layout (ADR 0028)
+
+```
+/usr/share/simurvan/        everything Simurvan owns, sealed by MANIFEST.sha256
+  bin/                      greeter, session, firstboot, setup-user, console-font, pacman-fetch, pacman-repo, apps-online, open-app
+  config/                   greetd.toml, repo.conf
+  hypr/                     layers.lua + sections: monitors env input look apps autostart rules keys
+  greeter/                  the login screen's Hyprland file
+  shell/                    Quickshell: bar/ panels/ greeter/ services/ components/ settings/
+  themes/ boot/ fonts/ skel/
+/etc/simurvan/              machine layer: installer, `simurvan machine detect`, the admin
+~/.config/simurvan/         user layer: the user's own section files
+```
+
+Each desktop section is read system, then machine, then user; a later
+layer wins, a missing file is skipped, a broken one is reported and the
+rest still loads (`hypr/layers.lua`, `shell/services/Layers.qml`). Only
+what another tool reads in its own place stays outside: systemd units,
+libalpm hooks, real copies of the Plymouth theme and console fonts (for
+the initramfs), fontconfig and snapper files. `/usr/lib/simurvan` holds
+compatibility links for one transition.
+
 ## Key design decisions
 
 Recorded as ADRs in [docs/adr](adr/):
@@ -49,6 +71,8 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0012](adr/0012-dated-arch-snapshots.md) to [0020](adr/0020-second-repository-host.md): dated Arch snapshots, stable by promotion, graphical login, Quickshell, aarch64, package caches, a second repository host
 - [0021](adr/0021-limine-bootloader.md) Limine is the boot loader (phase 1A; supersedes 0010 when done)
 - [0022](adr/0022-native-installer.md) Simurvan's own installer on the ISO (phase 1B; supersedes 0007 when done)
+- [0023](adr/0023-dual-boot-free-space-and-boot-look.md) to [0027](adr/0027-image-install-rescue-and-verified-boot.md): dual boot, encryption, a medium that proves itself, the ISO's boot look, the next-generation ISO
+- [0028](adr/0028-one-home-for-simurvan-files.md) One home for Simurvan's files (`/usr/share/simurvan`), three config layers, a sectioned desktop config
 
 Visual language: [DESIGN.md](DESIGN.md).
 

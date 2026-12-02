@@ -105,7 +105,7 @@ impl Default for Apps {
         Self {
             terminal: "foot".into(),
             editor: "nvim".into(),
-            browser: "firefox".into(),
+            browser: "chromium".into(),
         }
     }
 }

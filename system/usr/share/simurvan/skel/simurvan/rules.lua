@@ -1,0 +1,3 @@
+-- Your window rules. Loaded after Simurvan's. Example:
+--
+-- hl.window_rule({ name = "calc", match = { class = "^gnome-calculator$" }, float = true })

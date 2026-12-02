@@ -84,9 +84,12 @@ PanelWindow {
                     spacing: 6
                     Repeater {
                         model: {
+                            // The bar section: how many dots at least and at most.
+                            const lo = Layers.bar.workspaces_min || 5;
+                            const hi = Layers.bar.workspaces_max || 10;
                             const used = Hyprland.workspaces.values.filter(w => w.id > 0);
-                            const max = Math.max(5, ...used.map(w => w.id));
-                            return Array.from({ length: Math.min(max, 10) }, (_, i) => i + 1);
+                            const max = Math.max(lo, ...used.map(w => w.id));
+                            return Array.from({ length: Math.min(max, hi) }, (_, i) => i + 1);
                         }
                         Rectangle {
                             required property int modelData
@@ -205,6 +208,8 @@ PanelWindow {
                     }
                     Label {
                         anchors.right: parent.right
+                        // The bar section: "date" is "jalali" or "none".
+                        visible: Layers.bar.date !== "none"
                         text: Clock.dateFa
                         font.family: Theme.fontFa
                         font.pixelSize: 12

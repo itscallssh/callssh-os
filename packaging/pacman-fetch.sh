@@ -19,7 +19,7 @@
 # with pacman's status and nothing has been installed.
 #
 # --dry-run prints the archive-only configuration of pass 2 and exits.
-# Shipped as /usr/lib/simurvan/pacman-fetch; packaging/pacman-fetch.sh in
+# Shipped as /usr/share/simurvan/bin/pacman-fetch; packaging/pacman-fetch.sh in
 # the repository.
 
 set -Eeuo pipefail

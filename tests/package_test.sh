@@ -51,7 +51,35 @@ for r in core extra; do
     check "and one server per host" bash -c "[[ \$(grep -c '^Server' /etc/pacman.d/simurvan-aarch64-$r) == $((1 + $(wc -w <<<"$REPO_MIRRORS"))) ]]"
 done
 check "the lock is for that day" grep -qxF "date=$SNAPSHOT" "$ROOT/packaging/aarch64.lock"
+# ADR 0028: a system installed before Simurvan's one home (the package on
+# main while that is the old layout: programs in /usr/lib/simurvan) is
+# upgraded in place by the new package, and every old path still works.
+old=$(mktemp -d)
+git config --global --add safe.directory '*' 2>/dev/null || true
+if git -C "$ROOT" fetch -q --depth=1 origin main 2>/dev/null &&
+    git -C "$ROOT" worktree add -q --detach "$old/os" FETCH_HEAD 2>/dev/null; then
+    bsdtar -xOf "$pkg" usr/bin/simurvan >"$old/simurvan" && chmod 755 "$old/simurvan"
+    if bash "$old/os/packaging/build-packages.sh" "$old/out" --bin "$old/simurvan" --only simurvan >"$old/build.log" 2>&1; then
+        oldpkg=$(compgen -G "$old/out/simurvan-[0-9]*.pkg.tar.*" | head -n1)
+        check "main's package installs first" pacman -U --noconfirm "$oldpkg"
+        if [[ -f /usr/lib/simurvan/greeter && ! -L /usr/lib/simurvan/greeter ]]; then
+            echo "    (main still has the old layout: testing the upgrade from it)"
+            upgraded_from_old=1
+        fi
+    else
+        check "main's package builds" false
+        tail -n 20 "$old/build.log"
+    fi
+    git -C "$ROOT" worktree remove --force "$old/os" 2>/dev/null || true
+else
+    echo "    (no origin/main to upgrade from: skipped)"
+fi
 check "it installs" pacman -U --noconfirm "$pkg"
+if [[ ${upgraded_from_old:-} == 1 ]]; then
+    check "after the upgrade the old greeter path is a link into bin/" bash -c '[[ -L /usr/lib/simurvan/greeter && -x /usr/lib/simurvan/greeter ]]'
+    check "and greetd's configuration moved with it" grep -qx 'ExecStart=/usr/bin/greetd --config /usr/share/simurvan/config/greetd.toml' /usr/lib/systemd/system/greetd.service.d/simurvan.conf
+    check "nothing of the old layout is left behind" bash -c '! test -e /usr/share/simurvan/greetd.toml && ! test -e /usr/share/simurvan/hypr/greeter.lua'
+fi
 check "pacman owns /usr/bin/simurvan" bash -c 'pacman -Qqo /usr/bin/simurvan | grep -qx simurvan'
 qkk=$(pacman -Qkk simurvan 2>&1)
 check "every file is as packaged" pacman -Qkk simurvan || true
@@ -60,24 +88,58 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/lib/systemd/system/simurvan-boot-check.service \
     /usr/share/libalpm/hooks/96-simurvan-limine.hook \
     /usr/lib/systemd/system/simurvan-firstboot.service \
+    /usr/lib/systemd/system/simurvan-apps-online.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /usr/share/libalpm/hooks/00-simurvan-modules-save.hook \
     /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook \
     /etc/snapper/filters/simurvan.txt \
-    /usr/lib/simurvan/greeter /usr/lib/simurvan/session /usr/lib/simurvan/pacman-fetch \
-    /usr/share/simurvan/greetd.toml /usr/share/simurvan/hypr/greeter.lua \
+    /usr/share/simurvan/bin/greeter /usr/share/simurvan/bin/session /usr/share/simurvan/bin/pacman-fetch \
+    /usr/share/simurvan/config/greetd.toml /usr/share/simurvan/config/repo.conf \
+    /usr/share/simurvan/greeter/hyprland.lua /usr/share/simurvan/hypr/layers.lua \
     /usr/share/simurvan/shell/greeter.qml /usr/share/simurvan/shell/components/Light.qml \
+    /usr/share/simurvan/shell/bar/Island.qml /usr/share/simurvan/shell/panels/Panel.qml \
+    /usr/share/simurvan/shell/settings/bar.json /usr/share/simurvan/shell/services/Layers.qml \
     /usr/lib/systemd/system/greetd.service.d/simurvan.conf \
-    /usr/lib/simurvan/setup-user /usr/lib/simurvan/firstboot \
+    /usr/lib/systemd/system/simurvan-machine.service \
+    /usr/share/simurvan/bin/setup-user /usr/share/simurvan/bin/firstboot \
     /usr/share/simurvan/hypr/simurvan.lua /usr/share/simurvan/shell/shell.qml \
     /usr/share/simurvan/themes/chini.json /usr/share/simurvan/themes/lajvard.json \
-    /usr/share/simurvan/skel/hypr/hyprland.lua /usr/share/simurvan/boot/limine.png; do
+    /usr/share/simurvan/skel/hypr/hyprland.lua /usr/share/simurvan/skel/simurvan/keys.lua \
+    /usr/share/simurvan/boot/limine.png /usr/share/simurvan/boot/plymouth/simurvan.script \
+    /usr/share/plymouth/themes/simurvan/simurvan.script \
+    /usr/share/simurvan/fonts/simurvan-16.psf.gz /usr/share/kbd/consolefonts/simurvan-16.psf.gz; do
     check "ships $f" test -f "$f"
 done
-check "setup-user is executable" test -x /usr/lib/simurvan/setup-user
-check "the login launcher and session are executable" test -x /usr/lib/simurvan/greeter -a -x /usr/lib/simurvan/session
-check "ships the pacman.conf section writer" test -x /usr/lib/simurvan/pacman-repo.sh
-check "with its repo.conf" test -f /usr/lib/simurvan/repo.conf
+for s in monitors env input look apps autostart rules keys; do
+    check "the $s section is sealed" grep -q "  ./hypr/$s.lua\$" /usr/share/simurvan/MANIFEST.sha256
+done
+programs_sealed() {
+    local p
+    for p in greeter session setup-user firstboot console-font pacman-fetch pacman-repo apps-online open-app; do
+        test -x "/usr/share/simurvan/bin/$p" && grep -q "  ./bin/$p\$" /usr/share/simurvan/MANIFEST.sha256 || return 1
+    done
+}
+only_old_links() {
+    local f
+    for f in /usr/lib/simurvan/*; do
+        test -L "$f" -a -e "$f" || return 1
+    done
+    [[ $(readlink /usr/lib/simurvan/greeter) == ../../share/simurvan/bin/greeter ]]
+}
+fonts_copied() {
+    local f c
+    for f in /usr/share/simurvan/fonts/*.psf.gz; do
+        c=/usr/share/kbd/consolefonts/${f##*/}
+        test ! -L "$c" && cmp -s "$f" "$c" || return 1
+    done
+}
+check "Simurvan's programs are executable and sealed" programs_sealed
+check "only the old links are left in /usr/lib/simurvan" only_old_links
+check "the old pacman.conf writer still runs through its link" bash -c 'bash /usr/lib/simurvan/pacman-repo.sh --print | grep -q "^# BEGIN simurvan repository"'
+check "the Plymouth theme is a real copy of its source" bash -c 'test ! -L /usr/share/plymouth/themes/simurvan/simurvan.script && cmp -s /usr/share/plymouth/themes/simurvan/simurvan.script /usr/share/simurvan/boot/plymouth/simurvan.script'
+check "the console fonts are real copies of their source" fonts_copied
+check "greetd runs Simurvan's greeter from its one home" bash -c 'grep -qx "ExecStart=/usr/bin/greetd --config /usr/share/simurvan/config/greetd.toml" /usr/lib/systemd/system/greetd.service.d/simurvan.conf && grep -qx "command = \"/usr/share/simurvan/bin/greeter\"" /usr/share/simurvan/config/greetd.toml'
+check "the machine layer service is enabled (ADR 0028)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-machine.service
 check "the recovery service is enabled" test -L /etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service
 check "the boot check is enabled (ADR 0021)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-boot-check.service
 check "the hook runs the packaged binary" grep -qx 'Exec = /usr/bin/simurvan boot backup' /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook

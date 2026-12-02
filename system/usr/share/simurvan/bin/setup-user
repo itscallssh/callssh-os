@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Set up Simurvan for the current user: system.toml, generated theme files
-# and the small user entry files. The system part of every config lives
-# read-only in /usr/share/simurvan and is never copied here.
+# Set up Simurvan for the current user: system.toml, generated theme files,
+# the small user entry files and the user layer (ADR 0028): one short
+# commented file per section in ~/.config/simurvan, loaded after the
+# system's and the machine's part of that section. The system part of
+# every config lives read-only in /usr/share/simurvan and is never copied
+# here.
 # Never overwrites a file the user already has, except generated theme
 # files, which belong to simurvan.
 set -Eeuo pipefail
@@ -31,6 +34,20 @@ render mako "$C/mako/simurvan-theme"
 place hypr/hyprland.lua "$C/hypr/hyprland.lua"
 place hypr/user.lua "$C/hypr/user.lua"
 place foot/foot.ini "$C/foot/foot.ini"
+
+# The user layer: one file per section, a stub with an example. Never
+# overwritten; a missing one is simply not loaded.
+for f in monitors env input look apps autostart rules keys; do
+    place "simurvan/$f.lua" "$C/simurvan/$f.lua"
+done
+place simurvan/bar.json "$C/simurvan/bar.json"
+place simurvan/panels.json "$C/simurvan/panels.json"
+
+# Default apps for files and links opened from other apps (Nautilus,
+# Chromium, Neovim), and Chromium on Wayland. Only when the user has no
+# choices of their own yet.
+place mimeapps.list "$C/mimeapps.list"
+place chromium/chromium-flags.conf "$C/chromium-flags.conf"
 
 # Earlier versions wrote mako's whole config, and a fuzzel.ini with the
 # theme colors pasted in, so a theme change never reached them. Move such a

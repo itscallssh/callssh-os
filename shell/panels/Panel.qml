@@ -38,7 +38,8 @@ PanelWindow {
 
     Card {
         id: card
-        width: 420
+        // The panels section (ADR 0028 layers).
+        width: Layers.panels.width || 420
         height: Math.min(page.item ? page.item.implicitHeight + 32 : 200, win.height - 140)
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: 40

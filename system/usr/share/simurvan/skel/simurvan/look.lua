@@ -1,0 +1,4 @@
+-- Your gaps, borders and animations. Loaded after Simurvan's; colors come
+-- from your theme (simurvan theme). Example:
+--
+-- hl.config({ general = { gaps_in = 4, gaps_out = 8 } })

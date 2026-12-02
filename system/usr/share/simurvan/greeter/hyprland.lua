@@ -3,7 +3,12 @@
 -- no binds, no animations of its own, no splash. When the greeter quits
 -- (after a login, or because it failed) Hyprland exits with it; a greeter
 -- that failed leaves its exit code in $SIMURVAN_GREETER_STATE/failed, and
--- /usr/lib/simurvan/greeter falls back to the text login.
+-- /usr/share/simurvan/bin/greeter falls back to the text login.
+--
+-- Of the three layers (ADR 0028) the login screen reads the machine's:
+-- /etc/simurvan/env.lua (GPU fallbacks such as software rendering on
+-- VMware) and the keyboard chosen at install. It has no user layer: no
+-- one is logged in yet.
 
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 
@@ -27,23 +32,23 @@ hl.config({
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
         force_default_wallpaper = 0,
-        -- The greeter's Hyprland runs under /usr/lib/simurvan/greeter, which
+        -- The greeter's Hyprland runs under /usr/share/simurvan/bin/greeter, which
         -- handles its exit itself (text login on failure) instead of
         -- start-hyprland restarting it; no banner about that on the login.
         disable_watchdog_warning = true,
     },
 })
 
--- The keyboard chosen at install (/etc/simurvan/keyboard.lua, written by
--- simurvan-installer with KEYMAP in /etc/vconsole.conf): it replaces the
--- layouts above. Systems installed before it have none.
-local ok_kb, err_kb = pcall(require, "/etc/simurvan/keyboard")
-if not ok_kb and not tostring(err_kb):find("not found", 1, true) then
-    print("simurvan: /etc/simurvan/keyboard.lua: " .. tostring(err_kb))
-end
+local layers = require("/usr/share/simurvan/hypr/layers")
+layers.load("monitors", { "machine" })
+layers.load("env", { "machine" })
+layers.load("input", { "machine" })
 
+-- `hyprctl dispatch` takes a Lua dispatcher since Hyprland 0.55: the
+-- plain word `exit` is an error there, and Hyprland would stay up after
+-- the greeter ended (a black screen, no text login).
 hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c 'qs -p /usr/share/simurvan/shell/greeter.qml; rc=$?; "
         .. "[ \"$rc\" = 0 ] || echo \"$rc\" > \"$SIMURVAN_GREETER_STATE/failed\"; "
-        .. "hyprctl dispatch exit'")
+        .. "hyprctl dispatch \"hl.dsp.exit()\"'")
 end)

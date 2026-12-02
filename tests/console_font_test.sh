@@ -2,15 +2,15 @@
 # Simurvan's console font (packaging/console-font, ADR none: a packaging
 # detail): the shipped fonts are what make.py makes from the pinned
 # Terminus, they hold every non-ASCII character the installer draws, and
-# /usr/lib/simurvan/console-font picks the size for the screen and keeps
+# /usr/share/simurvan/bin/console-font picks the size for the screen and keeps
 # the owner's own FONT=.
 #   TERMINUS_PKG=path/to/terminus-font.pkg.tar.zst   skip the download
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-CF=$ROOT/system/usr/lib/simurvan/console-font
-FONTS=$ROOT/system/usr/share/kbd/consolefonts
+CF=$ROOT/system/usr/share/simurvan/bin/console-font
+FONTS=$ROOT/system/usr/share/simurvan/fonts
 PASS=0 FAIL=0
 check() { # check <name> <cmd...>
     local name=$1

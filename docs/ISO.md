@@ -123,7 +123,7 @@ ones checked, the current one lit, "step N of 9" under them), and as one
 line above the card on smaller ones (marks only where it is narrow).
 
 The console (live and installed) uses Simurvan's own font, sized for the
-screen by `simurvan-console-font.service` (`/usr/lib/simurvan/console-font`:
+screen by `simurvan-console-font.service` (`/usr/share/simurvan/bin/console-font`:
 the largest of 16/20/24/28/32 px that leaves 45 rows and 120 columns,
 written as `FONT=` in `/etc/vconsole.conf` unless the owner set another
 font). It is Terminus Bold with the glyphs the installer draws that

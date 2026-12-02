@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+- `simurvan doctor` no longer panics when its reader stops early (`simurvan doctor | head`, `| grep -q`): it stops writing and exits with the checks' status.
+
 ### Changed (ADR 0032)
 - The encrypted root passes TRIM to SSDs and skips dm-crypt's work queues on disks that do not spin, stored in the LUKS2 header. Doctor's new `storage` check warns when an encrypted SSD does not get TRIM, with the command that fixes it.
 

@@ -147,11 +147,15 @@ stage1() {
     local wq=no
     grep -q no-read-workqueue <<<"$flags" && grep -q no-write-workqueue <<<"$flags" && wq=yes
     [[ $(cat /sys/block/vda/queue/rotational) == 0 ]] || wq=$([[ $wq == yes ]] && echo no || echo yes)
+    # Doctor's output is read whole: `doctor | grep -q` under pipefail
+    # failed whenever grep closed the pipe before doctor's last line.
+    local doc
+    doc=$(simurvan doctor 2>&1)
     if grep -q allow-discards <<<"$flags" && [[ $wq == yes ]] && grep -Eq '\([1-9][0-9]* bytes\) trimmed' <<<"$trim" &&
-        simurvan doctor 2>&1 | grep -q 'TRIM reaches the disk'; then
+        grep -q 'TRIM reaches the disk' <<<"$doc"; then
         pass "TRIM passes through LUKS ($trim); header flags: $flags"
     else
-        fail "TRIM through LUKS" "flags='$flags' fstrim='$trim' rotational=$(cat /sys/block/vda/queue/rotational) $(simurvan doctor 2>&1 | grep -i storage)"
+        fail "TRIM through LUKS" "flags='$flags' fstrim='$trim' rotational=$(cat /sys/block/vda/queue/rotational) $(grep -i storage <<<"$doc")"
     fi
     local parts
     parts=$(lsblk -n -P -o NAME,PARTLABEL,FSTYPE "$DISK")

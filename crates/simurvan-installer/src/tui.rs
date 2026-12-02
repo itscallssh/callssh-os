@@ -1833,7 +1833,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     // Wide screens: the steps as a rail at the card's left, the card the
     // same 96 columns as without it. Narrower: a line above the card.
     let outer = centre(body, 96 + RAIL_W);
-    let rail_on = outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
+    // Repair is not a step of the install: no rail beside it.
+    let rail_on =
+        app.screen != Screen::Rescue && outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
     let inner = if rail_on {
         Rect {
             x: outer.x + RAIL_W,
@@ -3897,6 +3899,10 @@ mod tests {
         assert!(a.error.is_none(), "{:?}", a.error);
         let text = render_text(&a, 120, 40);
         assert!(text.contains("It is open at /mnt"), "{text}");
+        assert!(
+            !text.contains("Look again"),
+            "no install steps beside Repair"
+        );
         // The doctor: its output on screen.
         for _ in 0..3 {
             let _ = a.key(key(KeyCode::Down));

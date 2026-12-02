@@ -231,7 +231,19 @@ say "checking the snapshot's limine against the pin"
 say "downloading the ISO's packages"
 mapfile -t iso_pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$P/packages.x86_64" | grep -v '^$')
 ((${#iso_pkgs[@]})) || die "$P/packages.x86_64 lists no packages"
-bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" "${iso_pkgs[@]}"
+# The whole dependency closure, not only what this build machine lacks:
+# a package already installed here (openssl in the CI image, 2026-12-02)
+# is not in the cache, so pacstrap would download it from a live mirror
+# with no archive fallback. An empty local database with this machine's
+# sync databases (the snapshot's, packaging/use-snapshot.sh) resolves
+# every package as missing; the downloads still land in the shared cache.
+fetchdb=$WORK/fetch-db
+rm -rf -- "$fetchdb"
+install -d "$fetchdb/local"
+cp -a /var/lib/pacman/sync "$fetchdb/sync"
+compgen -G "$fetchdb/sync/*.db" >/dev/null || die "this machine has no synced package databases"
+bash "$ROOT/packaging/pacman-fetch.sh" --config "$P/pacman.conf" --dbpath "$fetchdb" "${iso_pkgs[@]}"
+rm -rf -- "$fetchdb"
 
 # Two passes of mkarchiso, so the manifest can cover the root image it
 # makes. mkarchiso runs each stage once and marks it done in its work

@@ -156,7 +156,7 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
-        -drive "file=$disk,if=virtio,format=raw" \
+        -drive "file=$disk,if=virtio,format=raw,discard=unmap" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$log" -no-reboot "$@" || true
     wait "$shooter" 2>/dev/null || true

@@ -136,6 +136,23 @@ stage1() {
         pass "a Russian keyboard: console ru, login screen and desktop us,ru,ir (Latin first)" ||
         fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
     greeter_login
+    # ADR 0032: the disk takes TRIM (discard=unmap), so the header carries
+    # allow-discards (and the work-queue flags on a disk that does not
+    # spin), fstrim reaches the disk
+    # through dm-crypt, and doctor says so.
+    local flags trim
+    flags=$(cryptsetup luksDump "$(cryptsetup status simurvan | awk '$1 == "device:" {print $2}')" | sed -n 's/^Flags:[[:space:]]*//p')
+    trim=$(fstrim -v / 2>&1)
+    # virtio-blk may say it spins; the work-queue flags follow what it says.
+    local wq=no
+    grep -q no-read-workqueue <<<"$flags" && grep -q no-write-workqueue <<<"$flags" && wq=yes
+    [[ $(cat /sys/block/vda/queue/rotational) == 0 ]] || wq=$([[ $wq == yes ]] && echo no || echo yes)
+    if grep -q allow-discards <<<"$flags" && [[ $wq == yes ]] && grep -Eq '\([1-9][0-9]* bytes\) trimmed' <<<"$trim" &&
+        simurvan doctor 2>&1 | grep -q 'TRIM reaches the disk'; then
+        pass "TRIM passes through LUKS ($trim); header flags: $flags"
+    else
+        fail "TRIM through LUKS" "flags='$flags' fstrim='$trim' rotational=$(cat /sys/block/vda/queue/rotational) $(simurvan doctor 2>&1 | grep -i storage)"
+    fi
     local parts
     parts=$(lsblk -n -P -o NAME,PARTLABEL,FSTYPE "$DISK")
     echo "$parts" >"$STATE/partitions"

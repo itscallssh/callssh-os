@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0032)
+- The encrypted root passes TRIM to SSDs and skips dm-crypt's work queues on disks that do not spin, stored in the LUKS2 header. Doctor's new `storage` check warns when an encrypted SSD does not get TRIM, with the command that fixes it.
+
 ### Fixed (ADR 0031)
 - The firmware boot entry is matched by its partition and path, not its label, and read back after it is written. An old "Simurvan" entry no longer stops the install's own; stale Simurvan entries on removed partitions are removed; firmware that refuses or forgets the entry no longer fails a whole-disk install at its last step (it boots through the standard path), and stops a dual-boot install with the steps to fix it.
 

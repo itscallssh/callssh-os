@@ -175,8 +175,13 @@ wifi_ok=0
 # iwd makes and names the interfaces itself: wait for two, the second
 # (by name) becomes the access point, the other stays the station.
 wifs=()
+# iwd keeps the kernel's own interfaces (wlan0, wlan1) instead of making
+# its own per radio, which came up for only one of the two in one run.
+mkdir -p /etc/iwd
+printf '[General]\nUseDefaultInterface=true\n' >/etc/iwd/main.conf
+systemctl restart iwd.service 2>/dev/null || true
 if modprobe mac80211_hwsim radios=2; then
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 60); do
         mapfile -t wifs < <(iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}' | sort)
         ((${#wifs[@]} >= 2)) && break
         sleep 1

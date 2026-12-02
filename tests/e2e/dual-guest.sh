@@ -103,14 +103,39 @@ CONF
     cp /etc/pacman.conf.real /etc/pacman.conf
 }
 
+# The login screen takes the password typed with US English keys (the host
+# types it once this says E2E-GREETER-READY): its first layout types Latin
+# on a machine installed with a Russian keyboard.
+greeter_login() {
+    local i
+    for i in $(seq 1 120); do
+        pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null && break
+        sleep 1
+    done
+    pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null ||
+        { fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15)"; return; }
+    sleep 3   # the field takes focus
+    say "E2E-GREETER-READY"
+    for i in $(seq 1 120); do
+        pgrep -u saman -x Hyprland >/dev/null && break
+        sleep 1
+    done
+    pgrep -u saman -x Hyprland >/dev/null &&
+        pass "the Latin password logs in at the login screen of a Russian-keyboard machine" ||
+        fail "login with a Russian keyboard" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15)"
+}
+
 stage1() {
     root_on_luks && pass "the root is the LUKS2 container, opened with the passphrase at boot" ||
         fail "encrypted root" "$(findmnt -n -o SOURCE /); $(cryptsetup status simurvan 2>&1)"
-    # The passphrase was typed as on a German keyboard (KEYMAP=de): the boot
-    # screen read it with the keyboard chosen at install.
-    grep -qx 'KEYMAP=de' /etc/vconsole.conf && grep -q 'kb_layout = "de,ir"' /etc/simurvan/keyboard.lua &&
-        pass "the keyboard chosen at install, at the boot screen and for the desktop (de)" ||
+    # ADR 0030: a keyboard that is not Latin (KEYMAP=ru). The Latin
+    # passphrase was typed with US English keys at the boot screen, which
+    # reads keys with the Russian console keymap; the login screen and the
+    # desktop start on US English, the Russian and Persian layouts after it.
+    grep -qx 'KEYMAP=ru' /etc/vconsole.conf && grep -q 'kb_layout = "us,ru,ir"' /etc/simurvan/keyboard.lua &&
+        pass "a Russian keyboard: console ru, login screen and desktop us,ru,ir (Latin first)" ||
         fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
+    greeter_login
     local parts
     parts=$(lsblk -n -P -o NAME,PARTLABEL,FSTYPE "$DISK")
     echo "$parts" >"$STATE/partitions"

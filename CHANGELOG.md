@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0030)
+- A keyboard that is not Latin (Russian, Greek, Ukrainian, Hebrew, Arabic and others) left the login screen with no Latin layout, so the password set at install could not be typed. The first layout now always types Latin: a Latin choice first, any other after US English (`ru` gives `us,ru,ir`). Proved in the dual-boot E2E with a Russian keyboard: the passphrase at the boot screen and the password at the login screen.
+
 ### Added (ADR 0029)
 - Machine state converges on every update: the system state the installer sets once is a list of facts that `simurvan update` makes true inside its own snapshot pair, so a fix reaches machines installed before it, with the same health check and undo as a package. The Limine config (on the EFI partition, outside every snapshot) is kept beside the journal and put back by the undo. First facts: `cmdline` (every Limine entry carries `fbcon=nodefer`; a value the admin set for the same key is kept) and `fstrim` (`fstrim.timer` enabled, which the installer now does too; a mask is the admin's). `simurvan state [--check]` lists them; doctor warns while one is not true yet or waits for a reboot.
 - Limine config header: says what is true now (a parameter added to a `cmdline` line is kept; updates add only what Simurvan requires). It used to point at an `/etc/simurvan/cmdline` that never existed.

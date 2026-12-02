@@ -219,6 +219,12 @@ def main() -> int:
             if n >= MAX_FRAMES:
                 if not typing or typed:
                     break
+                # No more pictures, but still waiting to type: ask QEMU
+                # something cheap, so its exit ends this loop (EOFError)
+                # instead of a wait that outlives the VM (2026-12-03: the
+                # install's 400th frame came before its reboot, and the
+                # job hung until it was cancelled).
+                call({"execute": "query-status"})
                 time.sleep(interval)
                 continue
             r = call({"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}})

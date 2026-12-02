@@ -2439,7 +2439,8 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             Paragraph::new(rail(app, r.height)).style(Style::default().bg(BASE)),
             r,
         );
-    } else {
+    } else if !matches!(app.screen, Screen::Rescue | Screen::Wifi) {
+        // Repair and Wi-Fi are not steps of the install: no steps shown.
         f.render_widget(
             Paragraph::new(stepper(app, step_area.width)).style(Style::default().bg(BASE)),
             step_area,
@@ -2548,7 +2549,7 @@ fn wifi_lines(app: &App, lines: &mut Vec<Line<'static>>, list_h: usize) {
         return;
     }
     lines.push(Line::styled(
-        "Join a Wi-Fi network. The install needs none; the new system knows it from its first start.",
+        "Join Wi-Fi. The install needs none; the new system knows it from its first start.",
         Style::default().fg(TEXT),
     ));
     if let Some(j) = &w.joined {
@@ -4293,6 +4294,11 @@ mod tests {
         assert!(
             text.contains("Home") && text.contains("passphrase"),
             "{text}"
+        );
+        let narrow = render_text(&a, 100, 40);
+        assert!(
+            !narrow.contains("Welcome"),
+            "no install steps beside Wi-Fi: {narrow}"
         );
         let _ = a.key(key(KeyCode::Enter));
         typ(&mut a, "correct horse");

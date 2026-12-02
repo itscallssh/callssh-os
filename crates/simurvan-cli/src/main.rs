@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod machine;
 mod shell_cmds;
 mod sys_cmds;
 use shell_cmds::{OnOff, WifiCmd};
@@ -121,6 +122,37 @@ enum Command {
     /// Kernel files in /boot (run by a pacman hook; rarely by hand).
     #[command(subcommand, hide = true)]
     Boot(BootCmd),
+    /// This machine's layer, /etc/simurvan (ADR 0028).
+    #[command(subcommand)]
+    Machine(MachineCmd),
+    /// The running desktop's screens.
+    #[command(subcommand)]
+    Monitors(MonitorsCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum MachineCmd {
+    /// Find this machine's screens and GPU and write what they need into
+    /// /etc/simurvan (monitors.lua, env.lua, machine.txt). A file there
+    /// without Simurvan's first line is the admin's and is kept. Run at
+    /// install and at every boot (simurvan-machine.service); needs root.
+    Detect {
+        /// Read ROOT/sys and write ROOT/etc/simurvan (tests).
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MonitorsCmd {
+    /// Give each screen the scale its real size asks for (run by the
+    /// desktop when a screen is plugged in). Lasts until Hyprland reads
+    /// its config again.
+    Apply {
+        /// Print the changes; make none.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -258,6 +290,8 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::Migrate { back }) => sys_cmds::boot_migrate(back),
         Command::Boot(BootCmd::ModulesSave) => sys_cmds::modules_save(),
         Command::Boot(BootCmd::ModulesRestore) => sys_cmds::modules_restore(),
+        Command::Machine(MachineCmd::Detect { root }) => machine::detect(&root),
+        Command::Monitors(MonitorsCmd::Apply { dry_run }) => machine::apply(dry_run),
     }
 }
 

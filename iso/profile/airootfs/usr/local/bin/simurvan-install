@@ -29,21 +29,6 @@ case ${1:-} in
 esac
 ((EUID == 0)) || die "run as root (the live ISO logs you in as root)"
 
-# What to do when the download servers do not answer, for this machine:
-# Wi-Fi advice only where there is a Wi-Fi device (a VM has none).
-net_hint() {
-    local wifi=0 up=0 d
-    for d in /sys/class/net/*; do
-        [[ ${d##*/} == lo ]] && continue
-        [[ -d $d/wireless || -e $d/phy80211 ]] && wifi=1
-        [[ $(cat "$d/operstate" 2>/dev/null) == up ]] && up=1
-    done
-    echo "   Network devices: $(ip -br address 2>/dev/null | grep -v '^lo ' | tr -s ' ' | tr '\n' ';')"
-    ((up)) || echo "   No device is connected: plug in a cable$( ((wifi)) && printf ', or join Wi-Fi with iwctl')."
-    echo "   Some hosts answer and others not: a filter or firewall on this network blocks them."
-    echo "   DNS failing: check the network's DNS. TLS failing: check the clock (timedatectl)."
-}
-
 if /usr/local/bin/simurvan-installer --has-image; then
     say "The system image is on this medium: the install needs no network."
     exec /usr/local/bin/simurvan-installer "$@"
@@ -57,8 +42,7 @@ say "Checking the download servers..."
 if ! report=$(/usr/local/lib/simurvan/netcheck "$list"); then
     printf '%s\n' "$report"
     rm -f -- "$list"
-    net_hint
-    die "none of the Arch snapshot servers answers; see the reasons above, then try again"
+    die "this ISO downloads the system, and no Arch snapshot server answers (what to do is above)"
 fi
 printf '%s\n' "$report"
 rm -f -- "$list"

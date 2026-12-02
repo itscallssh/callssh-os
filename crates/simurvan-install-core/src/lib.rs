@@ -16,6 +16,7 @@
 //!   with search (ADR 0024).
 //! * [`image`]: the system image on the ISO, checked and unpacked instead
 //!   of downloading the base system (ADR 0027).
+//! * [`wifi`]: join a Wi-Fi network through iwd (D-Bus), for the new system.
 //! * [`events`]: the install as a checked sequence of JSON events, for
 //!   the journal, the new system and a test VM (ADR 0027).
 //! * [`steps`]: the install itself, step by step through
@@ -34,6 +35,7 @@ pub mod preflight;
 pub mod regions;
 pub mod rescue;
 pub mod steps;
+pub mod wifi;
 
 #[cfg(test)]
 pub(crate) mod fake;

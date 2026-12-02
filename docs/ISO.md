@@ -234,3 +234,15 @@ as NetworkManager keyfiles into the new system
 its first start. Enterprise networks are left out. The install's journal
 and log name only the networks, never a key. ISO E2E adds a network to iwd
 before the installs and checks the new system's keyfile and the logs.
+
+## Wi-Fi from the installer (W on Welcome)
+
+W on *Welcome* lists the Wi-Fi networks the live system's iwd sees (over
+D-Bus with `busctl --json`, strongest first, with bars, open or
+passphrase, known or connected). Enter joins one; a passphrase (8 to 63
+characters) is written to iwd's own profile (`/var/lib/iwd/<name>.psk`,
+0600) and never put on a command line; a refused one is removed again.
+The install needs no network, but the new system gets every network
+joined here (see above). Enterprise and WEP networks are not joined here.
+ISO E2E makes two `mac80211_hwsim` radios, turns one into an iwd access
+point, joins it through the installer and checks the new system has it.

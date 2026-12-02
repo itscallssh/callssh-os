@@ -456,7 +456,9 @@ impl App {
     /// country means is selected (offline, nothing asked of the network);
     /// typing searches as before.
     fn guess_zone(&mut self) {
-        if !self.zone.query.is_empty() {
+        // Only while nothing was chosen: a zone picked by hand (the list
+        // moved off UTC, its first row) stays when the person comes back.
+        if !self.zone.query.is_empty() || self.zone.sel != 0 {
             return;
         }
         // The keyboard's country first; else a hardware clock kept in local
@@ -4005,5 +4007,16 @@ mod tests {
         a.zone.sel = 0;
         a.guess_zone();
         assert_eq!(a.timezone(), "UTC");
+    }
+
+    #[test]
+    fn a_zone_chosen_by_hand_is_not_guessed_over() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.rtc_offset = || Some(210);
+        a.screen = Screen::Region;
+        a.zone.sel = 3; // Iraq, by hand
+        a.guess_zone();
+        assert_eq!(a.timezone(), "Asia/Baghdad");
     }
 }

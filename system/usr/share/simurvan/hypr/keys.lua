@@ -1,0 +1,75 @@
+-- Simurvan: every key (system layer). Grouped as in
+-- /usr/share/doc/simurvan/KEYBINDINGS.md (MOD+/ shows it):
+--   MOD = go/open, MOD+SHIFT = move/stronger, MOD+CTRL = system.
+--   MOD+ALT is yours: Simurvan never binds it.
+-- Your keys go in ~/.config/simurvan/keys.lua (hl.unbind first to take
+-- over one of these).
+
+local MOD = "SUPER"
+local panel = "qs -p /usr/share/simurvan/shell ipc call shell"
+local apps = simurvan.apps
+
+local function key(chord) return MOD .. " + " .. chord end
+local function run(cmd) return hl.dsp.exec_cmd(cmd) end
+-- open-app tells you when the app is not installed yet (Chromium arrives
+-- on the first boot with internet).
+local function open(cmd) return run("/usr/share/simurvan/bin/open-app " .. cmd) end
+
+------------------------------------------------------------ Core
+hl.bind(key("Return"), run(apps.terminal))
+hl.bind(key("Space"), run(apps.launcher))
+hl.bind(key("E"), run(apps.files))
+hl.bind(key("B"), open(apps.browser))
+hl.bind(key("N"), run(apps.editor))
+hl.bind(key("slash"), run(apps.terminal .. " -e less /usr/share/doc/simurvan/KEYBINDINGS.md"))
+hl.bind(key("Q"), hl.dsp.window.close())
+
+------------------------------------------------------------ Projects
+hl.bind(key("P"), run(panel .. " projects"))
+
+------------------------------------------------------------ Windows
+local dirs = { H = "left", J = "down", K = "up", L = "right",
+               left = "left", down = "down", up = "up", right = "right" }
+for k, dir in pairs(dirs) do
+    hl.bind(key(k), hl.dsp.focus({ direction = dir }))
+    hl.bind(key("SHIFT + " .. k), hl.dsp.window.move({ direction = dir }))
+end
+hl.bind(key("F"), hl.dsp.window.fullscreen({ action = "toggle" }))
+hl.bind(key("T"), hl.dsp.window.float({ action = "toggle" }))
+hl.bind(key("Tab"), hl.dsp.focus({ last = true }))
+hl.bind(key("mouse:272"), hl.dsp.window.drag(), { mouse = true })
+hl.bind(key("mouse:273"), hl.dsp.window.resize(), { mouse = true })
+
+------------------------------------------------------------ Workspaces
+for i = 1, 9 do
+    hl.bind(key(tostring(i)), hl.dsp.focus({ workspace = i }))
+    hl.bind(key("SHIFT + " .. i), hl.dsp.window.move({ workspace = i }))
+end
+
+------------------------------------------------------------ Tools
+hl.bind(key("comma"), run(panel .. " toggle quick"))
+hl.bind(key("M"), run(panel .. " focus"))
+hl.bind(key("SHIFT + S"), run('grim -g "$(slurp)" - | wl-copy'))
+
+------------------------------------------------------------ System
+hl.bind(key("CTRL + W"), run(panel .. " toggle wifi"))
+hl.bind(key("CTRL + B"), run(panel .. " toggle bluetooth"))
+hl.bind(key("CTRL + A"), run(panel .. " toggle sound"))
+hl.bind(key("CTRL + D"), run(panel .. " toggle display"))
+hl.bind(key("CTRL + Escape"), run(panel .. " toggle power"))
+hl.bind(key("CTRL + L"), run("loginctl lock-session"))
+
+-- Hardware keys work on the lock screen too.
+local hw = { locked = true, repeating = true }
+hl.bind("XF86AudioRaiseVolume", run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"), hw)
+hl.bind("XF86AudioLowerVolume", run("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), hw)
+hl.bind("XF86AudioMute", run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), { locked = true })
+hl.bind("XF86AudioMicMute", run("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), { locked = true })
+-- Brightness goes through simurvan so the keys, the shell and idle dimming
+-- all change the same backlight device, never below 5%.
+hl.bind("XF86MonBrightnessUp", run("simurvan brightness +5"), hw)
+hl.bind("XF86MonBrightnessDown", run("simurvan brightness -5"), hw)
+hl.bind("XF86AudioPlay", run("playerctl play-pause"), { locked = true })
+hl.bind("XF86AudioPause", run("playerctl play-pause"), { locked = true })
+hl.bind("XF86AudioNext", run("playerctl next"), { locked = true })
+hl.bind("XF86AudioPrev", run("playerctl previous"), { locked = true })

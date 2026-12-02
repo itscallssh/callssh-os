@@ -100,7 +100,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out
@@ -155,7 +166,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out
@@ -208,7 +230,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out
@@ -256,7 +289,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out
@@ -289,7 +333,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out
@@ -324,7 +379,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
-      - uses: actions/download-artifact@v4
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: iso-under-test
           path: iso-out

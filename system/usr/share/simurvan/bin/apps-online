@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Apps that come from the network, not the ISO (ADR 0028 decision 6):
+# Chromium. Runs at boot once the network is up; installs from the signed
+# Arch repos with pacman's own signature checks. A failure is logged and
+# retried at the next boot; after a success this service disables itself.
+set -Euo pipefail
+apps=(chromium)
+missing=()
+for a in "${apps[@]}"; do
+    pacman -Qq "$a" >/dev/null 2>&1 || missing+=("$a")
+done
+if ((${#missing[@]})); then
+    echo "installing: ${missing[*]}"
+    if ! pacman -S --needed --noconfirm "${missing[@]}"; then
+        echo "not installed: ${missing[*]}; trying again at the next boot" >&2
+        exit 1
+    fi
+fi
+echo "installed: ${apps[*]}"
+systemctl disable simurvan-apps-online.service

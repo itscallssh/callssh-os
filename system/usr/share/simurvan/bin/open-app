@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Open an app from a key (ADR 0028): run the command, or say why not.
+# Chromium arrives after install, on the first boot with internet
+# (simurvan-apps-online); until then its key explains instead of doing nothing.
+set -u
+if (($# == 0)); then exit 2; fi
+if command -v "$1" >/dev/null 2>&1; then
+    exec "$@"
+fi
+msg="$1 is not installed yet."
+[[ $1 == chromium ]] && msg="Chromium is not installed yet: it installs on its own when this computer is online (simurvan-apps-online)."
+exec notify-send -a Simurvan "Cannot open $1" "$msg"

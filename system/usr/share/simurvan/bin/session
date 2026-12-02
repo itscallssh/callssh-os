@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The Simurvan desktop session, started by greetd after a login (ADR 0014).
+# start-hyprland (Hyprland's own launcher, which restarts it after a crash)
+# when it exists, Hyprland itself otherwise.
+# Its output goes to the journal (journalctl -t simurvan-session), not to
+# the console, where it would show between the login and the desktop.
+# VMware's GPU (vmwgfx): Qt and GTK draw in software (as in bin/greeter;
+# the machine layer, /etc/simurvan/env.lua, says the same to Hyprland).
+for d in "${SIMURVAN_SYS:-/sys}"/class/drm/card*/device/driver; do
+    if [[ $(readlink -- "$d" 2>/dev/null) == */vmwgfx ]]; then
+        export QT_QUICK_BACKEND=software GSK_RENDERER=cairo
+        break
+    fi
+done
+run=(Hyprland)
+command -v start-hyprland >/dev/null && run=(start-hyprland)
+if command -v systemd-cat >/dev/null; then
+    exec systemd-cat -t simurvan-session -- "${run[@]}"
+fi
+exec "${run[@]}" >/dev/null 2>&1

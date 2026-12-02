@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# The login screen (ADR 0014). greetd runs this as the user `greeter` on
+# tty1. It starts Simurvan's graphical greeter: a minimal Hyprland running
+# /usr/share/simurvan/shell/greeter.qml. When that cannot run (no usable
+# GPU, a broken update), the VT goes to greetd's text greeter, so a login
+# is always possible; the next time the graphical one is tried again.
+set -u
+
+GREETER_HYPR=${SIMURVAN_GREETER_HYPR:-/usr/share/simurvan/greeter/hyprland.lua}
+SESSION=${SIMURVAN_SESSION:-/usr/share/simurvan/bin/session}
+SYS=${SIMURVAN_SYS:-/sys}
+run=${XDG_RUNTIME_DIR:-/tmp}/simurvan-greeter
+mkdir -p -- "$run"
+rm -f -- "$run/failed"
+export SIMURVAN_GREETER_STATE=$run
+
+text_login() {
+    printf 'simurvan: the graphical login could not start (%s); text login\n' "$1" >&2
+    exec agreety --cmd "$SESSION"
+}
+
+# VMware's GPU (vmwgfx) shows Quickshell's window black under Hyprland
+# (Hyprland #16175, aquamarine #360): Qt and GTK draw in software there.
+# The machine layer (/etc/simurvan/env.lua) says the same to Hyprland; this
+# covers a machine where `simurvan machine detect` has not run yet.
+vmwgfx() {
+    local d
+    for d in "$SYS"/class/drm/card*/device/driver; do
+        [[ $(readlink -- "$d" 2>/dev/null) == */vmwgfx ]] && return 0
+    done
+    return 1
+}
+if vmwgfx; then
+    export QT_QUICK_BACKEND=software GSK_RENDERER=cairo
+fi
+
+if ! command -v Hyprland >/dev/null || ! command -v qs >/dev/null; then
+    text_login "Hyprland or quickshell is missing"
+fi
+
+Hyprland --config "$GREETER_HYPR" >"$run/hyprland.log" 2>&1
+rc=$?
+# greeter/hyprland.lua writes "failed" when quickshell itself ended badly.
+if [[ -e $run/failed ]]; then
+    text_login "the greeter exited with $(cat -- "$run/failed")"
+fi
+((rc == 0)) || text_login "Hyprland exited with $rc"
+exit 0

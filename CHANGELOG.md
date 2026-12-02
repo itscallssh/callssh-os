@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0034)
+- Every boot unpacks the initramfs before init runs (`initramfs_async=0`), so Plymouth keeps the passphrase prompt on the boot screen; machines installed earlier get it with their next update. The dual-boot E2E proves the passphrase is asked through Plymouth, never on the text console.
+
 ### Fixed (ADR 0033)
 - An encrypted install includes the modules of the machine's own keyboards in the initramfs (read from sysfs, so virtio, I2C, SPI and platform keyboards work at the passphrase prompt), and checks the built image. A keyboard whose driver the kernel lacks makes *How* preselect no encryption and say why.
 - The keyboard drop-in adds each module only when the kernel being built has it, instead of `MODULES+=(name?)`: mkinitcpio's systemd hook copied `name?` into the initramfs's modules-load.d, and systemd-modules-load failed on it at every boot.

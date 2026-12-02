@@ -113,9 +113,10 @@ real_repos() { [[ -f /etc/pacman.conf.real ]] && cp /etc/pacman.conf.real /etc/p
 # Everything installer/install.sh could change, as one hash: packages,
 # fstab, snapshots, and the user's installer state.
 # ADR 0029: the state of a machine installed before the facts existed:
-# no fbcon=nodefer on any entry, fstrim.timer not enabled.
+# no fbcon=nodefer or initramfs_async=0 on any entry, fstrim.timer not
+# enabled.
 state_old() {
-    sed -i -E '/^    cmdline: /s/ fbcon=nodefer//g' /boot/limine/limine.conf
+    sed -i -E '/^    cmdline: /s/ (fbcon=nodefer|initramfs_async=0)//g' /boot/limine/limine.conf
     systemctl disable --quiet fstrim.timer
     sync
 }
@@ -229,9 +230,9 @@ login_screen() {
     local gid i
     grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet splash loglevel=3' /boot/limine/limine.conf &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
-    grep -qw 'fbcon=nodefer' /proc/cmdline &&
-        pass "the installed kernel binds its console early (fbcon=nodefer)" ||
-        fail "the installed kernel's command line lacks fbcon=nodefer" "$(cat /proc/cmdline)"
+    grep -qw 'fbcon=nodefer' /proc/cmdline && grep -qw 'initramfs_async=0' /proc/cmdline &&
+        pass "the installed kernel binds its console early (fbcon=nodefer) and unpacks the initramfs before init (initramfs_async=0)" ||
+        fail "the installed kernel's command line lacks fbcon=nodefer or initramfs_async=0" "$(cat /proc/cmdline)"
     # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
     # partition, and the config written again unchanged (no other system).
     grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
@@ -489,7 +490,7 @@ stage1() {
     # ADR 0029: a fresh install already has every state fact.
     o=$(out_of simurvan state --check)
     printf '%s\n' "$o" >>"$STATE/log"
-    grep -q 'exit=0' <<<"$o" && cmdlines_have fbcon=nodefer && systemctl is-enabled --quiet fstrim.timer &&
+    grep -q 'exit=0' <<<"$o" && cmdlines_have fbcon=nodefer && cmdlines_have initramfs_async=0 && systemctl is-enabled --quiet fstrim.timer &&
         grep -q '^\[ ok \] state' <<<"$doc" &&
         pass "state: a fresh install has every fact (fbcon=nodefer, fstrim.timer)" || fail "state after install" "$o"
     # The same machine as an older install left it; the real update below
@@ -511,7 +512,7 @@ stage1() {
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
-    grep -q '^State: cmdline' <<<"$o" && grep -q '^State: fstrim' <<<"$o" && cmdlines_have fbcon=nodefer &&
+    grep -q '^State: cmdline' <<<"$o" && grep -q '^State: fstrim' <<<"$o" && cmdlines_have fbcon=nodefer && cmdlines_have initramfs_async=0 &&
         systemctl is-enabled --quiet fstrim.timer && [[ ! -e /var/lib/simurvan/update/limine.conf.before ]] &&
         grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
         pass "state: the update brought the older machine forward, inside its snapshot pair" ||
@@ -576,14 +577,14 @@ stage2() {
 
     # ADR 0029: this boot came from the older machine's config (D put it
     # back), so the running kernel lacks the parameter.
-    ! grep -qw fbcon=nodefer /proc/cmdline && grep -q '^cmdline .*next update' <<<"$(simurvan state)" &&
+    ! grep -qwE 'fbcon=nodefer|initramfs_async=0' /proc/cmdline && grep -q '^cmdline .*next update' <<<"$(simurvan state)" &&
         pass "state: booted as an older machine (no fbcon=nodefer)" || fail "state before I" "$(cat /proc/cmdline); $(simurvan state 2>&1)"
     publish 2
     local o
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update" "$o"
-    grep -q '^State: cmdline' <<<"$o" && grep -q 'reboot when convenient' <<<"$o" && cmdlines_have fbcon=nodefer &&
+    grep -q '^State: cmdline' <<<"$o" && grep -q 'reboot when convenient' <<<"$o" && cmdlines_have fbcon=nodefer && cmdlines_have initramfs_async=0 &&
         grep -q '^cmdline .*reboot: fbcon=nodefer' <<<"$(simurvan state)" &&
         pass "state: I brought the parameter; it waits for the next boot" || fail "state after I" "$o $(simurvan state 2>&1)"
     sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
@@ -623,7 +624,7 @@ stage3() {
     journalctl -b -u simurvan-update-recover.service --no-pager >>"$STATE/log" 2>&1
     grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" && pass "K the boot service undid the update" || fail "K recovery" "$j"
     [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
-    grep -qw fbcon=nodefer /proc/cmdline && grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
+    grep -qw fbcon=nodefer /proc/cmdline && grep -qw initramfs_async=0 /proc/cmdline && grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
         pass "state: the parameter I brought is in the running kernel (slot entry too); every fact holds" ||
         fail "K state" "$(cat /proc/cmdline); $(simurvan state 2>&1)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"

@@ -134,7 +134,11 @@ pub const DEVELOPER: [&str; 15] = [
 /// and not again when Arch's deferred take-over happens later, which can
 /// meet tty1 as the login screen takes it (EIO from loadkeys, a failed
 /// systemd-vconsole-setup seen in the ISO E2E on 2026-12-02).
-pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer";
+///
+/// `initramfs_async=0` (ADR 0034): the initramfs is whole before init
+/// runs, so Plymouth never starts on a half-unpacked one and loses the
+/// passphrase prompt to the text console.
+pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0";
 
 /// The name the encrypted root is opened as (ADR 0024).
 pub const MAPPER: &str = "simurvan";
@@ -1986,7 +1990,9 @@ mod tests {
             );
         }
         for c in [cmdline("r", None), cmdline("r", Some("l"))] {
-            assert!(c.split_whitespace().any(|w| w == "fbcon=nodefer"), "{c}");
+            for p in ["fbcon=nodefer", "initramfs_async=0"] {
+                assert!(c.split_whitespace().any(|w| w == p), "{p} not in {c}");
+            }
         }
     }
 

@@ -152,6 +152,21 @@ stage1() {
     else
         fail "keyboard modules in the initramfs" "$(cat /etc/mkinitcpio.conf.d/simurvan-input.conf 2>&1) | $kbd | $(lsinitcpio -l /boot/initramfs-linux.img 2>&1 | grep -c virtio) | modules-load: $modload"
     fi
+    # ADR 0034: the boot screen held the passphrase prompt. Plymouth's
+    # agent forwards a password request only while plymouthd runs
+    # (/run/plymouth/pid), and the console agent starts only when it does
+    # not, so the first started and the second never did.
+    local agents
+    agents=$(journalctl -b -o cat --no-pager -u systemd-ask-password-plymouth.service \
+        -u systemd-ask-password-console.service -u systemd-ask-password-console.path 2>&1)
+    printf 'ask-password units this boot:\n%s\n' "$agents" >>"$STATE/log"
+    if journalctl -b -q --no-pager -u systemd-ask-password-plymouth.service -o cat | grep -q '^Started ' &&
+        ! journalctl -b -q --no-pager -u systemd-ask-password-console.service -o cat | grep -q '^Started '; then
+        pass "the passphrase was asked on the boot screen (Plymouth's agent), never on the text console"
+    else
+        fail "the boot screen held the passphrase prompt" "$agents"
+    fi
+    systemd-analyze 2>&1 | head -n 1 >>"$STATE/log"
     greeter_login
     # ADR 0032: the disk takes TRIM (discard=unmap), so the header carries
     # allow-discards (and the work-queue flags on a disk that does not

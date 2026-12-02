@@ -25,7 +25,11 @@ use crate::{Error, Exec, Machine, io_err, limine};
 /// * `fbcon=nodefer` (2026-12-02): the console is bound as the DRM driver
 ///   loads, so the console setup runs once, early; Arch's deferred
 ///   take-over met tty1 as the login screen took it (EIO).
-pub const CMDLINE_PARAMS: &[&str] = &["fbcon=nodefer"];
+/// * `initramfs_async=0` (2026-12-02, ADR 0034): the kernel finishes
+///   unpacking the initramfs before it runs init, so Plymouth starts on a
+///   whole file system and holds the passphrase prompt. Costs well under a
+///   second with Simurvan's autodetected image.
+pub const CMDLINE_PARAMS: &[&str] = &["fbcon=nodefer", "initramfs_async=0"];
 
 /// The unit trimming SSDs weekly (`util-linux`).
 pub const FSTRIM_TIMER: &str = "fstrim.timer";
@@ -313,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_machine_installed_with_everything_holds() {
-        let full = format!("{CMD} fbcon=nodefer");
+        let full = format!("{CMD} {}", CMDLINE_PARAMS.join(" "));
         let t = setup(&full, &full, true);
         assert!(t.is_some(), "test machine");
         let Some(t) = t else { return };
@@ -345,7 +349,9 @@ mod tests {
         assert!(matches!(status(&m, "fstrim"), Some(Status::Differs(_))));
         let done = converge(&m).ok();
         assert_eq!(done.as_ref().map(Vec::len), Some(2));
-        assert!(all_entries_have(&m, "fbcon=nodefer"));
+        for p in CMDLINE_PARAMS {
+            assert!(all_entries_have(&m, p), "{p}");
+        }
         // The trial entry keeps its own arguments, before ours.
         assert!(crate::limine::read_config(&m).is_ok_and(|c| {
             c.entry(crate::limine::ENTRY_TRIAL)
@@ -373,7 +379,7 @@ mod tests {
 
     #[test]
     fn the_admins_value_for_the_same_key_is_kept() {
-        let mine = format!("{CMD} fbcon=map:1");
+        let mine = format!("{CMD} fbcon=map:1 initramfs_async=0");
         let t = setup(&mine, &mine, true);
         assert!(t.is_some(), "test machine");
         let Some(t) = t else { return };
@@ -388,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_masked_timer_is_the_admins() {
-        let full = format!("{CMD} fbcon=nodefer");
+        let full = format!("{CMD} {}", CMDLINE_PARAMS.join(" "));
         let t = setup(&full, &full, false);
         assert!(t.is_some(), "test machine");
         let Some(t) = t else { return };
@@ -402,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_failing_enable_fails_the_convergence() {
-        let full = format!("{CMD} fbcon=nodefer");
+        let full = format!("{CMD} {}", CMDLINE_PARAMS.join(" "));
         let t = setup(&full, &full, false);
         assert!(t.is_some(), "test machine");
         let Some(t) = t else { return };
@@ -442,9 +448,17 @@ mod tests {
 
     #[test]
     fn missing_reads_keys_not_substrings() {
-        assert_eq!(missing("quiet fbcon=nodefer"), Vec::<&str>::new());
-        assert_eq!(missing("quiet xfbcon=nodefer"), vec!["fbcon=nodefer"]);
-        assert_eq!(missing("fbcon=map:0"), Vec::<&str>::new());
+        let late = "initramfs_async=0";
+        assert_eq!(
+            missing(&format!("quiet fbcon=nodefer {late}")),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            missing(&format!("quiet xfbcon=nodefer {late}")),
+            vec!["fbcon=nodefer"]
+        );
+        assert_eq!(missing("fbcon=map:0 initramfs_async=1"), Vec::<&str>::new());
+        assert_eq!(missing("quiet"), CMDLINE_PARAMS.to_vec());
         assert_eq!(
             overridden("fbcon=map:0 quiet"),
             vec!["fbcon=map:0".to_owned()]

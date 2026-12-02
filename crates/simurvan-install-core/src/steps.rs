@@ -100,6 +100,33 @@ pub const BASE: [&str; 23] = [
     "openssh",
 ];
 
+/// The default apps and the programmer's and machine-learning tools every
+/// install gets (ADR 0028 decisions 6, 9): the apps the keys open (Nautilus,
+/// Neovim; foot and fuzzel are in base.txt; Chromium is not on the ISO:
+/// simurvan-apps-online installs it on the first boot with internet), the build and
+/// Python tool chain, everyday command-line tools and rootless containers
+/// (Podman, with its Docker-compatible command). GPU compute (CUDA, `ROCm`)
+/// is not here: the hardware report names it. Here, not in base.txt,
+/// until the aarch64 lock carries them (the next snapshot move), as with
+/// xdg-desktop-portal-gtk above.
+pub const DEVELOPER: [&str; 15] = [
+    "nautilus",
+    "neovim",
+    "xdg-utils",
+    "git",
+    "base-devel",
+    "python",
+    "python-pip",
+    "uv",
+    "ripgrep",
+    "fd",
+    "fzf",
+    "jq",
+    "btop",
+    "podman",
+    "podman-docker",
+];
+
 /// Kernel options beyond the root: a quiet boot to the login screen (ADR 0014).
 pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0";
 
@@ -202,7 +229,8 @@ fn write(
     })
 }
 
-/// The package list: [`BASE`] and the lines of `packages/base.txt`.
+/// The package list: [`BASE`], [`DEVELOPER`] and the lines of
+/// `packages/base.txt`.
 ///
 /// # Errors
 ///
@@ -216,12 +244,18 @@ pub fn packages<E: Exec>(m: &Machine<E>, env: &Env) -> Result<Vec<String>, Error
     Ok(package_list(&text))
 }
 
-/// [`BASE`] and the package names of a `base.txt` (comments and blank
-/// lines dropped, each name once): what pacstrap installs, and what the
-/// ISO's system image is built from (`simurvan-installer --packages`).
+/// [`BASE`], [`DEVELOPER`] and the package names of a `base.txt`
+/// (comments and blank lines dropped, each name once): what pacstrap
+/// installs, and what the ISO's system image is built from
+/// (`simurvan-installer --packages`).
 #[must_use]
 pub fn package_list(base_txt: &str) -> Vec<String> {
     let mut out: Vec<String> = BASE.iter().map(|s| (*s).to_owned()).collect();
+    for p in DEVELOPER {
+        if !out.iter().any(|x| x == p) {
+            out.push(p.to_owned());
+        }
+    }
     for l in base_txt.lines() {
         let l = l.split('#').next().unwrap_or("").trim();
         if !l.is_empty() && !out.iter().any(|x| x == l) {
@@ -1449,6 +1483,7 @@ fn install_steps<E: Exec>(
             "snapper-timeline.timer",
             "snapper-cleanup.timer",
             "simurvan-firstboot.service",
+            "simurvan-apps-online.service",
             "bluetooth.service",
             "power-profiles-daemon.service",
             "greetd.service",
@@ -1466,6 +1501,11 @@ fn install_steps<E: Exec>(
         ],
     )?;
     chroot(m, env, STEPS[9], &["fc-cache", "-f"])?;
+    // The machine layer (ADR 0028): each screen's scale and the GPU's
+    // fallbacks in /etc/simurvan, from this machine's /sys, so the first
+    // login is already right. simurvan-machine.service writes it again at
+    // every boot, so a failure here does not stop the install.
+    let _ = chroot(m, env, STEPS[9], &["simurvan", "machine", "detect"]);
     chroot(
         m,
         env,
@@ -1475,7 +1515,7 @@ fn install_steps<E: Exec>(
             "-l",
             &a.username,
             "-c",
-            "/usr/lib/simurvan/setup-user",
+            "/usr/share/simurvan/bin/setup-user",
         ],
     )?;
     // The initramfs, with the keymap, Plymouth and Simurvan's boot screen
@@ -2809,6 +2849,55 @@ mod install_tests {
         assert!(
             !seen.iter().any(|c| c.starts_with("wipefs")),
             "erased a disk that is in use"
+        );
+    }
+
+    #[test]
+    fn the_machine_layer_is_written_before_the_users_first_files() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: script(),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        let seen = m.exec.seen();
+        // ADR 0028: /etc/simurvan from this machine, then setup-user from
+        // Simurvan's one home.
+        let detect = seen
+            .iter()
+            .position(|c| c == "arch-chroot /mnt simurvan machine detect");
+        let setup = seen
+            .iter()
+            .position(|c| c.ends_with("/usr/share/simurvan/bin/setup-user"));
+        assert!(
+            detect.is_some() && setup.is_some() && detect < setup,
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn every_install_gets_the_default_apps_and_developer_tools_once() {
+        let l = package_list("foot\ngit # twice\nfuzzel\n");
+        assert!(!l.iter().any(|x| x == "chromium"), "{l:?}");
+        for p in [
+            "nautilus",
+            "neovim",
+            "base-devel",
+            "uv",
+            "podman",
+            "foot",
+            "fuzzel",
+        ] {
+            assert!(l.iter().any(|x| x == p), "{p} missing from {l:?}");
+        }
+        assert_eq!(l.iter().filter(|x| *x == "git").count(), 1);
+        // GPU compute is never installed by default.
+        assert!(
+            !l.iter()
+                .any(|x| x.starts_with("cuda") || x.starts_with("rocm"))
         );
     }
 }

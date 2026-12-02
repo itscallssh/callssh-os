@@ -48,7 +48,17 @@ fn healthy() -> (tempfile::TempDir, Host) {
     );
     let bin = r.join("usr/bin");
     fs::create_dir_all(&bin).expect("bin");
-    for b in ["pacman", "snapper", "Hyprland", "quickshell"] {
+    for b in [
+        "pacman",
+        "snapper",
+        "Hyprland",
+        "quickshell",
+        "foot",
+        "fuzzel",
+        "nautilus",
+        "chromium",
+        "nvim",
+    ] {
         exe(&bin, b);
     }
     let cfg = r.join("home/u/.config/simurvan/system.toml");
@@ -189,4 +199,28 @@ fn a_missing_snapper_filter_fails_the_update_check() {
     let (t, host) = healthy();
     fs::remove_file(t.path().join("etc/snapper/filters/simurvan.txt")).expect("rm");
     assert_eq!(status_of(&host, "update"), Status::Fail);
+}
+
+#[test]
+fn a_missing_default_app_warns_with_its_package() {
+    let (t, host) = healthy();
+    fs::remove_file(t.path().join("usr/bin/nvim")).expect("rm");
+    let r = run_all(&host)
+        .into_iter()
+        .find(|r| r.id == "apps")
+        .expect("apps");
+    assert_eq!(r.status, Status::Warn);
+    assert!(r.hint.contains("sudo pacman -S neovim"), "{r}");
+}
+
+#[test]
+fn a_missing_chromium_is_a_note_until_it_comes_online() {
+    let (t, host) = healthy();
+    fs::remove_file(t.path().join("usr/bin/chromium")).expect("rm");
+    let r = run_all(&host)
+        .into_iter()
+        .find(|r| r.id == "apps")
+        .expect("apps");
+    assert_eq!(r.status, Status::Pass);
+    assert!(r.summary.contains("pending: chromium"), "{r}");
 }

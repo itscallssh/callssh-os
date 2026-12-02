@@ -46,12 +46,32 @@ else
     say "FAIL no USB stick: $(lsblk -n -d -o PATH,TRAN | tr '\n' ' ')"
 fi
 
+# ADR 0031: an entry already called "Simurvan" proves nothing. This one
+# starts Simurvan's path on Windows' EFI partition (an earlier install's,
+# or another disk's): the install keeps it and puts its own first.
+decoy=$(lsblk -n -d -o PARTUUID /dev/vda1 | tr -d ' ')
+efibootmgr -q --create --disk /dev/vda --part 1 --loader '\EFI\simurvan\BOOTX64.EFI' --label Simurvan ||
+    say "FAIL the decoy boot entry could not be written"
+
 t0=$(date +%s)
 if simurvan-install --answers /root/answers; then
     say "PASS installed into the free space in $(($(date +%s) - t0))s"
 else
     say "FAIL the free-space install"
     poweroff
+fi
+
+# The firmware entry (ADR 0031): exactly one starts Simurvan from its own
+# EFI partition and comes first in BootOrder; the decoy is untouched.
+own=$(lsblk -n -l -o PARTLABEL,PARTUUID /dev/vda | awk '$1 == "Simurvan" && $2 == "EFI" {print $3}')
+entries=$(efibootmgr -v 2>&1)
+first=$(sed -n 's/^BootOrder: \([0-9A-Fa-f]\{4\}\).*/\1/p' <<<"$entries")
+ours=$(grep -i -- "$own" <<<"$entries" | grep -ic 'simurvan.BOOTX64.EFI')
+if [[ -n $own && $ours -eq 1 ]] && grep -i -- "$own" <<<"$entries" | grep -q "^Boot$first" &&
+    grep -i -- "$decoy" <<<"$entries" | grep -qi 'simurvan.BOOTX64.EFI'; then
+    say "PASS one firmware entry starts Simurvan from its own EFI partition, first in BootOrder; the decoy is kept"
+else
+    say "FAIL the firmware entry: own=$own decoy=$decoy first=$first $(tr '\n' ' ' <<<"$entries")"
 fi
 
 # The test's service into the installed, encrypted system.

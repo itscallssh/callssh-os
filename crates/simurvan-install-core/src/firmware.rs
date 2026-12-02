@@ -1,0 +1,365 @@
+//! The firmware's boot entry for Simurvan (ADR 0031).
+//!
+//! An entry is Simurvan's when it starts `\EFI\simurvan\BOOTX64.EFI`, and
+//! it is this install's when its hard drive node names this install's EFI
+//! partition. Labels prove nothing: the firmware, the user or an earlier
+//! install may call anything "Simurvan". The entry is written, then read
+//! back from efivarfs: firmware that accepts the write and keeps nothing
+//! is refused, never assumed.
+
+use simurvan_system::{Exec, Machine, limine};
+
+/// What became of this install's firmware entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// It was already there, in `BootOrder`.
+    Present,
+    /// It was written and read back, first in `BootOrder`.
+    Created,
+    /// The firmware would not keep it (why, in words).
+    Refused(String),
+}
+
+/// What [`register`] did, for the install's notes and journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub outcome: Outcome,
+    /// Entries removed: Simurvan's, on a partition that no longer exists,
+    /// or this install's, left out of `BootOrder` (written again first).
+    pub removed: Vec<u16>,
+}
+
+fn is_ours(e: &limine::FirmwareEntry) -> bool {
+    let want = format!("\\{}", limine::LIMINE_PRIMARY.replace('/', "\\"));
+    e.path.replace('/', "\\").eq_ignore_ascii_case(&want)
+}
+
+fn on(e: &limine::FirmwareEntry, partuuid: &str) -> bool {
+    e.partition
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case(partuuid))
+}
+
+/// The partition GUIDs of every partition the live system sees, lower
+/// case; empty when they cannot be listed, which removes nothing.
+fn partitions<E: Exec>(live: &Machine<E>) -> Vec<String> {
+    live.exec
+        .output("lsblk", &["-n", "-l", "-o", "PARTUUID"])
+        .map(|s| {
+            s.lines()
+                .map(|l| l.trim().to_ascii_lowercase())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Make sure the firmware starts this install's Limine (`disk`, partition
+/// number `part`, partition GUID `partuuid`) from its own entry, first in
+/// `BootOrder`. Entries of other systems are never touched; Simurvan's on
+/// a partition that still exists (another disk's install) are kept.
+pub fn register<E: Exec>(
+    live: &Machine<E>,
+    disk: &str,
+    part: &str,
+    partuuid: &str,
+) -> Registration {
+    let Some(before) = limine::firmware_entries(live) else {
+        return Registration {
+            outcome: Outcome::Refused("the firmware's variables cannot be read".to_owned()),
+            removed: Vec::new(),
+        };
+    };
+    let alive = partitions(live);
+    let mut removed = Vec::new();
+    let mut present = false;
+    for e in before.iter().filter(|e| is_ours(e)) {
+        let stale = if on(e, partuuid) {
+            if e.in_order {
+                present = true;
+            }
+            !e.in_order
+        } else {
+            !alive.is_empty()
+                && e.partition
+                    .as_deref()
+                    .is_some_and(|p| !alive.iter().any(|a| a.eq_ignore_ascii_case(p)))
+        };
+        if stale {
+            let num = format!("{:04X}", e.number);
+            if live
+                .exec
+                .output(
+                    "efibootmgr",
+                    &["--quiet", "--bootnum", &num, "--delete-bootnum"],
+                )
+                .is_ok()
+            {
+                removed.push(e.number);
+            }
+        }
+    }
+    if present {
+        return Registration {
+            outcome: Outcome::Present,
+            removed,
+        };
+    }
+    let created = live.exec.output(
+        "efibootmgr",
+        &[
+            "--create",
+            "--disk",
+            disk,
+            "--part",
+            part,
+            "--loader",
+            "\\EFI\\simurvan\\BOOTX64.EFI",
+            "--label",
+            "Simurvan",
+            "--unicode",
+        ],
+    );
+    let outcome = match created {
+        Err(e) => Outcome::Refused(format!("efibootmgr could not write it: {e}")),
+        Ok(_) => match limine::firmware_entries(live) {
+            Some(after)
+                if after
+                    .iter()
+                    .any(|e| is_ours(e) && on(e, partuuid) && e.in_order) =>
+            {
+                Outcome::Created
+            }
+            Some(_) => Outcome::Refused(
+                "the firmware accepted the entry but did not keep it (its boot list may be full)"
+                    .to_owned(),
+            ),
+            None => Outcome::Refused("the firmware's variables cannot be read back".to_owned()),
+        },
+    };
+    Registration { outcome, removed }
+}
+
+/// For the installer's tests: an empty boot list on `root` whose firmware
+/// keeps what `efibootmgr --create` writes, as entry 1 on `partuuid`.
+#[cfg(test)]
+pub(crate) fn keeps(
+    root: &std::path::Path,
+    exec: crate::fake::Script,
+    partuuid: &str,
+) -> crate::fake::Script {
+    tests::order(root, &[]);
+    let (root, partuuid) = (root.to_owned(), partuuid.to_owned());
+    exec.effect("efibootmgr --create", move || {
+        tests::entry(
+            &root,
+            1,
+            "Simurvan",
+            &partuuid,
+            "\\EFI\\simurvan\\BOOTX64.EFI",
+        );
+        tests::order(&root, &[1]);
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::fake::Script;
+    use simurvan_system::limine::{GLOBAL_GUID, guid_bytes, load_option_bytes};
+    use std::path::Path;
+
+    const OURS: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const OTHER_DISK: &str = "11111111-2222-3333-4444-555555555555";
+    const GONE: &str = "99999999-8888-7777-6666-555555555555";
+    const LOADER: &str = "\\EFI\\simurvan\\BOOTX64.EFI";
+
+    fn var(root: &Path, name: &str, bytes: &[u8]) {
+        let dir = root.join(limine::EFIVARS.trim_start_matches('/'));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        assert!(std::fs::write(dir.join(format!("{name}-{GLOBAL_GUID}")), bytes).is_ok());
+    }
+
+    pub(crate) fn entry(root: &Path, number: u16, label: &str, partuuid: &str, path: &str) {
+        let part = guid_bytes(partuuid).unwrap_or([0; 16]);
+        var(
+            root,
+            &format!("Boot{number:04X}"),
+            &load_option_bytes(label, part, path),
+        );
+    }
+
+    pub(crate) fn order(root: &Path, numbers: &[u16]) {
+        let mut b = vec![7, 0, 0, 0];
+        for n in numbers {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        var(root, "BootOrder", &b);
+    }
+
+    fn live(root: &Path, exec: Script) -> Machine<Script> {
+        Machine {
+            root: root.to_owned(),
+            exec: exec.lenient(),
+        }
+    }
+
+    #[test]
+    fn an_entry_already_there_is_kept_and_nothing_written() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        entry(t.path(), 1, "Simurvan", OURS, LOADER);
+        order(t.path(), &[1]);
+        let machine = live(t.path(), Script::default());
+        let r = register(&machine, "/dev/vda", "1", OURS);
+        assert_eq!(r.outcome, Outcome::Present);
+        assert_eq!(r.removed, Vec::<u16>::new());
+        assert!(
+            !machine
+                .exec
+                .seen()
+                .iter()
+                .any(|c| c.starts_with("efibootmgr"))
+        );
+    }
+
+    #[test]
+    fn a_label_alone_is_not_an_entry() {
+        // An entry called Simurvan that starts something else, and one on a
+        // removed partition: neither stops this install's own.
+        let Ok(t) = tempfile::tempdir() else { return };
+        entry(t.path(), 2, "Simurvan", OURS, "\\EFI\\BOOT\\BOOTX64.EFI");
+        entry(t.path(), 3, "Simurvan", GONE, LOADER);
+        entry(t.path(), 4, "Simurvan", OTHER_DISK, LOADER);
+        entry(
+            t.path(),
+            0,
+            "Windows Boot Manager",
+            OTHER_DISK,
+            "\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+        );
+        order(t.path(), &[0, 2, 3, 4]);
+        let root = t.path().to_owned();
+        let parts = format!("{OURS}\n{OTHER_DISK}\n\n");
+        let machine = live(
+            t.path(),
+            Script::default()
+                .ok("lsblk -n -l -o PARTUUID", &parts)
+                .effect("efibootmgr --create", move || {
+                    entry(&root, 5, "Simurvan", OURS, LOADER);
+                    order(&root, &[5, 0, 2, 4]);
+                }),
+        );
+        let r = register(&machine, "/dev/vda", "1", OURS);
+        let seen = machine.exec.seen();
+        assert!(
+            seen.iter()
+                .any(|c| c == "efibootmgr --quiet --bootnum 0003 --delete-bootnum"),
+            "{seen:?}"
+        );
+        // Another disk's Simurvan, Windows and the mislabelled entry stay.
+        for keep in ["0000", "0002", "0004"] {
+            assert!(
+                !seen
+                    .iter()
+                    .any(|c| c.contains(&format!("--bootnum {keep}"))),
+                "{seen:?}"
+            );
+        }
+        assert_eq!(r.removed, vec![3]);
+        assert_eq!(r.outcome, Outcome::Created);
+    }
+
+    #[test]
+    fn an_entry_written_and_read_back_is_created() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        order(t.path(), &[]);
+        let root = t.path().to_owned();
+        let machine = live(
+            t.path(),
+            Script::default().effect("efibootmgr --create", move || {
+                entry(&root, 7, "Simurvan", OURS, LOADER);
+                order(&root, &[7]);
+            }),
+        );
+        let r = register(&machine, "/dev/nvme0n1", "5", OURS);
+        assert_eq!(r.outcome, Outcome::Created);
+        assert!(machine.exec.seen().iter().any(|c| c.starts_with(
+            "efibootmgr --create --disk /dev/nvme0n1 --part 5 --loader \\EFI\\simurvan\\BOOTX64.EFI --label Simurvan"
+        )));
+    }
+
+    #[test]
+    fn an_entry_out_of_boot_order_is_written_again_first() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        entry(t.path(), 1, "Simurvan", OURS, LOADER);
+        order(t.path(), &[]);
+        let root = t.path().to_owned();
+        let machine = live(
+            t.path(),
+            Script::default()
+                .ok("lsblk -n -l -o PARTUUID", &format!("{OURS}\n"))
+                .effect("efibootmgr --create", move || {
+                    entry(&root, 2, "Simurvan", OURS, LOADER);
+                    order(&root, &[2]);
+                }),
+        );
+        let r = register(&machine, "/dev/vda", "1", OURS);
+        assert_eq!(r.removed, vec![1]);
+        assert_eq!(r.outcome, Outcome::Created);
+    }
+
+    #[test]
+    fn firmware_that_keeps_nothing_or_refuses_is_refused() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        order(t.path(), &[]);
+        // Accepted, then nothing there: a full or forgetful NVRAM.
+        let silent = live(t.path(), Script::default());
+        let r = register(&silent, "/dev/vda", "1", OURS);
+        assert!(
+            matches!(&r.outcome, Outcome::Refused(why) if why.contains("did not keep")),
+            "{r:?}"
+        );
+        // efibootmgr itself fails (No space left on device).
+        let full = live(
+            t.path(),
+            Script::default().fail(
+                "efibootmgr --create",
+                "Could not prepare Boot variable: No space left on device",
+            ),
+        );
+        let r = register(&full, "/dev/vda", "1", OURS);
+        assert!(
+            matches!(&r.outcome, Outcome::Refused(why) if why.contains("No space left")),
+            "{r:?}"
+        );
+        // No efivarfs at all.
+        let Ok(empty) = tempfile::tempdir() else {
+            return;
+        };
+        let none = live(empty.path(), Script::default());
+        assert!(matches!(
+            register(&none, "/dev/vda", "1", OURS).outcome,
+            Outcome::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn partitions_that_cannot_be_listed_remove_nothing() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        entry(t.path(), 3, "Simurvan", GONE, LOADER);
+        order(t.path(), &[3]);
+        let machine = live(
+            t.path(),
+            Script::default().fail("lsblk -n -l -o PARTUUID", "no"),
+        );
+        let r = register(&machine, "/dev/vda", "1", OURS);
+        assert_eq!(r.removed, Vec::<u16>::new());
+        assert!(
+            !machine
+                .exec
+                .seen()
+                .iter()
+                .any(|c| c.contains("--delete-bootnum"))
+        );
+    }
+}

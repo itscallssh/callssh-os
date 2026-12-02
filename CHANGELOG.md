@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0031)
+- The firmware boot entry is matched by its partition and path, not its label, and read back after it is written. An old "Simurvan" entry no longer stops the install's own; stale Simurvan entries on removed partitions are removed; firmware that refuses or forgets the entry no longer fails a whole-disk install at its last step (it boots through the standard path), and stops a dual-boot install with the steps to fix it.
+
 ### Fixed (ADR 0030)
 - A keyboard that is not Latin (Russian, Greek, Ukrainian, Hebrew, Arabic and others) left the login screen with no Latin layout, so the password set at install could not be typed. The first layout now always types Latin: a Latin choice first, any other after US English (`ru` gives `us,ru,ir`). Proved in the dual-boot E2E with a Russian keyboard: the passphrase at the boot screen and the password at the login screen.
 

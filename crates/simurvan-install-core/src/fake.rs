@@ -3,13 +3,27 @@
 use simurvan_system::{Error, Exec};
 use std::cell::RefCell;
 
-#[derive(Default, Debug)]
+/// Something a call changes on disk, as the real program would.
+type Effect = (String, Box<dyn Fn()>);
+
+#[derive(Default)]
 pub struct Script {
     pub calls: RefCell<Vec<(String, Result<String, String>)>>,
     pub seen: RefCell<Vec<String>>,
     /// Accept any call not scripted, answering empty output (for long
     /// sequences where only some calls matter).
     pub lenient: bool,
+    effects: RefCell<Vec<Effect>>,
+}
+
+impl std::fmt::Debug for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Script")
+            .field("calls", &self.calls)
+            .field("seen", &self.seen)
+            .field("lenient", &self.lenient)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Script {
@@ -25,6 +39,14 @@ impl Script {
             .push((prefix.to_owned(), Err(err.to_owned())));
         self
     }
+    /// Run `then` whenever a call starting with `prefix` is made (once
+    /// answered as scripted): the files the real program would change.
+    pub fn effect(self, prefix: &str, then: impl Fn() + 'static) -> Self {
+        self.effects
+            .borrow_mut()
+            .push((prefix.to_owned(), Box::new(then)));
+        self
+    }
     pub fn lenient(mut self) -> Self {
         self.lenient = true;
         self
@@ -38,6 +60,11 @@ impl Script {
             .collect::<Vec<_>>()
             .join(" ");
         self.seen.borrow_mut().push(cmd.clone());
+        for (prefix, then) in self.effects.borrow().iter() {
+            if cmd.starts_with(prefix.as_str()) {
+                then();
+            }
+        }
         let mut calls = self.calls.borrow_mut();
         let pos = if self.lenient {
             calls.iter().position(|(p, _)| cmd.starts_with(p.as_str()))

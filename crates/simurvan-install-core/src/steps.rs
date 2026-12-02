@@ -1586,7 +1586,8 @@ fn install_steps<E: Exec>(
         Target::Disk => "1".to_owned(),
         Target::Free { esp, .. } => esp.to_string(),
     };
-    install_limine(&target, disk, &part, others, &cmdline).map_err(step_err(STEPS[10]))?;
+    install_limine(&target, others, &cmdline).map_err(step_err(STEPS[10]))?;
+    boot_entry(m, disk, &part, own.as_deref(), &plan.target, progress)?;
     // The first copy of the kernel files in @; the pacman hook keeps it current.
     chroot(m, env, STEPS[10], &["simurvan", "boot", "backup"])?;
 
@@ -1711,17 +1712,14 @@ pub fn unpin(fstab: &str) -> String {
 
 /// Limine on the new system's EFI partition (`target` is the new system's
 /// root): both slots filled with the installed kernel, the standard config,
-/// the EFI binary at Simurvan's path and the removable path, and a firmware
-/// boot entry.
+/// the EFI binary at Simurvan's path and the removable path. The firmware
+/// entry is [`crate::firmware::register`]'s.
 ///
 /// # Errors
 ///
-/// Fails when a file is missing, the config does not check out, or the
-/// firmware entry cannot be created.
+/// Fails when a file is missing or the config does not check out.
 pub fn install_limine<E: Exec>(
     target: &Machine<&E>,
-    disk: &str,
-    part: &str,
     others: Vec<limine::Chain>,
     cmdline: &str,
 ) -> Result<(), simurvan_system::Error> {
@@ -1757,25 +1755,52 @@ pub fn install_limine<E: Exec>(
                 source: e,
             })?;
     }
-    let list = target.exec.output("efibootmgr", &[])?;
-    if !list.lines().any(|l| l.contains("Simurvan")) {
-        target.exec.output(
-            "efibootmgr",
-            &[
-                "--create",
-                "--disk",
-                disk,
-                "--part",
-                part,
-                "--loader",
-                "\\EFI\\simurvan\\BOOTX64.EFI",
-                "--label",
-                "Simurvan",
-                "--unicode",
-            ],
-        )?;
-    }
     Ok(())
+}
+
+/// The firmware's entry for this install (ADR 0031). A refusal on a disk
+/// of its own is a note: the firmware starts the disk's standard path,
+/// which is Simurvan's. Beside another system it stops the install, since
+/// the firmware may pick the other system's EFI partition instead.
+fn boot_entry<E: Exec>(
+    m: &Machine<E>,
+    disk: &str,
+    part: &str,
+    partuuid: Option<&str>,
+    target: &Target,
+    progress: &mut dyn FnMut(Event),
+) -> Result<(), Error> {
+    let reg = match partuuid {
+        Some(uuid) => crate::firmware::register(m, disk, part, uuid),
+        None => crate::firmware::Registration {
+            outcome: crate::firmware::Outcome::Refused(
+                "the EFI partition has no partition GUID".to_owned(),
+            ),
+            removed: Vec::new(),
+        },
+    };
+    for n in &reg.removed {
+        progress(Event::Note(format!(
+            "Removed an old Simurvan boot entry (Boot{n:04X}) that pointed at a partition no longer there"
+        )));
+    }
+    let crate::firmware::Outcome::Refused(why) = reg.outcome else {
+        return Ok(());
+    };
+    match target {
+        Target::Disk => {
+            progress(Event::Note(format!(
+                "The firmware kept no boot entry for Simurvan ({why}); it starts through the disk's standard path"
+            )));
+            Ok(())
+        }
+        Target::Free { .. } => Err(Error::Step {
+            step: STEPS[10],
+            message: format!(
+                "the firmware kept no boot entry for Simurvan ({why}). Simurvan is installed and the other system is untouched, but the firmware may start the other one. In the firmware's setup, remove boot entries you no longer use and add one for \\EFI\\simurvan\\BOOTX64.EFI on the Simurvan EFI partition"
+            ),
+        }),
+    }
 }
 
 /// What must hold before the reboot is offered.
@@ -1877,6 +1902,60 @@ mod tests {
 )]
 mod install_tests {
     use super::*;
+
+    /// The new EFI partition's GUID in the install scripts.
+    const OWN_ESP: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    #[test]
+    fn a_refused_boot_entry_is_a_note_alone_and_a_stop_beside_another_system() {
+        // No firmware variables: nothing can be read back, so it is refused.
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default().lenient(),
+        };
+        let mut events = Vec::new();
+        let alone = boot_entry(
+            &m,
+            "/dev/vda",
+            "1",
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            &Target::Disk,
+            &mut |e| events.push(e),
+        );
+        assert!(alone.is_ok(), "{alone:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Note(n) if n.contains("standard path"))),
+            "{events:?}"
+        );
+        let beside = Target::Free {
+            gap: crate::disks::Gap {
+                start: 2048,
+                end: 4095,
+                sector: 512,
+            },
+            reclaim: Vec::new(),
+            esp: 5,
+            root: 6,
+        };
+        let stop = boot_entry(
+            &m,
+            "/dev/nvme0n1",
+            "5",
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            &beside,
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&stop, Err(Error::Step { message, .. }) if message.contains("other system is untouched")),
+            "{stop:?}"
+        );
+        // No partition GUID for the EFI partition: refused, never guessed.
+        let no_guid = boot_entry(&m, "/dev/nvme0n1", "5", None, &beside, &mut |_| {});
+        assert!(no_guid.is_err());
+    }
     use crate::answers::Answers;
     use crate::fake::Script;
     use crate::plan::Plan;
@@ -2368,7 +2447,7 @@ mod install_tests {
         let Some(c) = confirmed() else { return };
         let m = Machine {
             root: t.path().to_owned(),
-            exec: script(),
+            exec: crate::firmware::keeps(t.path(), script(), OWN_ESP),
         };
         let mut events = Vec::new();
         let r = install(&m, &Env::default(), &c, &mut |e| events.push(e));
@@ -2501,7 +2580,7 @@ mod install_tests {
         let Ok(c) = c else { return };
         let m = Machine {
             root: t.path().to_owned(),
-            exec: mounted(Script::default(), 7, "/dev/mapper/simurvan", "/dev/nvme0n1p5")
+            exec: crate::firmware::keeps(t.path(), mounted(Script::default(), 7, "/dev/mapper/simurvan", "/dev/nvme0n1p5")
                 .ok(
                     "bsdtar -xOf",
                     "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
@@ -2515,8 +2594,7 @@ mod install_tests {
                 .ok("blkid -s PARTUUID", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
                 .ok("blkid -s UUID -o value /dev/mapper/simurvan", "fs-uuid\n")
                 .ok("blkid -s UUID -o value /dev/nvme0n1p6", "luks-uuid\n")
-                .ok("efibootmgr", "BootOrder: 0000\nBoot0000* Windows Boot Manager\n")
-                .lenient(),
+                .lenient(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
         };
         let r = install(&m, &Env::default(), &c, &mut |_| {});
         assert!(r.is_ok(), "{r:?}");

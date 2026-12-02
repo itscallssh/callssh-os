@@ -324,7 +324,7 @@ fn sync_once<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
 /// Downloads a transaction's packages first, from the package caches and,
 /// if one fails (a signature missing on a live mirror), again from the
 /// archive alone (ADR 0019). Shipped by the simurvan package.
-pub const PACMAN_FETCH: &str = "/usr/lib/simurvan/pacman-fetch";
+pub const PACMAN_FETCH: &str = "/usr/share/simurvan/bin/pacman-fetch";
 
 /// Download what `pacman -Su` will install, before anything changes. A
 /// system without pacman-fetch (a simurvan older than ADR 0019) skips this
@@ -1716,12 +1716,16 @@ mod tests {
         assert!(!root.join("var/lib/simurvan/update/journal").exists());
     }
 
-    const FETCH: &str = "/usr/lib/simurvan/pacman-fetch -u";
+    const FETCH: &str = "/usr/share/simurvan/bin/pacman-fetch -u";
 
     #[test]
     fn packages_are_downloaded_first_when_pacman_fetch_is_there() {
         let Some(tmp) = setup() else { return };
-        write(tmp.path(), "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        write(
+            tmp.path(),
+            "usr/share/simurvan/bin/pacman-fetch",
+            "#!/bin/sh\n",
+        );
         let m = machine(tmp.path(), Script::default().code(FETCH, 0));
         assert!(download(&m).is_ok());
         assert!(m.exec.done(), "{:?}", m.exec.seen());
@@ -1739,7 +1743,7 @@ mod tests {
     fn a_failed_download_stops_the_update_before_the_snapshot() {
         let Some(tmp) = setup() else { return };
         let root = tmp.path();
-        write(root, "usr/lib/simurvan/pacman-fetch", "#!/bin/sh\n");
+        write(root, "usr/share/simurvan/bin/pacman-fetch", "#!/bin/sh\n");
         let script = Script::default()
             .out(DF, "Avail\n53687091200\n")
             .out(SYNC, "")

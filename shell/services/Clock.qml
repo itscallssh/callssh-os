@@ -13,7 +13,8 @@ Singleton {
     }
 
     readonly property date now: clock.date
-    readonly property string time: Qt.formatTime(now, "HH:mm")
+    // The bar section (ADR 0028 layers): "clock" is a Qt time format.
+    readonly property string time: Qt.formatTime(now, Layers.bar.clock || "HH:mm")
     readonly property var jalali: toJalali(now.getFullYear(), now.getMonth() + 1, now.getDate())
     readonly property string dateFa: weekdaysFa[now.getDay()] + " " + digitsFa(jalali[2]) + " " + monthsFa[jalali[1] - 1]
 

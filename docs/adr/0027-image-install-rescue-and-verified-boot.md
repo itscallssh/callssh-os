@@ -125,6 +125,12 @@ Repository hygiene found in the audit:
    (`systemd-cryptenroll --recovery-key`) is shown as text and as a QR
    code on the console; the person types its last group back before the
    install finishes. It is never written to the disk or a log.
+   *As built (2026-12-02):* the preset is on *How* (No is one key away);
+   cryptsetup's own Argon2id benchmark at luksFormat; the recovery key is
+   8 groups of 6 digits from `/dev/urandom` in a second LUKS2 key slot
+   (`luksAddKey` from a tmpfs file, PBKDF2 since it has ~159 bits), typed
+   at the same passphrase prompt; *Done* shows it as text and QR and waits
+   for its last group typed back.
 5. **Preflight gains** AC power or battery above 30 %, BitLocker on any
    NTFS partition of the target disk (shown, and a *stop* for anything
    that would change Secure Boot keys), and the same checks as

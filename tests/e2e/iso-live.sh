@@ -314,6 +314,58 @@ if ! findmnt /mnt >/dev/null && [[ ! -e /dev/mapper/simurvan ]]; then
 else
     say "FAIL Done showed with the new system still in use: $(findmnt -R /mnt | tr '\n' ' ')"
 fi
+# Repair from the ISO (installer comparison, gap 8; ADR 0027 D): R on
+# Welcome finds the system just installed, opens it at /mnt the way it
+# boots, runs its own doctor and boot loader repair, lists its snapshots,
+# and Esc lets it go again. Nothing is rolled back here (the installed
+# system's own tests follow).
+# The guided installer still waits on Done on tty2 (its Enter restarts the
+# machine, the end of this live run), so the repair runs on tty3.
+rm -f /run/simurvan/repair.log
+systemctl mask --runtime --now getty@tty3.service autovt@tty3.service >/dev/null 2>&1 || true
+# shellcheck disable=SC2016  # expanded by the inner bash
+TERM=linux openvt -c 3 -s -- /bin/bash -c \
+    'env TERM=linux /usr/local/bin/simurvan-installer --no-reboot 2>/root/tui-r.err; echo "installer exit status $?" >>/root/tui-r.err' &
+tui "E2E-KEYS r" 8
+tui "E2E-SHOT installer-11-repair-found" 3
+tui "E2E-KEYS {ret}" 2
+tui "E2E-SHOT installer-12-repair-open" 4
+if findmnt -n -o SOURCE /mnt | grep -q '\[/@\]' && findmnt /mnt/boot >/dev/null && findmnt /mnt/.snapshots >/dev/null; then
+    say "PASS repair opened the installed system at /mnt as it boots (@, /boot, /.snapshots)"
+else
+    say "FAIL repair did not open the system: $(findmnt -R /mnt 2>&1 | tr '\n' ' ')"
+fi
+tui "E2E-KEYS {down}{down}{down}{ret}" 1
+tui "E2E-SHOT installer-13-repair-doctor" 20
+tui "E2E-KEYS {ret}{up}{ret}" 1
+sleep 20
+tui "E2E-KEYS {ret}{up}{ret}" 1
+tui "E2E-SHOT installer-14-repair-snapshots" 6
+if grep -q '^Check the system (simurvan doctor): ' /run/simurvan/repair.log &&
+    grep -q '^\[ ok \]' /run/simurvan/repair.log &&
+    grep -q '^Repair the boot loader (Limine and its menu): done' /run/simurvan/repair.log; then
+    say "PASS repair ran the system's own doctor and repaired its boot loader"
+else
+    say "FAIL repair's jobs: $(tr '\n' ' ' </run/simurvan/repair.log 2>&1 | cut -c1-600)"
+fi
+tui "E2E-KEYS {esc}" 2
+tui "E2E-KEYS {esc}" 4
+tui "E2E-KEYS {esc}" 3
+repairing() { pgrep -f '^/usr/local/bin/simurvan-installer --no-reboot' >/dev/null; }
+for _ in $(seq 1 20); do
+    repairing || break
+    sleep 1
+done
+if ! findmnt /mnt >/dev/null && ! repairing; then
+    say "PASS repair let the system go again (nothing mounted at /mnt)"
+else
+    say "FAIL after repair: $(findmnt -R /mnt 2>&1 | tr '\n' ' ') $(pgrep -af simurvan-installer)"
+    pkill -f '^/usr/local/bin/simurvan-installer --no-reboot' 2>/dev/null || true
+    umount -R /mnt 2>/dev/null || true
+fi
+# Back to the guided installer's Done on tty2.
+chvt 2
+
 # The test's own files go in now: the new system mounted again by the
 # test, as the dual-boot run does.
 root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')

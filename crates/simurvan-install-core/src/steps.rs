@@ -1466,6 +1466,25 @@ fn install_steps<E: Exec>(
         "/var/lib/simurvan/installed",
         "verified by simurvan-installer\n",
     )?;
+    // The system as installed, kept for good (no cleanup algorithm): what
+    // `simurvan rollback --factory` and the ISO's repair go back to; /home
+    // is its own subvolume and stays.
+    chroot(
+        m,
+        env,
+        STEPS[11],
+        &[
+            "snapper",
+            "--no-dbus",
+            "-c",
+            "root",
+            "create",
+            "--description",
+            simurvan_system::snapper::FACTORY,
+            "--userdata",
+            "important=yes",
+        ],
+    )?;
     run(m, STEPS[11], "sync", &[])?;
     progress(Event::Done(11));
     Ok(())
@@ -2174,6 +2193,12 @@ mod install_tests {
         assert!(pos("sgdisk --zap-all") < pos("sgdisk -n 1:1MiB:+1GiB"));
         assert!(pos("mkfs.fat -F 32 -n SIMURVAN /dev/vda1").is_some());
         assert!(pos("mkfs.btrfs -f -L simurvan /dev/vda2").is_some());
+        // The system as installed is kept as a snapshot, last, once verified.
+        let factory = seen.iter().position(|c| {
+            c.contains("snapper --no-dbus -c root create --description Simurvan as installed --userdata important=yes")
+        });
+        assert!(factory.is_some(), "{seen:?}");
+        assert!(factory > seen.iter().position(|c| c.contains("mkinitcpio -P")));
         assert!(
             pos("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh")
                 < pos("pacstrap -K /mnt")

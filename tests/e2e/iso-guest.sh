@@ -395,6 +395,12 @@ stage1() {
     tail -n1 /var/log/simurvan/install.jsonl 2>/dev/null | grep -q '"event":"installed"' &&
         ! grep -q '"event":"out-of-order"' /var/log/simurvan/install.jsonl &&
         pass "the install journal went with the system and ends installed" || fail "install journal" "$(tail -n3 /var/log/simurvan/install.jsonl 2>&1)"
+    # The system as installed (installer comparison, gap 8): a snapshot
+    # snapper never cleans up, with the kernel a rollback to it needs.
+    f=$(simurvan rollback --list 2>/dev/null | awk '/Simurvan as installed/ {print $1; exit}')
+    [[ -n $f ]] && compgen -G "/.snapshots/$f/snapshot/var/lib/simurvan/boot/vmlinuz-*" >/dev/null &&
+        [[ -e /.snapshots/$f/snapshot/var/lib/simurvan/installed ]] &&
+        pass "the system as installed is snapshot $f, with its kernel, for rollback --factory" || fail "factory snapshot" "$(simurvan rollback --list 2>&1 | tr '\n' ';')"
     doc=$(simurvan doctor 2>&1)
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&

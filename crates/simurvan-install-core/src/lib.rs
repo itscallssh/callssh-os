@@ -11,6 +11,7 @@
 //!   from an `--answers` file.
 //! * [`plan`]: everything that will happen, in words, and the only way to a
 //!   [`plan::Confirmed`] plan: typing the disk's path back.
+//! * [`rescue`]: repair an installed Simurvan from the ISO (ADR 0027 D).
 //! * [`regions`]: time zones by country and console keymaps, as lists
 //!   with search (ADR 0024).
 //! * [`image`]: the system image on the ISO, checked and unpacked instead
@@ -31,6 +32,7 @@ pub mod medium;
 pub mod plan;
 pub mod preflight;
 pub mod regions;
+pub mod rescue;
 pub mod steps;
 
 #[cfg(test)]

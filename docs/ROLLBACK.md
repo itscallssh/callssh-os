@@ -126,3 +126,13 @@ sudo mount -o subvolid=5 /dev/<root-partition> /mnt
 sudo btrfs subvolume delete /mnt/@.broken-<time>
 sudo umount /mnt
 ```
+
+## Back to the system as installed
+
+The installer's last step, once the new system is verified, takes a snapper
+snapshot of `/` described "Simurvan as installed", with no cleanup
+algorithm (snapper never removes it) and the kernel backup a rollback needs.
+`simurvan rollback --factory` rolls back to it the same way as
+`simurvan rollback N`: the current root is kept as `@.broken-<time>`, and
+`/home` (its own subvolume) is not touched. Systems installed before this
+have no such snapshot; the command says so.

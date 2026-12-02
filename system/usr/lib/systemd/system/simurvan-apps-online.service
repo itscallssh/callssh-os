@@ -1,0 +1,12 @@
+[Unit]
+Description=Simurvan apps from the network (Chromium)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/share/simurvan/bin/apps-online
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/simurvan/bin/apps-online
+
+[Install]
+WantedBy=multi-user.target

@@ -1802,8 +1802,9 @@ fn keyboard_in_images<E: Exec>(
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
-            // Arch's names (see `boot::is_kernel_file`); the fallback image
-            // skips autodetect and has every module anyway.
+            // Arch's names (see `boot::is_kernel_file`). A fallback image
+            // is built from the same MODULES without autodetect, so it can
+            // only have more; Limine boots the default one first.
             n.starts_with("initramfs-")
                 && simurvan_system::boot::is_kernel_file(n)
                 && !n.contains("-fallback")

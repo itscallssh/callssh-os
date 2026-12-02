@@ -130,8 +130,9 @@ pub fn not_in_kernel(mods: &BTreeSet<String>, dep: &str, builtin: &str) -> Vec<S
 /// `kernel/drivers/hid/hid-generic.ko.zst` -> `hid_generic`.
 fn module_of_path(path: &str) -> Option<String> {
     let file = path.trim().rsplit('/').next()?;
-    let stem = file.split(".ko").next()?;
-    (!stem.is_empty() && file.contains(".ko")).then(|| norm(stem))
+    let (stem, rest) = file.split_once(".ko")?;
+    // `name.ko`, or compressed: `name.ko.zst`, `.ko.xz`, `.ko.gz`.
+    (!stem.is_empty() && (rest.is_empty() || rest.starts_with('.'))).then(|| norm(stem))
 }
 
 /// The modules of `mods` an initramfs lacks, from `lsinitcpio -l`'s list.
@@ -152,6 +153,32 @@ pub fn not_in_image(mods: &BTreeSet<String>, listing: &str, builtin: &str) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_module_files_name_modules() {
+        let found: Vec<Option<String>> = [
+            "usr/lib/modules/6.17.9-arch1-1/kernel/drivers/hid/hid-generic.ko.zst",
+            "kernel/drivers/input/serio/i8042.ko",
+            "usr/lib/modules/6.17.9-arch1-1/kernel/",
+            "usr/lib/modules/6.17.9-arch1-1/modules.dep",
+            "usr/share/doc/notes.kobj",
+            ".ko",
+        ]
+        .iter()
+        .map(|p| module_of_path(p))
+        .collect();
+        assert_eq!(
+            found,
+            vec![
+                Some("hid_generic".into()),
+                Some("i8042".into()),
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+    }
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
 

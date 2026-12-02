@@ -98,16 +98,18 @@ if grep -rniE 'arch ?linux|install medium|memtest' "$P/efiboot" "$P/syslinux"; t
 fi
 # The boot screen on the live system: the installed system's theme, the
 # plymouth package, and its hook in the live initramfs right after udev.
-install -d "$P/airootfs/usr/share/plymouth/themes"
-cp -r "$ROOT/system/usr/share/plymouth/themes/simurvan" "$P/airootfs/usr/share/plymouth/themes/"
+# Its source is Simurvan's boot/plymouth (ADR 0028); Plymouth reads a
+# real copy in its own place.
+install -d "$P/airootfs/usr/share/plymouth/themes/simurvan"
+cp -- "$ROOT"/system/usr/share/simurvan/boot/plymouth/* "$P/airootfs/usr/share/plymouth/themes/simurvan/"
 grep -qx 'plymouth' "$P/packages.x86_64" || printf 'plymouth\n' >>"$P/packages.x86_64"
 # The console font sized for the screen (packaging/console-font): the
 # installer's glyphs (check, cross, spinner) on every console of the live
 # system, as on the installed one.
-install -d "$P/airootfs/usr/share/kbd/consolefonts" "$P/airootfs/usr/lib/simurvan" \
+install -d "$P/airootfs/usr/share/kbd/consolefonts" "$P/airootfs/usr/share/simurvan/bin" \
     "$P/airootfs/etc/systemd/system/multi-user.target.wants"
-cp -- "$ROOT"/system/usr/share/kbd/consolefonts/simurvan-*.psf.gz "$P/airootfs/usr/share/kbd/consolefonts/"
-install -m755 -- "$ROOT/system/usr/lib/simurvan/console-font" "$P/airootfs/usr/lib/simurvan/console-font"
+cp -- "$ROOT"/system/usr/share/simurvan/fonts/simurvan-*.psf.gz "$P/airootfs/usr/share/kbd/consolefonts/"
+install -m755 -- "$ROOT/system/usr/share/simurvan/bin/console-font" "$P/airootfs/usr/share/simurvan/bin/console-font"
 install -m644 -- "$ROOT/system/usr/lib/systemd/system/simurvan-console-font.service" \
     "$P/airootfs/etc/systemd/system/simurvan-console-font.service"
 ln -sf ../simurvan-console-font.service \

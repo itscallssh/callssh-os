@@ -128,7 +128,13 @@ pub const DEVELOPER: [&str; 15] = [
 ];
 
 /// Kernel options beyond the root: a quiet boot to the login screen (ADR 0014).
-pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0";
+///
+/// `fbcon=nodefer`, as on the live ISO: the framebuffer console is bound
+/// when the DRM driver loads, so udev's console setup runs once, early,
+/// and not again when Arch's deferred take-over happens later, which can
+/// meet tty1 as the login screen takes it (EIO from loadkeys, a failed
+/// systemd-vconsole-setup seen in the ISO E2E on 2026-12-02).
+pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer";
 
 /// The name the encrypted root is opened as (ADR 0024).
 pub const MAPPER: &str = "simurvan";

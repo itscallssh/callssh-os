@@ -918,7 +918,8 @@ apps_online_settled() {
     done
     return 1
 }
-apps_online_settled || say "simurvan-apps-online still running after 900 s"
+apps_online_settled || fail "apps-online still running after 900 s" \
+    "$(journalctl -b -u simurvan-apps-online.service --no-pager 2>&1 | tail -n 40)"
 
 case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     1) stage1 ;;

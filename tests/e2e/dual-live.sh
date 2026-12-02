@@ -84,6 +84,11 @@ mkdir -p /mnt/root/e2e/pool
 while read -r f; do
     [[ -n $f ]] && curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/pool/$f"
 done < <(curl -fsS --retry 5 "$B/pool.list" 2>/dev/null)
+# Chromium from the network (simurvan-apps-online) is the ISO install
+# test's to prove; here it would only race this test's own updates for the
+# update lock and spend the boot's time limit on a download.
+rm -f /mnt/etc/systemd/system/multi-user.target.wants/simurvan-apps-online.service
+ln -sf /dev/null /mnt/etc/systemd/system/simurvan-apps-online.service
 install -m755 /root/dual-guest.sh /mnt/root/e2e/dual-guest.sh
 install -m644 /root/dual-e2e.service /mnt/etc/systemd/system/dual-e2e.service
 ln -sf ../dual-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/dual-e2e.service

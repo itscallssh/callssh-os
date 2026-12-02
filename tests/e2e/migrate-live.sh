@@ -67,6 +67,11 @@ else
 fi
 
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
+# Chromium from the network (simurvan-apps-online) is the ISO install
+# test's to prove; here it would only race this test's own updates for the
+# update lock and spend the boot's time limit on a download.
+rm -f /mnt/etc/systemd/system/multi-user.target.wants/simurvan-apps-online.service
+ln -sf /dev/null /mnt/etc/systemd/system/simurvan-apps-online.service
 install -m755 /root/migrate-guest.sh /mnt/root/e2e/migrate-guest.sh
 install -m644 /root/migrate-e2e.service /mnt/etc/systemd/system/migrate-e2e.service
 ln -sf ../migrate-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/migrate-e2e.service

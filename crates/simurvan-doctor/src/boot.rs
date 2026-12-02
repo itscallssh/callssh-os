@@ -40,6 +40,15 @@ fn loader_checks<E: simurvan_system::Exec>(
         )),
         None => notes.push("the firmware's boot entries cannot be read".to_owned()),
     }
+    // Run inside the system from elsewhere (the ISO's repair, through
+    // arch-chroot): the loader that started this boot is the other
+    // system's, so it says nothing about this one.
+    if in_chroot(m) {
+        notes.push(
+            "run from outside the system (a chroot, such as the ISO's repair): this boot's loader is not checked".to_owned(),
+        );
+        return String::new();
+    }
     match &st.running {
         limine::Loader::Limine(v) => format!("this boot came through Limine {v}"),
         limine::Loader::Other(o) => {
@@ -60,6 +69,18 @@ fn loader_checks<E: simurvan_system::Exec>(
             );
             String::new()
         }
+    }
+}
+
+/// Whether this runs in a chroot: its `/` is not the root of process 1.
+fn in_chroot<E: simurvan_system::Exec>(m: &simurvan_system::Machine<E>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (
+        std::fs::metadata(m.path("/")),
+        std::fs::metadata(m.path("/proc/1/root/")),
+    ) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) != (b.dev(), b.ino()),
+        _ => false,
     }
 }
 
@@ -575,5 +596,36 @@ mod tests {
         assert_eq!(check(&host(t.path())).status, Status::Warn);
         assert!(std::fs::create_dir_all(t.path().join("boot/loader/entries")).is_ok());
         assert_eq!(check(&host(t.path())).status, Status::Pass);
+    }
+
+    #[test]
+    fn in_a_chroot_this_boots_loader_is_not_checked() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = simurvan_system::Machine {
+            root: t.path().to_owned(),
+            exec: simurvan_system::System,
+        };
+        // No /proc/1/root under the test's root: not a chroot.
+        assert!(!in_chroot(&m));
+        // A /proc/1/root that is another directory: a chroot.
+        let other = t.path().join("elsewhere");
+        assert!(std::fs::create_dir_all(&other).is_ok());
+        assert!(std::fs::create_dir_all(t.path().join("proc/1")).is_ok());
+        assert!(std::os::unix::fs::symlink(&other, t.path().join("proc/1/root")).is_ok());
+        assert!(in_chroot(&m));
+        let mut problems = Vec::new();
+        let mut notes = Vec::new();
+        let summary = loader_checks(&m, &mut problems, &mut notes);
+        assert_eq!(summary, "");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("run from outside the system")),
+            "{notes:?}"
+        );
+        assert!(
+            !problems.iter().any(|p| p.contains("this boot")),
+            "{problems:?}"
+        );
     }
 }

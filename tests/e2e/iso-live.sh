@@ -172,9 +172,20 @@ fi
 # profile, and both installs below give it to the new system.
 systemctl mask --runtime --now getty@tty3.service autovt@tty3.service >/dev/null 2>&1 || true
 wifi_ok=0
-if modprobe mac80211_hwsim radios=2 && sleep 4 &&
-    iwctl device wlan1 set-property Mode ap && sleep 2 &&
-    iwctl ap wlan1 start Simurvan-AP e2e-ap-pass && sleep 2; then
+# iwd makes and names the interfaces itself: wait for two, the second
+# (by name) becomes the access point, the other stays the station.
+wifs=()
+if modprobe mac80211_hwsim radios=2; then
+    for _ in $(seq 1 30); do
+        mapfile -t wifs < <(iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}' | sort)
+        ((${#wifs[@]} >= 2)) && break
+        sleep 1
+    done
+fi
+ap=${wifs[1]:-} sta=${wifs[0]:-}
+if [[ -n $ap ]] && iwctl device "$ap" set-property Mode ap && sleep 2 &&
+    iwctl ap "$ap" start Simurvan-AP e2e-ap-pass && sleep 2; then
+    say "the simulated Wi-Fi: station $sta, access point $ap"
     # shellcheck disable=SC2016  # expanded by the inner bash
     TERM=linux openvt -c 3 -s -- /bin/bash -c \
         'env TERM=linux /usr/local/bin/simurvan-installer --no-reboot 2>/root/tui-w.err; echo "installer exit status $?" >>/root/tui-w.err' &
@@ -183,13 +194,13 @@ if modprobe mac80211_hwsim radios=2 && sleep 4 &&
     tui "E2E-KEYS {ret}" 2
     tui "E2E-KEYS e2e-ap-pass{ret}" 2
     tui "E2E-SHOT installer-16-wifi-joined" 12
-    if iwctl station wlan0 show 2>/dev/null | grep -qE 'State +connected' &&
+    if iwctl station "$sta" show 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -qE 'State +connected' &&
         [[ $(stat -c '%a' /var/lib/iwd/Simurvan-AP.psk 2>/dev/null) == 600 ]] &&
         grep -qx 'Passphrase=e2e-ap-pass' /var/lib/iwd/Simurvan-AP.psk; then
         wifi_ok=1
         say "PASS W joined the Wi-Fi network Simurvan-AP with its passphrase; iwd keeps it (0600)"
     else
-        say "FAIL Wi-Fi from the installer: $(iwctl station wlan0 show 2>&1 | tr -s ' ' | tr '\n' ';' | cut -c1-300) $(find /var/lib/iwd -maxdepth 1 -type f -printf '%f ' 2>&1) $(tr '\n' ' ' </root/tui-w.err 2>/dev/null)"
+        say "FAIL Wi-Fi from the installer: $(iwctl station "$sta" show 2>&1 | tr -s ' ' | tr '\n' ';' | cut -c1-300) $(find /var/lib/iwd -maxdepth 1 -type f -printf '%f ' 2>&1) $(tr '\n' ' ' </root/tui-w.err 2>/dev/null)"
     fi
     tui "E2E-KEYS {esc}" 2
     tui "E2E-KEYS {esc}" 3

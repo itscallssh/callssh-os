@@ -34,6 +34,7 @@ pub mod modules;
 pub mod pkgfiles;
 pub mod rollback;
 pub mod snapper;
+pub mod state;
 pub mod update;
 
 #[cfg(test)]

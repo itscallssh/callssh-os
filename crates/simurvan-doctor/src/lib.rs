@@ -13,6 +13,7 @@ mod arch_snapshot;
 mod boot;
 mod layers;
 mod repo_key;
+mod state;
 mod system_files;
 
 /// Where checks look. `root` is prefixed to every absolute path read, and
@@ -134,6 +135,7 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         check_root_fs(host),
         check_rollback_layout(host),
         check_update(host),
+        state::check(host),
         boot::check(host),
         check_binary(
             host,

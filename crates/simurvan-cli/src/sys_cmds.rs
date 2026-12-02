@@ -100,13 +100,17 @@ pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>, add: Vec<String>)
             post,
             reboot,
             warnings,
+            state,
         }) => {
             println!("Updated. Snapshots {pre} (before) and {post} (after).");
+            for s in state {
+                println!("State: {s}");
+            }
             for w in warnings {
                 eprintln!("warning: {w}");
             }
             if reboot {
-                println!("The kernel was updated: reboot when convenient.");
+                println!("The kernel or its settings changed: reboot when convenient.");
             }
             println!("Changed your mind? `sudo simurvan rollback {pre}` and reboot.");
             ExitCode::SUCCESS
@@ -448,6 +452,32 @@ pub fn boot_check() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
+    }
+}
+
+/// `simurvan state`: every fact and where it stands (ADR 0029).
+pub fn state(check: bool) -> ExitCode {
+    use simurvan_system::state::{self, Status};
+    let m = Machine::system();
+    let mut open = false;
+    for r in state::check(&m) {
+        let (word, why) = match &r.status {
+            Status::Holds => ("holds", ""),
+            Status::Differs(w) => ("next update", w.as_str()),
+            Status::Kept(w) => ("kept", w.as_str()),
+            Status::Reboot(w) => ("reboot", w.as_str()),
+        };
+        open |= matches!(r.status, Status::Differs(_) | Status::Reboot(_));
+        if why.is_empty() {
+            println!("{:<10} {word}", r.name);
+        } else {
+            println!("{:<10} {word}: {why}", r.name);
+        }
+    }
+    if check && open {
+        ExitCode::from(EXIT_FAILED)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

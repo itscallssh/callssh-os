@@ -298,6 +298,8 @@ pub struct App {
     /// Reads the machine's power when the install is confirmed (tests
     /// replace it).
     pub power: fn() -> Option<hardware::Power>,
+    /// The hardware clock's offset from UTC, when known (tests replace it).
+    pub rtc_offset: fn() -> Option<i64>,
     /// The keymap last loaded on this console.
     pub loaded: Option<String>,
     pub zones: Vec<Zone>,
@@ -388,6 +390,7 @@ impl App {
             rescue: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
+            rtc_offset: || regions::rtc_offset(Path::new("/")),
             loaded: None,
             closed: None,
             zones: Vec::new(),
@@ -456,7 +459,11 @@ impl App {
         if !self.zone.query.is_empty() {
             return;
         }
-        let Some(name) = regions::guess_zone(&self.keymap()) else {
+        // The keyboard's country first; else a hardware clock kept in local
+        // time (a machine that runs Windows too) once the clock is synced.
+        let Some(name) = regions::guess_zone(&self.keymap())
+            .or_else(|| (self.rtc_offset)().and_then(regions::guess_zone_from_offset))
+        else {
             return;
         };
         if let Some(pos) = self
@@ -3984,5 +3991,19 @@ mod tests {
         b.anim = ANIM_FRAMES;
         let _ = b.key(key(KeyCode::Enter));
         assert!(b.quit);
+    }
+
+    #[test]
+    fn a_us_keyboard_on_a_local_time_clock_in_iran_selects_tehran() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        a.rtc_offset = || Some(210);
+        a.map.sel = 0; // us
+        a.guess_zone();
+        assert_eq!(a.timezone(), "Asia/Tehran");
+        a.rtc_offset = || Some(60);
+        a.zone.sel = 0;
+        a.guess_zone();
+        assert_eq!(a.timezone(), "UTC");
     }
 }

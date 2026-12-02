@@ -177,13 +177,23 @@ wifi_ok=0
 wifs=()
 # iwd keeps the kernel's own interfaces (wlan0, wlan1) instead of making
 # its own per radio, which came up for only one of the two in one run.
+# The radios come first and iwd starts after them: iwd that is already
+# running when hwsim adds two wiphys at once lost the station in one run
+# (PR #93, "Device wlan0 not found" after the access point started), and
+# the wait is for iwd's own device list, not only the kernel's.
 mkdir -p /etc/iwd
 printf '[General]\nUseDefaultInterface=true\n' >/etc/iwd/main.conf
-systemctl restart iwd.service 2>/dev/null || true
+systemctl stop iwd.service 2>/dev/null || true
 if modprobe mac80211_hwsim radios=2; then
     for _ in $(seq 1 60); do
         mapfile -t wifs < <(iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}' | sort)
         ((${#wifs[@]} >= 2)) && break
+        sleep 1
+    done
+    systemctl start iwd.service 2>/dev/null || true
+    for _ in $(seq 1 60); do
+        iwd_devs=$(iwctl device list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
+        grep -qw -- "${wifs[0]:-none}" <<<"$iwd_devs" && grep -qw -- "${wifs[1]:-none}" <<<"$iwd_devs" && break
         sleep 1
     done
 fi
@@ -191,6 +201,11 @@ ap=${wifs[1]:-} sta=${wifs[0]:-}
 if [[ -n $ap ]] && iwctl device "$ap" set-property Mode ap && sleep 2 &&
     iwctl ap "$ap" start Simurvan-AP e2e-ap-pass && sleep 2; then
     say "the simulated Wi-Fi: station $sta, access point $ap"
+    # The station must still be iwd's before the installer looks for it.
+    for _ in $(seq 1 20); do
+        iwctl station "$sta" show >/dev/null 2>&1 && break
+        sleep 1
+    done
     # shellcheck disable=SC2016  # expanded by the inner bash
     TERM=linux openvt -c 3 -s -- /bin/bash -c \
         'env TERM=linux /usr/local/bin/simurvan-installer --no-reboot 2>/root/tui-w.err; echo "installer exit status $?" >>/root/tui-w.err' &

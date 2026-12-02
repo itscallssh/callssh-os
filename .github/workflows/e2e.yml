@@ -70,7 +70,7 @@ jobs:
           r=/tmp/rootfs
           arch-chroot "$r" pacman-key --init >/dev/null 2>&1
           arch-chroot "$r" pacman-key --populate simurvan
-          arch-chroot "$r" bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf
+          arch-chroot "$r" bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf
           sed -n '/^# BEGIN simurvan/,/^# END simurvan/p' "$r/etc/pacman.conf"
           # A pull request that moves the snapshot day names a copy that
           # aarch64-publish only publishes after the merge: nothing to sync

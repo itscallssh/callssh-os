@@ -283,6 +283,43 @@ login_screen() {
     kb=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl getoption input:kb_layout 2>&1)
     grep -q 'de,ir' <<<"$kb" && pass "the desktop types with the keyboard chosen at install (de,ir)" ||
         fail "desktop keyboard" "$kb"
+    # ADR 0028: the three layers. The machine layer was written by the
+    # installer and at this boot; the user layer by setup-user; every
+    # section loaded without an error Hyprland reports.
+    # shellcheck disable=SC2016  # literal backticks, as simurvan writes them
+    local mark='Written by `simurvan machine detect`'
+    head -n1 /etc/simurvan/monitors.lua | grep -qF -- "$mark" && head -n1 /etc/simurvan/env.lua | grep -qF -- "$mark" &&
+        grep -q '^gpu' /etc/simurvan/machine.txt && systemctl is-enabled --quiet simurvan-machine.service &&
+        pass "the machine layer: $(grep -E '^(gpu|screen|quirk)' /etc/simurvan/machine.txt | cut -f1-3 | tr '\t\n' ' ')" ||
+        fail "machine layer" "$(ls -la /etc/simurvan; cat /etc/simurvan/machine.txt 2>&1; systemctl status simurvan-machine 2>&1 | head -n5)"
+    local f missing=
+    for f in monitors env input look apps autostart rules keys bar panels; do
+        compgen -G "/home/saman/.config/simurvan/$f.*" >/dev/null || missing+=" $f"
+    done
+    [[ -z $missing ]] && pass "the user layer: one file per section in ~/.config/simurvan" || fail "user layer" "missing:$missing"
+    local cerr
+    cerr=$(runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl configerrors 2>&1)
+    echo "--- hyprctl configerrors"$'\n'"$cerr" >>"$STATE/log"
+    ! grep -qi 'simurvan' <<<"$cerr" && pass "every section of every layer loaded without a config error" ||
+        fail "config errors" "$cerr"
+    grep -E '^\[(ok |warn|FAIL)\] (layers|apps) ' <<<"$(simurvan doctor 2>&1)" | grep -q '^\[ ok \] layers .*system sealed' &&
+        pass "doctor reports the layers: $(simurvan doctor 2>&1 | sed -n 's/^\[ ok \] layers *//p')" ||
+        fail "doctor layers" "$(simurvan doctor 2>&1 | grep -A1 -E ' (layers|apps) ')"
+    [[ -L /usr/lib/simurvan/greeter && $(readlink -f /usr/lib/simurvan/greeter) == /usr/share/simurvan/bin/greeter ]] &&
+        cmp -s /usr/share/plymouth/themes/simurvan/simurvan.script /usr/share/simurvan/boot/plymouth/simurvan.script &&
+        pass "one home: /usr/lib/simurvan only links into it, Plymouth's copy matches its source" ||
+        fail "one home" "$(ls -la /usr/lib/simurvan)"
+    local a missing_apps=
+    for a in nautilus nvim foot fuzzel git python uv rg fd fzf jq btop podman make gcc; do
+        command -v "$a" >/dev/null || missing_apps+=" $a"
+    done
+    [[ -z $missing_apps ]] && pass "the default apps and developer tools are installed" || fail "default apps" "missing:$missing_apps"
+    # Chromium is not on the ISO: simurvan-apps-online brings it once online.
+    systemctl is-enabled simurvan-apps-online.service >/dev/null 2>&1 || command -v chromium >/dev/null &&
+        pass "Chromium is installed or waits for the network (simurvan-apps-online)" ||
+        fail "apps-online" "$(systemctl status simurvan-apps-online.service 2>&1 | head -5)"
+    [[ $(runuser -l saman -c 'xdg-mime query default inode/directory' 2>/dev/null) == org.gnome.Nautilus.desktop ]] &&
+        pass "folders open in Nautilus for saman" || fail "xdg default" "$(cat /home/saman/.config/mimeapps.list 2>&1)"
     # The shell must be on it too: its island and rail are layer surfaces.
     local layers
     for _ in $(seq 1 30); do

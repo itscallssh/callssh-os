@@ -12,7 +12,7 @@ step 90 2-terminal
 $IPC toggle quick; step 60 3-quick-settings; $IPC close
 $IPC toggle power; step 60 4-power; $IPC close
 $IPC projects; step 60 5-projects; $IPC close
-SIMURVAN_THEME=lajvard /usr/lib/simurvan/setup-user >/dev/null 2>&1
+SIMURVAN_THEME=lajvard /usr/share/simurvan/bin/setup-user >/dev/null 2>&1
 step 90 6-lajvard
 $IPC toggle quick; step 60 7-lajvard-quick-settings; $IPC close
 qs log -p /usr/share/simurvan/shell >"$D/quickshell.log" 2>&1

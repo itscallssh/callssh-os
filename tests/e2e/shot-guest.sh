@@ -20,7 +20,7 @@ if [[ ! -f /var/lib/simurvan-shot/installed ]]; then
     pacman-key --populate simurvan >/dev/null 2>&1
     # pacman.conf as an installed aarch64 machine has it: the channel's
     # aarch64 release and the pinned copy's releases, nothing from Arch.
-    bash /usr/lib/simurvan/pacman-repo.sh /etc/pacman.conf >>"$OUT/pacman.log" 2>&1
+    bash /usr/share/simurvan/bin/pacman-repo /etc/pacman.conf >>"$OUT/pacman.log" 2>&1
     ok=0
     for _ in 1 2 3; do
         if pacman -Syu --noconfirm --needed hyprland quickshell qt6-svg qt6-wayland foot mako grim \
@@ -37,7 +37,7 @@ if [[ ! -f /var/lib/simurvan-shot/installed ]]; then
     cp -rT /root/shot/rootfs /
     fc-cache -f >/dev/null
     systemctl enable --now power-profiles-daemon >/dev/null 2>&1
-    runuser -l "$USER_NAME" -c 'SIMURVAN_THEME=chini /usr/lib/simurvan/setup-user' >>"$OUT/guest.log" 2>&1
+    runuser -l "$USER_NAME" -c 'SIMURVAN_THEME=chini /usr/share/simurvan/bin/setup-user' >>"$OUT/guest.log" 2>&1
     # The example system.toml has the project ~/code/simurvan: give it a
     # repository with a change, so the island shows a branch and a count.
     runuser -l "$USER_NAME" -c 'mkdir -p ~/code/simurvan && cd ~/code/simurvan && git init -q -b main &&

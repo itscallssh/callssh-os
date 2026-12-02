@@ -81,9 +81,13 @@ apps_online_settled() {
     local i
     systemctl is-enabled --quiet simurvan-apps-online.service || return 0
     for i in $(seq 1 900); do
-        # Ran and ended in this boot (it may not have started yet).
-        [[ $(systemctl show -P ExecMainExitTimestampMonotonic simurvan-apps-online.service) != 0 ]] &&
-            ! systemctl is-active --quiet simurvan-apps-online.service && return 0
+        # Ran and ended in this boot (it may not have started yet). A
+        # success disables the unit, and systemd then unloads it, which
+        # resets its exit timestamp to 0: disabled and inactive is done too.
+        if ! systemctl is-active --quiet simurvan-apps-online.service; then
+            [[ $(systemctl show -P ExecMainExitTimestampMonotonic simurvan-apps-online.service) != 0 ]] && return 0
+            systemctl is-enabled --quiet simurvan-apps-online.service || return 0
+        fi
         ((i % 60)) || say "waiting for simurvan-apps-online ($i s)"
         sleep 1
     done

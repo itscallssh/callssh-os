@@ -1,7 +1,8 @@
--- Your Hyprland changes. Loaded after the Simurvan defaults, so these win.
+-- Your Hyprland changes, loaded last, so these win over everything.
+-- Most changes have a better home: one file per section in
+-- ~/.config/simurvan/ (monitors, env, input, look, apps, autostart, rules,
+-- keys), each loaded right after Simurvan's part of that section.
 -- Reference: https://wiki.hypr.land/  (Lua config, Hyprland 0.57+)
--- MOD+ALT is yours: Simurvan never binds it. Examples:
+-- MOD+ALT is yours: Simurvan never binds it. Example:
 --
--- hl.bind("SUPER + ALT + B", hl.dsp.exec_cmd("firefox"))
 -- hl.config({ general = { gaps_out = 20 } })
--- hl.monitor({ output = "eDP-1", mode = "preferred", position = "auto", scale = 1.25 })

@@ -1,0 +1,7 @@
+-- Your keys. Loaded after Simurvan's (MOD+/ lists them). MOD+ALT is yours:
+-- Simurvan never binds it. To give one of Simurvan's chords a new job,
+-- unbind it first. Examples:
+--
+-- hl.bind("SUPER + ALT + G", hl.dsp.exec_cmd("chromium https://github.com"))
+-- hl.unbind("SUPER + B")
+-- hl.bind("SUPER + B", hl.dsp.exec_cmd("firefox"))

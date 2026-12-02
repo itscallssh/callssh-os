@@ -1,0 +1,4 @@
+-- Your environment for apps. Loaded after Simurvan's and the machine's
+-- (/etc/simurvan/env.lua: GPU fallbacks). Example:
+--
+-- hl.env("TERMINAL", "foot")

@@ -1,0 +1,5 @@
+-- Your apps: what the keys open. Loaded after Simurvan's defaults
+-- (foot, fuzzel, Nautilus, Chromium, Neovim). Example:
+--
+-- simurvan.apps.browser = "firefox"
+-- simurvan.apps.editor = "foot -e hx"

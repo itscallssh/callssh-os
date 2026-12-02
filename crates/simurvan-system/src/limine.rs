@@ -279,7 +279,7 @@ impl Config {
     /// The text Limine reads.
     pub fn render(&self) -> String {
         let mut s = String::from(
-            "# Written by simurvan (ADR 0021). Edits are replaced: change the\n# kernel command line in /etc/simurvan/cmdline and run `simurvan boot config`.\n",
+            "# Written by simurvan (ADR 0021). A kernel parameter added to a cmdline\n# line is kept; `simurvan update` adds only those Simurvan requires (ADR 0029).\n",
         );
         let _ = writeln!(s, "timeout: {}", self.timeout);
         if self.look {

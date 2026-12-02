@@ -112,6 +112,17 @@ real_repos() { [[ -f /etc/pacman.conf.real ]] && cp /etc/pacman.conf.real /etc/p
 
 # Everything installer/install.sh could change, as one hash: packages,
 # fstab, snapshots, and the user's installer state.
+# ADR 0029: the state of a machine installed before the facts existed:
+# no fbcon=nodefer on any entry, fstrim.timer not enabled.
+state_old() {
+    sed -i -E '/^    cmdline: /s/ fbcon=nodefer//g' /boot/limine/limine.conf
+    systemctl disable --quiet fstrim.timer
+    sync
+}
+cmdlines_have() { # every entry's command line has $1
+    ! grep '^    cmdline: ' /boot/limine/limine.conf | grep -qvw -- "$1"
+}
+
 install_state() {
     {
         pacman -Q
@@ -475,6 +486,21 @@ stage1() {
     installer_dry_run
     repo_installed
 
+    # ADR 0029: a fresh install already has every state fact.
+    o=$(out_of simurvan state --check)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=0' <<<"$o" && cmdlines_have fbcon=nodefer && systemctl is-enabled --quiet fstrim.timer &&
+        grep -q '^\[ ok \] state' <<<"$doc" &&
+        pass "state: a fresh install has every fact (fbcon=nodefer, fstrim.timer)" || fail "state after install" "$o"
+    # The same machine as an older install left it; the real update below
+    # brings it forward.
+    state_old
+    o=$(out_of simurvan state --check)
+    printf '%s\n' "$o" >>"$STATE/log"
+    grep -q 'exit=1' <<<"$o" && grep -q '^cmdline .*next update' <<<"$o" && grep -q '^fstrim .*next update' <<<"$o" &&
+        grep -q '^\[warn\] state .*not up to date' <<<"$(simurvan doctor 2>&1)" &&
+        pass "state: an older machine's facts are named, and doctor warns" || fail "state of an older machine" "$o"
+
     # A real update from the Arch mirrors and the simurvan repository. The
     # simurvan under test must stay: its pkgver counts the commits of the PR
     # merge (full checkout), so it is never older than anything published
@@ -485,6 +511,11 @@ stage1() {
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
+    grep -q '^State: cmdline' <<<"$o" && grep -q '^State: fstrim' <<<"$o" && cmdlines_have fbcon=nodefer &&
+        systemctl is-enabled --quiet fstrim.timer && [[ ! -e /var/lib/simurvan/update/limine.conf.before ]] &&
+        grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
+        pass "state: the update brought the older machine forward, inside its snapshot pair" ||
+        fail "state converged" "$o $(grep cmdline /boot/limine/limine.conf | head -n2)"
     repo_synced
     [[ $(pacman -Q simurvan 2>/dev/null) == "$tested" ]] && pass "the simurvan under test is still installed ($tested)" ||
         fail "simurvan under test replaced" "$tested -> $(pacman -Q simurvan 2>&1)"
@@ -515,11 +546,19 @@ stage1() {
     sha /boot/initramfs-linux.img >"$STATE/initramfs.v2"
 
     publish 4
+    # The update that is undone converges the state first: the undo must
+    # put the Limine config (outside every snapshot) and the unit back.
+    state_old
+    sha /boot/limine/limine.conf >"$STATE/limine.old"
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=1' <<<"$o" && grep -q 'initramfs-linux.img is missing' <<<"$o" && [[ $(canary) == 2-1 ]] &&
         [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.v2") ]] &&
         pass "D deleted initramfs detected and undone, /boot restored" || fail "D undo" "$o"
+    [[ $(sha /boot/limine/limine.conf) == $(cat "$STATE/limine.old") ]] && ! systemctl is-enabled --quiet fstrim.timer &&
+        [[ ! -e /var/lib/simurvan/update/limine.conf.before ]] &&
+        pass "D the undo put the Limine config and fstrim.timer back as they were" ||
+        fail "D state undo" "$(grep cmdline /boot/limine/limine.conf | head -n2); $(systemctl is-enabled fstrim.timer 2>&1)"
 
     o=$(out_of simurvan rollback "$(cat "$STATE/pre_b" 2>/dev/null || echo 0)")
     printf '%s\n' "$o" >>"$STATE/log"
@@ -535,11 +574,18 @@ stage2() {
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.orig") ]] && pass "the snapshot's initramfs booted" || fail "rolled back /boot"
     [[ $(efivar LoaderEntrySelected) == "$(cat "$STATE/normal-entry")" ]] && pass "booted the normal entry" || fail "entry after rollback" "$(efivar LoaderEntrySelected)"
 
+    # ADR 0029: this boot came from the older machine's config (D put it
+    # back), so the running kernel lacks the parameter.
+    ! grep -qw fbcon=nodefer /proc/cmdline && grep -q '^cmdline .*next update' <<<"$(simurvan state)" &&
+        pass "state: booted as an older machine (no fbcon=nodefer)" || fail "state before I" "$(cat /proc/cmdline); $(simurvan state 2>&1)"
     publish 2
     local o
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && [[ $(canary) == 2-1 ]] && pass "I update works after the rollback" || fail "I update" "$o"
+    grep -q '^State: cmdline' <<<"$o" && grep -q 'reboot when convenient' <<<"$o" && cmdlines_have fbcon=nodefer &&
+        grep -q '^cmdline .*reboot: fbcon=nodefer' <<<"$(simurvan state)" &&
+        pass "state: I brought the parameter; it waits for the next boot" || fail "state after I" "$o $(simurvan state 2>&1)"
     sha /boot/initramfs-linux.img >"$STATE/initramfs.i"
 
     # J. power cut half way through pacman, after the initramfs is gone.
@@ -577,6 +623,9 @@ stage3() {
     journalctl -b -u simurvan-update-recover.service --no-pager >>"$STATE/log" 2>&1
     grep -q '^phase=finished$' <<<"$j" && grep -q 'undone' <<<"$j" && pass "K the boot service undid the update" || fail "K recovery" "$j"
     [[ $(canary) == 2-1 ]] && pass "K packages as before the cut" || fail "K packages" "$(canary)"
+    grep -qw fbcon=nodefer /proc/cmdline && grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
+        pass "state: the parameter I brought is in the running kernel (slot entry too); every fact holds" ||
+        fail "K state" "$(cat /proc/cmdline); $(simurvan state 2>&1)"
     [[ $(sha /boot/initramfs-linux.img) == $(cat "$STATE/initramfs.i") ]] && pass "K the normal initramfs is back" || fail "K /boot"
     [[ ! -e /var/lib/pacman/db.lck ]] && pass "K pacman's stale lock is gone" || fail "K db.lck"
     # The undo put back the kernel files of update I, whose trial was

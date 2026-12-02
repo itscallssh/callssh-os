@@ -24,7 +24,7 @@
 //! that recovery undoes.
 
 use crate::journal::{self, Entry, Phase};
-use crate::{Error, Exec, Machine, boot, fallback, layout, snapper};
+use crate::{Error, Exec, Machine, boot, fallback, layout, snapper, state};
 use std::path::PathBuf;
 
 /// What the user asked for.
@@ -70,6 +70,8 @@ pub enum Outcome {
         post: u32,
         reboot: bool,
         warnings: Vec<String>,
+        /// What the machine's state facts changed (ADR 0029), one line each.
+        state: Vec<String>,
     },
     /// Upgraded without snapshots (the user turned them off).
     UpdatedUnprotected { reboot: bool, problems: Vec<String> },
@@ -168,6 +170,9 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
     let installs = incoming(m, &opts.add)?;
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
+    // A copy of the Limine config left by an update that already ended is
+    // not this update's to put back.
+    state::forget(m);
     let desktop = present_desktop(m);
     let before = health(m, &desktop);
     boot::backup(m)?;
@@ -576,6 +581,15 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
     if code != 0 {
         reasons.push(format!("pacman exited with code {code}"));
     }
+    // The machine's state facts (ADR 0029), after the packages they may
+    // come with and before the post snapshot, so the snapshot, the health
+    // check and the undo cover them like the packages.
+    // None: a fact failed half way, so something may have changed.
+    let changed_state = if code == 0 {
+        converge_state(m, &mut reasons)
+    } else {
+        Some(Vec::new())
+    };
     // The pacman hook copies /boot after every transaction; do it here too
     // so the post snapshot is consistent even without the hook.
     if code == 0
@@ -599,7 +613,9 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
         match crate::fail_point("update:compare")
             .and_then(|()| snapper::changed(&m.exec, pre, post))
         {
-            Ok(false) => {
+            // The Limine config is on the EFI partition, which no snapshot
+            // sees: a state change there is still a change to verify.
+            Ok(false) if changed_state.as_ref().is_some_and(Vec::is_empty) => {
                 disarm(m, &mut Vec::new());
                 finish(m, j, "nothing changed");
                 return Ok(Outcome::Unchanged {
@@ -608,7 +624,7 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
                     pacman_code: code,
                 });
             }
-            Ok(true) => {}
+            Ok(_) => {}
             // Cannot tell whether anything changed: assume it did, and
             // let the health check decide.
             Err(e) => warnings.push(format!(
@@ -633,12 +649,14 @@ fn settle<E: Exec>(m: &Machine<E>, j: &mut Entry, t: Settle<'_>) -> Result<Outco
             warnings.push(format!("old snapshots were not pruned: {e}"));
         }
         disarm(m, &mut warnings);
+        state::forget(m);
         finish(m, j, &format!("updated, snapshots {pre}..{post}"));
         return Ok(Outcome::Updated {
             pre,
             post,
-            reboot: reboot_needed(m),
+            reboot: reboot_needed(m) || state_needs_reboot(m),
             warnings,
+            state: changed_state.unwrap_or_default(),
         });
     }
 
@@ -775,6 +793,9 @@ fn undo<E: Exec>(
         None => crate::pkgfiles::read_db(&m.root)?,
     };
     crate::fail_point("undo:undochange")?;
+    // The Limine config from before the state facts changed it (it is on
+    // the EFI partition, outside every snapshot).
+    state::restore_config(m)?;
     // Without a post snapshot, `pre..0` compares with the live system.
     snapper::undochange(&m.exec, pre, post.unwrap_or(0))?;
     // snapper misses content changes that kept their mtime; package files
@@ -1203,6 +1224,28 @@ fn config_problems<E: Exec>(m: &Machine<E>) -> Vec<Problem> {
     problems
 }
 
+/// [`state::converge`] after pacman: what it changed, or `None` when it
+/// failed (a reason to undo, and something may have changed already).
+fn converge_state<E: Exec>(m: &Machine<E>, reasons: &mut Vec<String>) -> Option<Vec<String>> {
+    match state::converge(m) {
+        Ok(done) => Some(done),
+        Err(e) => {
+            reasons.push(format!(
+                "could not bring the machine's state up to date: {e}"
+            ));
+            None
+        }
+    }
+}
+
+/// A state fact is on disk but not in the running system (a kernel
+/// parameter waits for the next boot).
+fn state_needs_reboot<E: Exec>(m: &Machine<E>) -> bool {
+    state::check(m)
+        .iter()
+        .any(|r| matches!(r.status, state::Status::Reboot(_)))
+}
+
 /// After an update: the running kernel's package is gone (it was
 /// upgraded), so the next boot starts another kernel. Its modules may still
 /// load from a kept copy ([`crate::modules`]), so this asks for a reboot "when
@@ -1438,7 +1481,8 @@ mod tests {
                 pre: 10,
                 post: 11,
                 reboot: true,
-                warnings: vec![]
+                warnings: vec![],
+                state: vec![]
             })
         );
         assert!(m.exec.done(), "{:?}", m.exec.seen());
@@ -1446,6 +1490,82 @@ mod tests {
             read(&r.join("var/lib/simurvan/boot/vmlinuz-linux")),
             "k6.18"
         );
+        assert_eq!(phase(r), "finished");
+    }
+
+    /// fstrim.timer installed and not enabled: the state fact `fstrim`
+    /// differs (ADR 0029).
+    fn fstrim_installed(r: &Path) {
+        write(r, "usr/lib/systemd/system/fstrim.timer", "[Timer]\n");
+    }
+
+    fn enable_fstrim(r: PathBuf) -> impl Fn() {
+        move || {
+            let w = r.join("etc/systemd/system/timers.target.wants");
+            let _ = std::fs::create_dir_all(&w);
+            let _ = std::os::unix::fs::symlink(
+                "/usr/lib/systemd/system/fstrim.timer",
+                w.join("fstrim.timer"),
+            );
+        }
+    }
+
+    #[test]
+    fn the_machines_state_is_brought_up_to_date_inside_the_snapshot_pair() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        fstrim_installed(r);
+        // Nothing to upgrade, and snapper sees no change: the state change
+        // alone still goes through the health check and is reported.
+        let s = healthy(
+            begin(&[], 40)
+                .code(PACMAN, 0)
+                .effect(
+                    "systemctl enable --quiet fstrim.timer",
+                    enable_fstrim(r.to_owned()),
+                    Reply::Out(String::new()),
+                )
+                .out(&post(40), "41\n")
+                .out("snapper --no-dbus -c root status 40..41", ""),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        let got = run(&m, &opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Updated { pre: 40, post: 41, state, .. })
+                if state.len() == 1 && state[0].starts_with("fstrim:")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn a_state_fact_that_cannot_be_made_true_undoes_the_update() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        fstrim_installed(r);
+        let cp = snap_dbs(r, 50, Some(51));
+        let s = healthy(
+            begin(&[], 50)
+                .code(PACMAN, 0)
+                .fail("systemctl enable --quiet fstrim.timer", "no such unit")
+                .out(&post(50), "51\n")
+                .out("snapper --no-dbus -c root status 50..51", "")
+                .out("snapper --no-dbus -c root undochange 50..51", "")
+                .out(&cp, ""),
+            &[],
+        );
+        let m = machine(r, s);
+        let got = run(&m, &opts());
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 50, post: Some(51), reasons })
+                if reasons.len() == 1 && reasons[0].contains("machine's state")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
         assert_eq!(phase(r), "finished");
     }
 
@@ -1491,7 +1611,8 @@ mod tests {
                 pre: 20,
                 post: 21,
                 reboot: false,
-                warnings: vec![]
+                warnings: vec![],
+                state: vec![]
             })
         );
         assert!(m.exec.done(), "{:?}", m.exec.seen());

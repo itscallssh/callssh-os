@@ -1493,6 +1493,8 @@ fn install_steps<E: Exec>(
             "bluetooth.service",
             "power-profiles-daemon.service",
             "greetd.service",
+            // Weekly TRIM; the update keeps it so (ADR 0029, fact fstrim).
+            simurvan_system::state::FSTRIM_TIMER,
         ],
     )?;
     chroot(
@@ -1845,6 +1847,20 @@ mod tests {
         assert!(u.contains("rw,noatime,compress=zstd,subvol=/@"));
         assert!(!u.lines().next().unwrap_or("").contains("subvolid"));
         assert!(u.contains("/boot\tvfat\trw,subvolid=1"));
+    }
+
+    #[test]
+    fn the_command_line_carries_every_parameter_the_state_fact_requires() {
+        let words: Vec<&str> = QUIET.split_whitespace().collect();
+        for p in simurvan_system::state::CMDLINE_PARAMS {
+            assert!(
+                words.contains(p),
+                "{p} is not in the installer's command line"
+            );
+        }
+        for c in [cmdline("r", None), cmdline("r", Some("l"))] {
+            assert!(c.split_whitespace().any(|w| w == "fbcon=nodefer"), "{c}");
+        }
     }
 
     #[test]

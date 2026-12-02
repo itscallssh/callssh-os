@@ -130,6 +130,13 @@ enum Command {
     /// This machine's layer, /etc/simurvan (ADR 0028).
     #[command(subcommand)]
     Machine(MachineCmd),
+    /// The machine's system state facts (ADR 0029) and where each stands.
+    /// Only `simurvan update` changes them.
+    State {
+        /// Exit 1 when a fact is not true yet (needs an update or a reboot).
+        #[arg(long)]
+        check: bool,
+    },
     /// The running desktop's screens.
     #[command(subcommand)]
     Monitors(MonitorsCmd),
@@ -300,6 +307,7 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::ModulesSave) => sys_cmds::modules_save(),
         Command::Boot(BootCmd::ModulesRestore) => sys_cmds::modules_restore(),
         Command::Machine(MachineCmd::Detect { root }) => machine::detect(&root),
+        Command::State { check } => sys_cmds::state(check),
         Command::Monitors(MonitorsCmd::Apply { dry_run }) => machine::apply(dry_run),
     }
 }

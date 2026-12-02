@@ -1,6 +1,6 @@
 # 0029. Machine state converges on every update
 
-- Status: proposed
+- Status: accepted (amended 2026-12-02: decision 3 as built)
 - Date: 2026-12-02
 
 ## Context
@@ -44,27 +44,34 @@ has one validated writer (`limine::write_config`); the machine layer
    initramfs compares with the files inside the built images (`lsinitcpio`),
    not the drop-in on disk; a fact about the command line compares with
    each Limine entry's `cmdline` and, for "needs a reboot", with
-   `/proc/cmdline`; a fact about a unit compares with `systemctl
-   is-enabled`. A file that says the right thing in front of an image built
+   `/proc/cmdline`; a fact about a unit compares with its link in
+   `/etc/systemd/system` (an admin's unit of the same name, such as a
+   mask, is theirs). A file that says the right thing in front of an image built
    before it does not make the fact true.
 
-3. **Only inside `simurvan update`.** After pacman and before the health
-   check, inside the same snapshot pair and journal: the update's journal
-   gets a phase `State` between `Pacman` and the check, so recovery after a
-   power cut knows the state was being changed and undoes the whole update
-   as it does today. Facts are applied in a fixed order; the rebuilds they
-   need are done once at the end (one `mkinitcpio -P`, one Limine write
-   through the validated writer). A fact that fails, or a rebuild that
-   fails, fails the update, which is undone. `simurvan update` with nothing
-   to upgrade still converges the facts, so a machine reaches the state
-   without waiting for a package.
+3. **Only inside `simurvan update`.** After pacman and before the post
+   snapshot, in the journal's `applied` phase, which recovery after a power
+   cut already undoes as a whole: so the snapshot pair, the health check
+   and the undo cover the facts exactly as they cover the packages. A
+   failing fact fails the update, which is undone; a change the facts made
+   is verified even when pacman changed nothing. The Limine config is on
+   the EFI partition, outside every snapshot: the config from before is
+   kept in `/var/lib/simurvan/update/limine.conf.before` (the update's own
+   directory, which snapper's filter leaves alone), written back by the
+   undo, and removed when the update is kept. `simurvan update` with
+   nothing to upgrade still runs pacman, so it converges the facts too.
+   (As first proposed, a separate journal phase and batched initramfs
+   rebuilds; neither is needed by the first facts. A fact that needs an
+   initramfs adds the batch then.)
 
-4. **The admin wins.** A file a fact owns carries the line
-   `# Simurvan state: <fact name>` at its top. A file without it is the
-   admin's (ADR 0028's rule for `/etc/simurvan`): the fact is reported as
-   "kept: changed by hand" and is never written. Command-line parameters
-   are owned one by one: a fact adds or removes only the parameters in its
-   own list, and leaves any other parameter in the entry alone.
+4. **The admin wins.** Command-line parameters are owned one by one: the
+   fact adds only the parameters in its own list, never removes one, and
+   leaves every other parameter alone; a parameter whose key the entry has
+   with another value (`fbcon=map:1`) is the admin's and is kept. A masked
+   unit is the admin's. A fact that will own a whole file marks it with a
+   first line naming the fact; a file without that line is the admin's
+   (ADR 0028's rule for `/etc/simurvan`). Kept facts are reported, never
+   written.
 
 5. **Visible.** `simurvan doctor` gets a `state` check: the facts that are
    not true yet, by name, and those waiting for a reboot (the entry has
@@ -74,12 +81,15 @@ has one validated writer (`limine::write_config`); the machine layer
    when any is not true. Nothing changes state outside `simurvan update`.
 
 6. **The first facts** are the ones this ADR is proven with:
-   - `cmdline`: every Simurvan Limine entry carries the parameters this
-     release requires (the installer's formula, from one shared function),
-     with the root and LUKS parts read from the entry itself, never
-     guessed;
+   - `cmdline`: every Simurvan Limine entry carries the parameters in
+     `simurvan_system::state::CMDLINE_PARAMS` (first `fbcon=nodefer`, which
+     new installs have had since PR #94); the installer's command line is
+     tested to hold each. Flags every install has had (`quiet`, `splash`)
+     are not listed: removing one is the admin's choice and cannot be told
+     from never having had it;
    - `fstrim`: `fstrim.timer` is enabled (SSDs trimmed weekly; on a disk
-     without discard support it does nothing).
+     without discard support it does nothing). The installer enables it
+     too.
    The P0 items that follow (Latin keyboard layout, the firmware boot
    entry) land as facts, so they reach installed machines too.
 

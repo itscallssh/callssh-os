@@ -61,7 +61,7 @@ fn settings(file: Option<PathBuf>) -> Result<simurvan_config::Update, ExitCode> 
     }
 }
 
-pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>) -> ExitCode {
+pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>, add: Vec<String>) -> ExitCode {
     let cfg = match settings(file) {
         Ok(c) => c,
         Err(c) => return c,
@@ -71,9 +71,10 @@ pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>) -> ExitCode {
         yes,
         snapshot: cfg.snapshot_before_update,
         keep_snapshots: cfg.keep_snapshots,
+        add,
     };
     let m = Machine::system();
-    match up::run(&m, opts) {
+    match up::run(&m, &opts) {
         Ok(up::Outcome::Pending(list)) => {
             println!("{} package(s) would be upgraded:", list.len());
             for l in list {

@@ -162,11 +162,21 @@ programmers and machine learning.
    - **Chromium comes online, not on the ISO** (decided 2026-12-02). It
      alone is 144 MiB of the ISO, and with it the ISO went over the 2 GiB
      limit. `simurvan-apps-online.service` (`bin/apps-online`) runs after
-     `network-online.target` while Chromium is missing and runs
-     `pacman -S --needed --noconfirm chromium` from the signed Arch
-     repositories with pacman's normal `SigLevel` (never softened). A
-     failure is written to the journal and tried again at the next boot;
-     after a success the service disables itself. The browser key, the
+     `network-online.target` while Chromium is missing and installs it
+     with `simurvan update --yes --add chromium` (amended 2026-12-02, after
+     ISO E2E caught a bare `pacman -S` holding pacman's lock while the
+     test's kernel update ran, and failing with no synced database): the
+     update's lock, so it never runs beside another update or pacman; its
+     snapshot pair, health check and undo; the machine's own Arch snapshot
+     with pacman's normal `SigLevel` (never softened), and nothing else
+     upgraded. While an installed package has an upgrade in those
+     databases, `--add` refuses (installing beside it would be a partial
+     upgrade) until `simurvan update` has run. The service is
+     `Type=simple`, so the login screen never waits for the download.
+     Not installed yet (no network, the archive down, a refusal) is not a
+     failed unit: it is written to the journal, doctor's `apps` keeps it
+     pending, and the next boot tries again; after a success the service
+     disables itself. The browser key, the
      `apps` table and `mimeapps.list` keep Chromium; until it is
      installed, `MOD+B` says so in a notification, and doctor's `apps`
      line names it as pending (a note, not a warning).

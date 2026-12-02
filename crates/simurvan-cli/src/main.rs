@@ -95,10 +95,15 @@ enum Command {
         /// Read update settings from this system.toml.
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Install these packages, with the update's snapshots, health
+        /// check and trial boot. Nothing else is upgraded; refused while an
+        /// installed package has an upgrade (run `simurvan update` first).
+        #[arg(long, num_args = 1.., value_name = "PACKAGE", conflicts_with = "dry_run")]
+        add: Vec<String>,
         /// Finish an update that was cut off (power loss, crash): undo it
         /// back to its pre snapshot. Run at boot by
         /// simurvan-update-recover.service; harmless when there is none.
-        #[arg(long, conflicts_with_all = ["dry_run", "yes", "file"])]
+        #[arg(long, conflicts_with_all = ["dry_run", "yes", "file", "add"])]
         recover: bool,
         /// With --recover: reboot when the undo left the running kernel
         /// without its modules (used by the boot service).
@@ -276,8 +281,12 @@ fn main() -> ExitCode {
             ..
         } => sys_cmds::recover(reboot_if_needed),
         Command::Update {
-            dry_run, yes, file, ..
-        } => sys_cmds::update(dry_run, yes, file),
+            dry_run,
+            yes,
+            file,
+            add,
+            ..
+        } => sys_cmds::update(dry_run, yes, file, add),
         Command::Rollback {
             number,
             list,

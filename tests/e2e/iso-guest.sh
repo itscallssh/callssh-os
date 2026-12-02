@@ -302,7 +302,7 @@ login_screen() {
     echo "--- hyprctl configerrors"$'\n'"$cerr" >>"$STATE/log"
     ! grep -qi 'simurvan' <<<"$cerr" && pass "every section of every layer loaded without a config error" ||
         fail "config errors" "$cerr"
-    grep -E '^\[(ok |warn|FAIL)\] (layers|apps) ' <<<"$(simurvan doctor 2>&1)" | grep -q '^\[ ok \] layers .*system sealed' &&
+    simurvan doctor 2>&1 | grep -q '^\[ ok \] layers .*system sealed' &&
         pass "doctor reports the layers: $(simurvan doctor 2>&1 | sed -n 's/^\[ ok \] layers *//p')" ||
         fail "doctor layers" "$(simurvan doctor 2>&1 | grep -A1 -E ' (layers|apps) ')"
     [[ -L /usr/lib/simurvan/greeter && $(readlink -f /usr/lib/simurvan/greeter) == /usr/share/simurvan/bin/greeter ]] &&
@@ -314,10 +314,15 @@ login_screen() {
         command -v "$a" >/dev/null || missing_apps+=" $a"
     done
     [[ -z $missing_apps ]] && pass "the default apps and developer tools are installed" || fail "default apps" "missing:$missing_apps"
-    # Chromium is not on the ISO: simurvan-apps-online brings it once online.
-    systemctl is-enabled simurvan-apps-online.service >/dev/null 2>&1 || command -v chromium >/dev/null &&
-        pass "Chromium is installed or waits for the network (simurvan-apps-online)" ||
-        fail "apps-online" "$(systemctl status simurvan-apps-online.service 2>&1 | head -5)"
+    # Chromium is not on the ISO: on this first boot with internet,
+    # simurvan-apps-online installs it through simurvan update (its own
+    # snapshot pair) and disables itself.
+    local chromium_pre
+    chromium_pre=$(snapper --no-dbus -c root list --columns number,type,description 2>/dev/null | grep -c 'pre .*simurvan update')
+    command -v chromium >/dev/null && ! systemctl is-enabled --quiet simurvan-apps-online.service &&
+        ((chromium_pre >= 1)) && simurvan doctor 2>&1 | grep -E '^\[ ok \] apps ' | grep -vq pending &&
+        pass "Chromium installed on the first boot with internet, through simurvan update ($(pacman -Q chromium))" ||
+        fail "apps-online" "$(journalctl -b -u simurvan-apps-online.service --no-pager 2>&1 | tail -n 30)"
     [[ $(runuser -l saman -c 'xdg-mime query default inode/directory' 2>/dev/null) == org.gnome.Nautilus.desktop ]] &&
         pass "folders open in Nautilus for saman" || fail "xdg default" "$(cat /home/saman/.config/mimeapps.list 2>&1)"
     # The shell must be on it too: its island and rail are layer surfaces.
@@ -897,6 +902,23 @@ stage12() {
     ! grep -q '^\[FAIL\]' <<<"$d" && pass "X doctor: no failures" || fail "X doctor" "$(grep -v '^\[ ok' <<<"$d" | tr '\n' ';')"
     finish
 }
+
+# simurvan-apps-online installs Chromium through simurvan update at boot;
+# a stage starts only once it is done, so the two never meet at the update
+# lock (the order a person sees too: the boot's own work, then theirs).
+apps_online_settled() {
+    local i
+    systemctl is-enabled --quiet simurvan-apps-online.service || return 0
+    for i in $(seq 1 900); do
+        # Ran and ended in this boot (it may not have started yet).
+        [[ $(systemctl show -P ExecMainExitTimestampMonotonic simurvan-apps-online.service) != 0 ]] &&
+            ! systemctl is-active --quiet simurvan-apps-online.service && return 0
+        ((i % 60)) || say "waiting for simurvan-apps-online ($i s)"
+        sleep 1
+    done
+    return 1
+}
+apps_online_settled || say "simurvan-apps-online still running after 900 s"
 
 case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     1) stage1 ;;

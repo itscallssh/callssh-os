@@ -162,6 +162,23 @@ stage2() {
     systemctl reboot
 }
 
+# simurvan-apps-online installs Chromium through simurvan update at boot;
+# the test's own updates start only once it is done, so the two never meet
+# at the update lock.
+apps_online_settled() {
+    local i
+    systemctl is-enabled --quiet simurvan-apps-online.service || return 0
+    for i in $(seq 1 900); do
+        # Ran and ended in this boot (it may not have started yet).
+        [[ $(systemctl show -P ExecMainExitTimestampMonotonic simurvan-apps-online.service) != 0 ]] &&
+            ! systemctl is-active --quiet simurvan-apps-online.service && return 0
+        ((i % 60)) || say "waiting for simurvan-apps-online ($i s)"
+        sleep 1
+    done
+    return 1
+}
+apps_online_settled || say "simurvan-apps-online still running after 900 s"
+
 case $stage in
     1) stage1 ;;
     2) stage2 ;;

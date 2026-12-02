@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # Apps that come from the network, not the ISO (ADR 0028 decision 6):
-# Chromium. Runs at boot once the network is up; installs from the signed
-# Arch repos with pacman's own signature checks. A failure is logged and
-# retried at the next boot; after a success this service disables itself.
+# Chromium. Runs at boot once the network is up and installs through
+# `simurvan update --add`: the update's lock (never beside another update or
+# pacman), its snapshot pair, health check and undo, and the machine's own
+# Arch snapshot with pacman's signature checks; nothing else is upgraded.
+# Not installed yet (no network, the archive down, an installed package
+# behind its database) is not a failure of this boot: it is logged, doctor's
+# `apps` shows it as pending, and the next boot tries again. After a
+# success the service disables itself.
 set -Euo pipefail
 apps=(chromium)
 missing=()
-for a in "${apps[@]}"; do
-    pacman -Qq "$a" >/dev/null 2>&1 || missing+=("$a")
+for app in "${apps[@]}"; do
+    pacman -Qq "$app" >/dev/null 2>&1 || missing+=("$app")
 done
 if ((${#missing[@]})); then
     echo "installing: ${missing[*]}"
-    if ! pacman -S --needed --noconfirm "${missing[@]}"; then
-        echo "not installed: ${missing[*]}; trying again at the next boot" >&2
-        exit 1
+    if ! simurvan update --yes --add "${missing[@]}"; then
+        echo "pending: ${missing[*]} not installed yet; trying again at the next boot" >&2
+        exit 0
     fi
 fi
 echo "installed: ${apps[*]}"

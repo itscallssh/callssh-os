@@ -70,6 +70,8 @@ jobs:
       # The ISO's UEFI loader: Limine in place of systemd-boot (ADR 0021,
       # amendment of 2026-12-01), in a stand-in tree and ESP image.
       - run: bash tests/iso_limine_test.sh
+      # The CI package cache keeps the newest version of each package.
+      - run: bash tests/prune_pkg_cache_test.sh
       # The Hyprland config against the 0.57.2 Lua API stubs, with every
       # theme rendered by the binary just built.
       - run: python3 tests/hypr_lua_check.py target/debug/simurvan

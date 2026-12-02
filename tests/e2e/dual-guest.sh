@@ -135,6 +135,17 @@ stage1() {
     grep -qx 'KEYMAP=ru' /etc/vconsole.conf && grep -q 'kb_layout = "us,ru,ir"' /etc/simurvan/keyboard.lua &&
         pass "a Russian keyboard: console ru, login screen and desktop us,ru,ir (Latin first)" ||
         fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
+    # ADR 0033: this boot has no PS/2 keyboard, only virtio, so the
+    # passphrase above came through virtio_input in the initramfs.
+    local kbd
+    kbd=$(sed -n 's/^N: Name="\(.*\)"$/\1/p' /proc/bus/input/devices | tr '\n' ';')
+    if grep -q 'virtio_input?' /etc/mkinitcpio.conf.d/simurvan-input.conf &&
+        lsinitcpio -l /boot/initramfs-linux.img | grep -q '/virtio_input\.ko' &&
+        ! grep -q 'AT Translated Set 2 keyboard' <<<"$kbd"; then
+        pass "the passphrase was typed on a virtio-only keyboard: virtio_input is in the initramfs (input devices: $kbd)"
+    else
+        fail "keyboard modules in the initramfs" "$(cat /etc/mkinitcpio.conf.d/simurvan-input.conf 2>&1) | $kbd | $(lsinitcpio -l /boot/initramfs-linux.img 2>&1 | grep -c virtio)"
+    fi
     greeter_login
     # ADR 0032: the disk takes TRIM (discard=unmap), so the header carries
     # allow-discards (and the work-queue flags on a disk that does not

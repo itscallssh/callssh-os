@@ -152,7 +152,12 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
     shooter=$!
     # 2 GiB of RAM: the low-memory case (installer comparison, gap 13).
-    timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 2048 \
+    # The keyboard is virtio only on the disk's boots (ADR 0033): no PS/2,
+    # so the passphrase reaches the boot screen only if the initramfs has
+    # virtio_input, which mkinitcpio's keyboard hook does not add. The
+    # install sees the same virtio keyboard, from which it takes the modules.
+    timeout "$limit" qemu-system-x86_64 -machine "q35${VM_NO_PS2:+,i8042=off}" "${accel[@]}" -smp 2 -m 2048 \
+        -device virtio-keyboard-pci \
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
@@ -183,7 +188,7 @@ for n in 1 2; do
     # typed with US English keys, so the disk opens only if the boot screen
     # reads Latin letters with the Russian keymap, and the login screen
     # only if its first layout is Latin.
-    QMP_LAYOUT=us QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
+    QMP_LAYOUT=us QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" VM_NO_PS2=1 vm "boot$n"
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; stages_ok=0; break; }
     grep -aq 'E2E: FAIL' "$WORK/boot$n.log" && { say "boot $n: a check failed"; stages_ok=0; break; }
 done

@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0033)
+- An encrypted install includes the modules of the machine's own keyboards in the initramfs (read from sysfs, so virtio, I2C, SPI and platform keyboards work at the passphrase prompt), and checks the built image. A keyboard whose driver the kernel lacks makes *How* preselect no encryption and say why.
+
 ### Fixed
 - `simurvan doctor` no longer panics when its reader stops early (`simurvan doctor | head`, `| grep -q`): it stops writing and exits with the checks' status.
 

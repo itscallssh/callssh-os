@@ -133,6 +133,11 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     if !install {
         return Ok(());
     }
+    // ADR 0033: an encrypted disk this keyboard cannot unlock is refused
+    // before anything is written.
+    if let Some(i) = report.against_encryption().filter(|_| plan.answers.encrypt) {
+        return Err(format!("{file}: ENCRYPT: {}. {}", i.found, i.todo));
+    }
     // ERASE repeats the disk: the typed confirmation of the guided install
     // (for a free-space install too: the disk is written to).
     let c = plan

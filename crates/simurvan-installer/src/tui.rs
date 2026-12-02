@@ -27,6 +27,7 @@ use simurvan_install_core::preflight::{self, Check};
 use simurvan_install_core::regions::{self, Zone};
 use simurvan_install_core::rescue;
 use simurvan_install_core::steps::{self, Env, Event};
+use simurvan_install_core::wifi;
 use simurvan_system::Machine;
 use std::collections::VecDeque;
 use std::io::Write as _;
@@ -78,6 +79,28 @@ pub enum Screen {
     Done,
     /// Repair an installed Simurvan (ADR 0027 D): from *Welcome*, R.
     Rescue,
+    /// Join a Wi-Fi network: from *Welcome*, W.
+    Wifi,
+}
+
+/// What *Wi-Fi* runs between two frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WAction {
+    Scan,
+    Connect,
+}
+
+/// The Wi-Fi screen's state.
+#[derive(Debug, Clone, Default)]
+pub struct WifiState {
+    pub station: Option<String>,
+    pub nets: Vec<wifi::Net>,
+    pub sel: usize,
+    /// Typing the passphrase of the selected network.
+    pub typing: Option<String>,
+    pub pending: Option<WAction>,
+    /// The last join that worked.
+    pub joined: Option<String>,
 }
 
 /// Where the repair is.
@@ -292,6 +315,8 @@ pub struct App {
     pub key_back: String,
     /// The repair of an installed system, while on *Rescue*.
     pub rescue: Option<Rescue>,
+    /// Joining Wi-Fi, while on *Wi-Fi*.
+    pub wifi: Option<WifiState>,
     /// Loads a console keymap now (`loadkeys`); tests and `--render` keep
     /// the default, which loads nothing.
     pub loadkeys: fn(&str) -> Result<(), String>,
@@ -388,6 +413,7 @@ impl App {
             recovery: None,
             key_back: String::new(),
             rescue: None,
+            wifi: None,
             loadkeys: |_| Ok(()),
             power: || hardware::power(Path::new("/")),
             rtc_offset: || regions::rtc_offset(Path::new("/")),
@@ -606,6 +632,14 @@ impl App {
                 }
                 KeyCode::Enter => self.error = Some("fix what is marked above first".into()),
                 KeyCode::Esc => self.quit = true,
+                KeyCode::Char('w' | 'W') => {
+                    self.screen = Screen::Wifi;
+                    self.wifi = Some(WifiState {
+                        pending: Some(WAction::Scan),
+                        ..WifiState::default()
+                    });
+                    self.error = None;
+                }
                 KeyCode::Char('r' | 'R') => {
                     self.screen = Screen::Rescue;
                     self.rescue = Some(Rescue::new());
@@ -614,6 +648,7 @@ impl App {
                 _ => {}
             },
             Screen::Rescue => self.rescue_key(k.code),
+            Screen::Wifi => self.wifi_key(k.code),
             Screen::Machine => match k.code {
                 KeyCode::Enter => match self.hardware.blockers().first() {
                     None => {
@@ -854,6 +889,93 @@ impl App {
             }
         }
         None
+    }
+
+    /// A key on *Wi-Fi*.
+    fn wifi_key(&mut self, k: KeyCode) {
+        let Some(w) = self.wifi.as_mut() else {
+            self.screen = Screen::Welcome;
+            return;
+        };
+        if w.pending.is_some() {
+            return;
+        }
+        if let Some(t) = w.typing.as_mut() {
+            match k {
+                KeyCode::Char(c) => {
+                    t.push(c);
+                    self.error = None;
+                }
+                KeyCode::Backspace => {
+                    t.pop();
+                }
+                KeyCode::Esc => w.typing = None,
+                KeyCode::Enter => w.pending = Some(WAction::Connect),
+                _ => {}
+            }
+            return;
+        }
+        self.error = None;
+        match k {
+            KeyCode::Esc => {
+                self.wifi = None;
+                self.screen = Screen::Welcome;
+            }
+            KeyCode::Char('r' | 'R') => w.pending = Some(WAction::Scan),
+            KeyCode::Enter => {
+                if let Some(n) = w.nets.get(w.sel) {
+                    if n.kind == "psk" && !n.known {
+                        w.typing = Some(String::new());
+                    } else {
+                        w.pending = Some(WAction::Connect);
+                    }
+                }
+            }
+            k => w.sel = step_choice(w.sel, w.nets.len(), k),
+        }
+    }
+
+    /// Runs what *Wi-Fi* waits for (the event loop calls it after drawing).
+    pub fn wifi_step<E: simurvan_system::Exec>(
+        &mut self,
+        m: &Machine<E>,
+        settle: std::time::Duration,
+    ) {
+        let Some(w) = self.wifi.as_mut() else { return };
+        let Some(action) = w.pending.take() else {
+            return;
+        };
+        match action {
+            WAction::Scan => {
+                w.station = wifi::station(m);
+                if let Some(st) = &w.station {
+                    wifi::scan(m, st);
+                    std::thread::sleep(settle);
+                    w.nets = wifi::networks(m, st);
+                    w.sel = 0;
+                }
+            }
+            WAction::Connect => {
+                let Some(n) = w.nets.get(w.sel).cloned() else {
+                    return;
+                };
+                let pass = w.typing.take().unwrap_or_default();
+                match wifi::connect(m, &n, &pass) {
+                    Ok(()) => {
+                        w.joined = Some(n.name.clone());
+                        if let Some(st) = &w.station {
+                            w.nets = wifi::networks(m, st);
+                        }
+                    }
+                    Err(e) => {
+                        self.error = Some(format!("{}: {e}", n.name));
+                        if n.kind == "psk" && !n.known {
+                            w.typing = Some(String::new());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A key on *Rescue*.
@@ -1201,7 +1323,7 @@ const STEPPER: [&str; 9] = [
 /// Where the stepper is: the index of the current screen in [`STEPPER`].
 fn stepper_at(screen: Screen) -> usize {
     match screen {
-        Screen::Welcome | Screen::Rescue => 0,
+        Screen::Welcome | Screen::Rescue | Screen::Wifi => 0,
         Screen::Keyboard => 1,
         Screen::Machine => 2,
         Screen::Where => 3,
@@ -1834,8 +1956,9 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
     // same 96 columns as without it. Narrower: a line above the card.
     let outer = centre(body, 96 + RAIL_W);
     // Repair is not a step of the install: no rail beside it.
-    let rail_on =
-        app.screen != Screen::Rescue && outer.width >= 96 + RAIL_W && outer.height >= RAIL_MIN_H;
+    let rail_on = !matches!(app.screen, Screen::Rescue | Screen::Wifi)
+        && outer.width >= 96 + RAIL_W
+        && outer.height >= RAIL_MIN_H;
     let inner = if rail_on {
         Rect {
             x: outer.x + RAIL_W,
@@ -1874,11 +1997,16 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
             lines.push(hint(
                 "Installed already? R repairs it: go back, fix booting, check it.",
             ));
+            lines.push(hint("W joins a Wi-Fi network; the new system keeps it."));
             "Simurvan"
         }
         Screen::Rescue => {
             rescue_lines(app, &mut lines, list_h);
             "Repair"
+        }
+        Screen::Wifi => {
+            wifi_lines(app, &mut lines, list_h);
+            "Wi-Fi"
         }
         Screen::Machine => {
             lines.push(Line::styled(
@@ -2346,7 +2474,13 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
         );
     }
     let keys = match (app.screen, app.how) {
-        (Screen::Welcome, ..) => "Enter continue    R repair an installed Simurvan    Esc leave",
+        (Screen::Welcome, ..) => {
+            "Enter continue    W Wi-Fi    R repair an installed Simurvan    Esc leave"
+        }
+        (Screen::Wifi, ..) if app.wifi.as_ref().is_some_and(|w| w.typing.is_some()) => {
+            "type the passphrase    Enter join    Esc back"
+        }
+        (Screen::Wifi, ..) => "\u{2191}\u{2193} choose    Enter join    R look again    Esc back",
         (Screen::Rescue, ..) => match app.rescue.as_ref().map(|r| r.stage) {
             Some(RStage::Unlock) => "type    Enter open it    Esc back",
             Some(RStage::Menu) => "\u{2191}\u{2193} choose    Enter do it    Esc close it",
@@ -2387,6 +2521,85 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
 
 /// Every repair job's output, on the live system.
 pub const REPAIR_LOG: &str = "/run/simurvan/repair.log";
+
+/// The lines of *Wi-Fi*.
+fn wifi_lines(app: &App, lines: &mut Vec<Line<'static>>, list_h: usize) {
+    let Some(w) = &app.wifi else { return };
+    let busy = match w.pending {
+        Some(WAction::Scan) => Some("Looking for Wi-Fi networks...".to_owned()),
+        Some(WAction::Connect) => w.nets.get(w.sel).map(|n| format!("Joining {}...", n.name)),
+        None => None,
+    };
+    if let Some(b) = busy {
+        lines.push(Line::styled(
+            b,
+            Style::default().fg(FIRUZE).add_modifier(Modifier::BOLD),
+        ));
+        return;
+    }
+    if w.station.is_none() {
+        lines.push(Line::styled(
+            "No Wi-Fi device is working on this computer (or it is switched off).",
+            Style::default().fg(TEXT),
+        ));
+        lines.push(hint(
+            "A cable works without any setup. The install itself needs no network.",
+        ));
+        return;
+    }
+    lines.push(Line::styled(
+        "Join a Wi-Fi network. The install needs none; the new system knows it from its first start.",
+        Style::default().fg(TEXT),
+    ));
+    if let Some(j) = &w.joined {
+        lines.push(Line::styled(
+            format!("Joined {j}."),
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines.push(Line::raw(""));
+    if w.nets.is_empty() {
+        lines.push(hint("No networks seen. R looks again."));
+    }
+    let start = w.sel.saturating_sub(list_h.saturating_sub(1));
+    for (i, n) in w.nets.iter().enumerate().skip(start).take(list_h) {
+        let bars = format!(
+            "{}{}",
+            "\u{2588}".repeat(n.bars()),
+            "\u{2591}".repeat(4 - n.bars())
+        );
+        let lock = match n.kind.as_str() {
+            "open" => "open",
+            "psk" => "passphrase",
+            _ => "not here",
+        };
+        let state = if n.connected {
+            "  connected"
+        } else if n.known {
+            "  known"
+        } else {
+            ""
+        };
+        lines.push(choice(
+            &format!("{bars}  {:<32} {lock}{state}", n.name),
+            i == w.sel,
+            true,
+        ));
+    }
+    if let (Some(t), Some(n)) = (&w.typing, w.nets.get(w.sel)) {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  Passphrase for {}  ", n.name),
+                Style::default().fg(SUB),
+            ),
+            Span::styled(
+                format!(" {}\u{2581} ", "\u{2022}".repeat(t.chars().count())),
+                Style::default().fg(TEXT).bg(SOFT),
+            ),
+        ]));
+    }
+}
 
 /// What *Rescue* says while it works.
 fn busy_line(a: &RAction) -> String {
@@ -2640,6 +2853,10 @@ fn event_loop<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> Result<(), S
         term.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
         if app.rescue.as_ref().is_some_and(|r| r.pending.is_some()) {
             app.rescue_step(&m);
+            continue;
+        }
+        if app.wifi.as_ref().is_some_and(|w| w.pending.is_some()) {
+            app.wifi_step(&m, std::time::Duration::from_secs(4));
             continue;
         }
         while let Ok(msg) = rx.try_recv() {
@@ -4024,5 +4241,82 @@ mod tests {
         a.zone.sel = 3; // Iraq, by hand
         a.guess_zone();
         assert_eq!(a.timezone(), "Asia/Baghdad");
+    }
+
+    /// iwd over busctl: one station and one passphrase network, connected
+    /// once joined.
+    struct Iwd(std::cell::RefCell<Vec<String>>);
+    impl simurvan_system::Exec for Iwd {
+        fn output(&self, program: &str, args: &[&str]) -> Result<String, simurvan_system::Error> {
+            let cmd = std::iter::once(program)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.0.borrow_mut().push(cmd.clone());
+            let joined = self
+                .0
+                .borrow()
+                .iter()
+                .any(|c| c.ends_with("Network Connect"));
+            if cmd.ends_with("GetManagedObjects") {
+                return Ok(format!(
+                    r#"{{"data":[{{
+                  "/i/0/4":{{"net.connman.iwd.Station":{{}}}},
+                  "/i/0/4/home":{{"net.connman.iwd.Network":{{"Name":{{"data":"Home"}},"Type":{{"data":"psk"}},"Connected":{{"data":{joined}}}}}}}
+                }}]}}"#
+                ));
+            }
+            if cmd.ends_with("GetOrderedNetworks") {
+                return Ok(r#"{"data":[[["/i/0/4/home",-6000]]]}"#.into());
+            }
+            Ok(String::new())
+        }
+        fn live(&self, _: &str, _: &[&str]) -> Result<i32, simurvan_system::Error> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn w_on_welcome_joins_wifi_with_a_passphrase_kept_for_the_new_system() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = ready(t.path());
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Iwd(std::cell::RefCell::new(Vec::new())),
+        };
+        assert!(render_text(&a, 120, 40).contains("W joins a Wi-Fi network"));
+        let _ = a.key(key(KeyCode::Char('w')));
+        assert_eq!(a.screen, Screen::Wifi);
+        assert!(render_text(&a, 120, 40).contains("Looking for Wi-Fi networks"));
+        a.wifi_step(&m, std::time::Duration::ZERO);
+        let text = render_text(&a, 120, 40);
+        assert!(
+            text.contains("Home") && text.contains("passphrase"),
+            "{text}"
+        );
+        let _ = a.key(key(KeyCode::Enter));
+        typ(&mut a, "correct horse");
+        assert!(!render_text(&a, 120, 40).contains("correct horse"));
+        let _ = a.key(key(KeyCode::Enter));
+        a.wifi_step(&m, std::time::Duration::ZERO);
+        assert!(a.error.is_none(), "{:?}", a.error);
+        let text = render_text(&a, 120, 40);
+        assert!(
+            text.contains("Joined Home.") && text.contains("connected"),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("var/lib/iwd/Home.psk")).unwrap_or_default(),
+            "[Security]\nPassphrase=correct horse\n"
+        );
+        assert!(
+            !m.exec
+                .0
+                .borrow()
+                .iter()
+                .any(|c| c.contains("correct horse"))
+        );
+        let _ = a.key(key(KeyCode::Esc));
+        assert_eq!(a.screen, Screen::Welcome);
     }
 }

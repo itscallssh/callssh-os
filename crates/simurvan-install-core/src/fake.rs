@@ -98,3 +98,40 @@ impl Exec for Script {
         Ok(i32::from(self.next(program, args).is_err()))
     }
 }
+
+/// A virtio keyboard in `root`'s sysfs (`virtio_pci`, `virtio_input`), as
+/// the kernel links it.
+pub fn virtio_keyboard(root: &std::path::Path) {
+    use std::os::unix::fs::symlink;
+    let dev = root.join("sys/devices/pci0000:00/0000:00:03.0");
+    let virtio = dev.join("virtio1");
+    let input = virtio.join("input/input7");
+    for (d, bus, module) in [
+        (&dev, "pci", Some("virtio-pci")),
+        (&virtio, "virtio", Some("virtio_input")),
+        (&input, "input", None),
+    ] {
+        assert!(std::fs::create_dir_all(d).is_ok());
+        let b = root.join("sys/bus").join(bus);
+        assert!(std::fs::create_dir_all(&b).is_ok());
+        assert!(symlink(&b, d.join("subsystem")).is_ok());
+        if let Some(name) = module {
+            let drv = b.join("drivers").join(name);
+            let modp = root.join("sys/module").join(name.replace('-', "_"));
+            assert!(std::fs::create_dir_all(&drv).is_ok());
+            assert!(std::fs::create_dir_all(&modp).is_ok());
+            assert!(symlink(&modp, drv.join("module")).is_ok());
+            assert!(symlink(&drv, d.join("driver")).is_ok());
+        }
+    }
+    assert!(std::fs::create_dir_all(input.join("capabilities")).is_ok());
+    assert!(
+        std::fs::write(
+            input.join("capabilities/key"),
+            "402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe\n"
+        )
+        .is_ok()
+    );
+    assert!(std::fs::create_dir_all(root.join("sys/class/input")).is_ok());
+    assert!(symlink(&input, root.join("sys/class/input/input7")).is_ok());
+}

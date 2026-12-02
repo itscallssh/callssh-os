@@ -1318,6 +1318,18 @@ fn install_steps<E: Exec>(
         "/etc/mkinitcpio.conf.d/simurvan.conf",
         &hooks(a.encrypt),
     )?;
+    // The modules of this machine's keyboards (ADR 0033), read from the
+    // live system's sysfs: the same hardware the new system starts on.
+    let keyboard = simurvan_system::input::keyboard_modules(&m.root);
+    if !keyboard.is_empty() {
+        write(
+            m,
+            env,
+            STEPS[7],
+            simurvan_system::input::CONF,
+            &simurvan_system::input::conf(&keyboard),
+        )?;
+    }
     // Simurvan's boot screen (ADR 0023 decision 5): its theme comes with
     // the simurvan package (step 9), so the initramfs is built after it.
     write(
@@ -1533,6 +1545,9 @@ fn install_steps<E: Exec>(
     // The initramfs, with the keymap, Plymouth and Simurvan's boot screen
     // and, for an encrypted root, sd-encrypt (ADR 0023, 0024).
     chroot(m, env, STEPS[9], &["mkinitcpio", "-P"])?;
+    if a.encrypt {
+        keyboard_in_images(m, env, &keyboard)?;
+    }
 
     // 10. Limine (ADR 0021), through the same module update and doctor use.
     begin(10, progress);
@@ -1762,6 +1777,67 @@ pub fn install_limine<E: Exec>(
     Ok(())
 }
 
+/// Every boot image of the new system has the keyboard's modules (ADR
+/// 0033), or the passphrase could not be typed: the install stops here, with
+/// the modules named, rather than leave a disk no one can open.
+fn keyboard_in_images<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    keyboard: &std::collections::BTreeSet<String>,
+) -> Result<(), Error> {
+    if keyboard.is_empty() {
+        return Ok(());
+    }
+    let mnt = m.path(&env.mnt);
+    let builtin: String = std::fs::read_dir(mnt.join("usr/lib/modules"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|k| std::fs::read_to_string(k.path().join("modules.builtin")).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut images: Vec<String> = std::fs::read_dir(mnt.join("boot"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            // Arch's names (see `boot::is_kernel_file`). A fallback image
+            // is built from the same MODULES without autodetect, so it can
+            // only have more; Limine boots the default one first.
+            n.starts_with("initramfs-")
+                && simurvan_system::boot::is_kernel_file(n)
+                && !n.contains("-fallback")
+        })
+        .collect();
+    images.sort();
+    if images.is_empty() {
+        return Err(Error::Step {
+            step: STEPS[9],
+            message: "mkinitcpio wrote no boot image in /boot".into(),
+        });
+    }
+    for img in images {
+        let listing = chroot(
+            m,
+            env,
+            STEPS[9],
+            &["lsinitcpio", "-l", &format!("/boot/{img}")],
+        )?;
+        let missing = simurvan_system::input::not_in_image(keyboard, &listing, &builtin);
+        if !missing.is_empty() {
+            return Err(Error::Step {
+                step: STEPS[9],
+                message: format!(
+                    "the boot image {img} lacks the keyboard's modules {}: the passphrase could not be typed at start. Install without encryption, or with a USB keyboard",
+                    missing.join(" ")
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// How the encrypted root opens on `disk` (ADR 0032): discards pass
 /// through when the disk takes them, so the SSD learns which blocks are
 /// free; on a disk that does not spin, dm-crypt works inline instead of
@@ -1931,6 +2007,64 @@ mod install_tests {
 
     /// The new EFI partition's GUID in the install scripts.
     const OWN_ESP: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    #[test]
+    fn an_image_without_the_keyboards_modules_stops_the_install() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let boot = t.path().join("mnt/boot");
+        assert!(std::fs::create_dir_all(&boot).is_ok());
+        for f in [
+            "initramfs-linux.img",
+            "initramfs-linux-fallback.img",
+            "amd-ucode.img",
+        ] {
+            assert!(std::fs::write(boot.join(f), "x").is_ok());
+        }
+        let mods: std::collections::BTreeSet<String> = ["virtio_input", "virtio_pci"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let lacking = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default().ok(
+                "arch-chroot /mnt lsinitcpio -l /boot/initramfs-linux.img",
+                "usr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_pci.ko.zst\n",
+            ),
+        };
+        let r = keyboard_in_images(&lacking, &Env::default(), &mods);
+        assert!(
+            matches!(&r, Err(Error::Step { message, .. }) if message.contains("lacks the keyboard's modules virtio_input")),
+            "{r:?}"
+        );
+        // Only the default image is read: one call, then a full one passes.
+        assert_eq!(lacking.exec.seen().len(), 1);
+        let full = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default().ok(
+                "arch-chroot /mnt lsinitcpio -l /boot/initramfs-linux.img",
+                "usr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_pci.ko.zst\nusr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_input.ko.zst\n",
+            ),
+        };
+        assert!(keyboard_in_images(&full, &Env::default(), &mods).is_ok());
+        // A module built into the target's kernel is never a file in it.
+        let kdir = t.path().join("mnt/usr/lib/modules/6.17.9-arch1-1");
+        assert!(std::fs::create_dir_all(&kdir).is_ok());
+        assert!(
+            std::fs::write(
+                kdir.join("modules.builtin"),
+                "kernel/drivers/virtio/virtio_input.ko\n"
+            )
+            .is_ok()
+        );
+        let builtin = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default().ok(
+                "arch-chroot /mnt lsinitcpio -l /boot/initramfs-linux.img",
+                "usr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_pci.ko.zst\n",
+            ),
+        };
+        assert!(keyboard_in_images(&builtin, &Env::default(), &mods).is_ok());
+    }
 
     #[test]
     fn the_encrypted_root_is_tuned_by_what_the_disk_is() {
@@ -2637,9 +2771,14 @@ mod install_tests {
         let c = Plan::new(&disks, a).and_then(|p| p.confirm("/dev/nvme0n1"));
         assert!(c.is_ok(), "{c:?}");
         let Ok(c) = c else { return };
+        crate::fake::virtio_keyboard(t.path());
         let m = Machine {
             root: t.path().to_owned(),
             exec: crate::firmware::keeps(t.path(), mounted(Script::default(), 7, "/dev/mapper/simurvan", "/dev/nvme0n1p5")
+                .ok(
+                    "arch-chroot /mnt lsinitcpio -l /boot/initramfs-linux.img",
+                    "usr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_pci.ko.zst\nusr/lib/modules/6.17.9-arch1-1/kernel/drivers/virtio/virtio_input.ko.zst\n",
+                )
                 .ok(
                     "bsdtar -xOf",
                     "Server = https://archive.archlinux.org/repos/2026/11/29/$repo/os/$arch\n",
@@ -2727,6 +2866,25 @@ mod install_tests {
         assert!(
             hooks.contains("block sd-encrypt filesystems") && hooks.contains("systemd plymouth")
         );
+        // The keyboard's modules (ADR 0033), written before the image is
+        // built and checked in it afterwards.
+        let input = std::fs::read_to_string(
+            t.path()
+                .join("mnt/etc/mkinitcpio.conf.d/simurvan-input.conf"),
+        )
+        .unwrap_or_default();
+        assert!(
+            input.contains("for _simurvan_kbd in virtio_input virtio_pci; do")
+                && !input
+                    .lines()
+                    .any(|l| !l.starts_with('#') && l.contains('?')),
+            "{input}"
+        );
+        let built = seen.iter().position(|c| c.ends_with("mkinitcpio -P"));
+        let checked = seen
+            .iter()
+            .position(|c| c.contains("lsinitcpio -l /boot/initramfs-linux.img"));
+        assert!(built.is_some() && checked > built, "{seen:?}");
         let tm = Machine {
             root: t.path().join("mnt"),
             exec: &m.exec,

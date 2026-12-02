@@ -591,6 +591,16 @@ impl App {
         self.anim >= ANIM_FRAMES
     }
 
+    /// The hardware report (ADR 0025). A keyboard that could not unlock
+    /// an encrypted disk (ADR 0033) makes No the choice already selected
+    /// on *How*, which says why.
+    pub fn set_hardware(&mut self, report: Report) {
+        if report.against_encryption().is_some() {
+            self.encrypt = 0;
+        }
+        self.hardware = report;
+    }
+
     /// Why the hardware report refuses `disk`, as *Where* says it.
     fn hardware_refusal(&self, disk: &str) -> Option<String> {
         self.hardware
@@ -2156,9 +2166,15 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                         true,
                     ));
                 }
-                lines.push(hint(
-                    "   Yes is preselected: a lost laptop then gives nothing away.",
-                ));
+                match app.hardware.against_encryption() {
+                    Some(i) => {
+                        lines.push(hint(&format!("   No is preselected: {}.", i.found)));
+                        lines.push(hint(&format!("   {}.", i.todo)));
+                    }
+                    None => lines.push(hint(
+                        "   Yes is preselected: a lost laptop then gives nothing away.",
+                    )),
+                }
             }
             if app.how == HowStep::Passphrase {
                 lines.push(Line::raw(""));
@@ -2763,7 +2779,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let report = hardware::gather(&m, &report_disks(&found, boot.as_deref()))?;
     let mut app = App::new(checks, found);
     app.model = answers::machine_model(Path::new("/"));
-    app.hardware = report;
+    app.set_hardware(report);
     app.reboot = reboot;
     app.loadkeys = loadkeys_now;
     app.source = if simurvan_install_core::image::present(&m) {
@@ -3365,6 +3381,28 @@ mod tests {
         );
         assert!(ans.encrypt && ans.passphrase == "short-enough");
         assert_eq!(a.screen, Screen::Installing);
+    }
+
+    #[test]
+    fn a_keyboard_that_cannot_unlock_the_disk_preselects_no_encryption() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = app(t.path());
+        a.disk = 1;
+        a.set_hardware(sample_report());
+        assert_eq!(a.encrypt, 1);
+        let mut r = sample_report().render();
+        r.push_str("note\tencryption\tthe keyboard needs apple_bce, which the kernel does not include\tan encrypted disk could not be unlocked with this keyboard: install without encryption, or use a USB keyboard\n");
+        a.set_hardware(Report::parse(&r));
+        assert_eq!(a.encrypt, 0);
+        a.enter_how();
+        a.how = HowStep::Encrypt;
+        let text = render_text(&a, 120, 40);
+        assert!(
+            text.contains("No is preselected: the keyboard needs apple_bce"),
+            "{text}"
+        );
+        assert!(!text.contains("Yes is preselected"));
+        assert!(!a.answers().encrypt);
     }
 
     /// The app on *Look again* with the disk's path typed back.

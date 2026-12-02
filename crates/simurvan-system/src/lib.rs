@@ -26,6 +26,7 @@
 pub mod boot;
 pub mod exec;
 pub mod fallback;
+pub mod input;
 pub mod journal;
 pub mod layout;
 pub mod limine;

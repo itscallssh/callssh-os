@@ -151,6 +151,12 @@ impl Report {
             .map(|i| format!("{}: {}. {}", i.what, i.found, i.todo))
     }
 
+    /// Why this machine's keyboard could not unlock an encrypted disk
+    /// (ADR 0033), when the report says so.
+    pub fn against_encryption(&self) -> Option<&Item> {
+        self.items.iter().find(|i| i.what == "encryption")
+    }
+
     /// The report as saved: one line per item, `level<TAB>what<TAB>found`
     /// and, when there is one, `<TAB>todo`, under a comment.
     pub fn render(&self) -> String {
@@ -709,6 +715,8 @@ pub fn report(root: &Path, x: &Extra) -> Report {
         None => r.push(Level::Note, "memory", "cannot read /proc/meminfo", ""),
     }
 
+    keyboard(root, &mut r);
+
     // Disks.
     for (d, json) in &x.disks {
         let what = format!("disk {d}");
@@ -724,6 +732,45 @@ pub fn report(root: &Path, x: &Extra) -> Report {
         }
     }
     r
+}
+
+/// What the encrypted install's boot screen needs to read keys (ADR 0033).
+/// The item `encryption` is how the *How* screen knows to offer no
+/// encryption first.
+fn keyboard(root: &Path, r: &mut Report) {
+    use simurvan_system::input;
+    let mods = input::keyboard_modules(root);
+    if mods.is_empty() {
+        r.push(
+            Level::Note,
+            "keyboard",
+            "none found",
+            "if you encrypt the disk, plug in a USB keyboard before you start: the passphrase is typed before the disk opens",
+        );
+        return;
+    }
+    let kernel =
+        std::fs::read_to_string(root.join("proc/sys/kernel/osrelease")).unwrap_or_default();
+    let dir = root.join("usr/lib/modules").join(kernel.trim());
+    let dep = std::fs::read_to_string(dir.join("modules.dep")).unwrap_or_default();
+    let builtin = std::fs::read_to_string(dir.join("modules.builtin")).unwrap_or_default();
+    let names: Vec<&str> = mods.iter().map(String::as_str).collect();
+    let missing = if kernel.trim().is_empty() || dep.is_empty() {
+        Vec::new()
+    } else {
+        input::not_in_kernel(&mods, &dep, &builtin)
+    };
+    if missing.is_empty() {
+        r.push(Level::Ok, "keyboard", names.join(" "), "");
+    } else {
+        r.push(Level::Note, "keyboard", names.join(" "), "");
+        r.push(
+            Level::Note,
+            "encryption",
+            format!("the keyboard needs {}, which the kernel does not include", missing.join(" ")),
+            "an encrypted disk could not be unlocked with this keyboard: install without encryption, or use a USB keyboard",
+        );
+    }
 }
 
 /// Whether the firmware's variables can be read (efivarfs mounted, with
@@ -927,6 +974,54 @@ C 00  Unclassified device
             found: String::new(),
             todo: String::new(),
         })
+    }
+
+    #[test]
+    fn the_keyboards_modules_decide_whether_encryption_is_offered_first() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        crate::fake::virtio_keyboard(t.path());
+        let k = t.path().join("usr/lib/modules/6.17.9-arch1-1");
+        assert!(std::fs::create_dir_all(&k).is_ok());
+        assert!(std::fs::create_dir_all(t.path().join("proc/sys/kernel")).is_ok());
+        assert!(
+            std::fs::write(
+                t.path().join("proc/sys/kernel/osrelease"),
+                "6.17.9-arch1-1\n"
+            )
+            .is_ok()
+        );
+        let dep = |text: &str| assert!(std::fs::write(k.join("modules.dep"), text).is_ok());
+        dep(
+            "kernel/drivers/virtio/virtio_pci.ko.zst:\nkernel/drivers/virtio/virtio_input.ko.zst:\n",
+        );
+        let r = report(t.path(), &Extra::default());
+        assert_eq!(line(&r, "keyboard").level, Level::Ok);
+        assert_eq!(line(&r, "keyboard").found, "virtio_input virtio_pci");
+        assert!(r.against_encryption().is_none());
+        // A module the kernel does not ship (out of tree): encryption second.
+        dep("kernel/drivers/virtio/virtio_pci.ko.zst:\n");
+        let r = report(t.path(), &Extra::default());
+        let against = r.against_encryption().map(|i| (i.level, i.found.clone()));
+        assert_eq!(
+            against,
+            Some((
+                Level::Note,
+                "the keyboard needs virtio_input, which the kernel does not include".into()
+            ))
+        );
+        assert!(
+            !r.items
+                .iter()
+                .any(|i| i.level == Level::Stop && (i.what == "keyboard" || i.what == "encryption")),
+            "a note, never a stop: {r:?}"
+        );
+        // No keyboard at all: a note, encryption stays first.
+        let Ok(u) = tempfile::tempdir() else { return };
+        let r = report(u.path(), &Extra::default());
+        assert_eq!(line(&r, "keyboard").level, Level::Note);
+        assert!(r.against_encryption().is_none());
+        // The saved report reads back the same.
+        assert_eq!(Report::parse(&r.render()), r);
     }
 
     #[test]

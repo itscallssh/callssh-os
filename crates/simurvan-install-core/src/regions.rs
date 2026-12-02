@@ -306,8 +306,8 @@ fn xkb_name(s: &str) -> bool {
 /// model variant options` per line, `-` for none), or `None` when the
 /// table has no line for it, or a line that is not a plain name. Where
 /// a line names several layouts (`ru` is `us,ru`), the first one that is
-/// not `us` is taken, with its variant: the user switches to US English
-/// with the layout switch the desktop already has.
+/// not `us` is taken, with its variant; [`keyboard_lua`] puts US English
+/// back in front of a layout that does not type Latin (ADR 0030).
 pub fn xkb_for(table: &str, keymap: &str) -> Option<Xkb> {
     table
         .lines()
@@ -345,24 +345,57 @@ pub fn with_xkb(maps: Vec<String>, table: &str) -> Vec<String> {
         .collect()
 }
 
+/// XKB layouts whose first level types the Latin letters a password is
+/// typed with (ADR 0030): every Latin layout `kbd-model-map` names. A
+/// layout not listed is taken as not Latin, which only adds US English in
+/// front of it: never a machine where the password cannot be typed.
+const LATIN: &[&str] = &[
+    "be", "br", "ca", "ch", "cz", "de", "dk", "ee", "es", "fi", "fr", "gb", "hr", "hu", "ie", "is",
+    "it", "jp", "kr", "latam", "lt", "lv", "nl", "no", "pl", "pt", "ro", "se", "si", "sk", "tr",
+    "us",
+];
+
+/// Whether `layout` with `variant` types Latin letters at its first level.
+/// Serbian is Cyrillic unless a Latin variant is chosen.
+pub fn types_latin(layout: &str, variant: &str) -> bool {
+    LATIN.contains(&layout) || (layout == "rs" && variant.starts_with("latin"))
+}
+
 /// `/etc/simurvan/keyboard.lua`: the layout chosen at install, read by
-/// the login screen and the desktop after their defaults (the Persian
-/// layout stays the second one, switched with Alt+Shift).
+/// the login screen, the lock screen and the desktop after their defaults
+/// (ADR 0030). The first layout is the one a password is typed with, so
+/// it always types Latin: a Latin choice comes first, any other comes
+/// after US English. The Persian layout stays in the list (switched with
+/// Alt+Shift).
 pub fn keyboard_lua(x: &Xkb) -> String {
-    let (layout, variant) = if x.layout == "ir" {
-        ("ir".to_owned(), x.variant.clone())
-    } else {
-        (format!("{},ir", x.layout), format!("{},", x.variant))
-    };
+    let mut layouts: Vec<(&str, &str)> = Vec::new();
+    if !types_latin(&x.layout, &x.variant) {
+        layouts.push(("us", ""));
+    }
+    layouts.push((&x.layout, &x.variant));
+    if x.layout != "ir" {
+        layouts.push(("ir", ""));
+    }
+    let layout = layouts
+        .iter()
+        .map(|(l, _)| *l)
+        .collect::<Vec<_>>()
+        .join(",");
     let variant_line = if x.variant.is_empty() {
         String::new()
     } else {
+        let variant = layouts
+            .iter()
+            .map(|(_, v)| *v)
+            .collect::<Vec<_>>()
+            .join(",");
         format!("        kb_variant = \"{variant}\",\n")
     };
     format!(
         "-- Written by simurvan-installer: the keyboard chosen at install, the\n\
          -- same as KEYMAP in /etc/vconsole.conf. Read by the login screen and the\n\
-         -- desktop after their defaults; change both together.\n\
+         -- desktop after their defaults; change both together. The first layout\n\
+         -- types Latin, as the password does (ADR 0030).\n\
          hl.config({{\n    input = {{\n        kb_layout = \"{layout}\",\n{variant_line}    }},\n}})\n"
     )
 }
@@ -492,11 +525,83 @@ mod tests {
         });
         assert!(de.contains("kb_layout = \"de,ir\""), "{de}");
         assert!(de.contains("kb_variant = \"nodeadkeys,\""), "{de}");
-        let ir = keyboard_lua(&Xkb {
-            layout: "ir".into(),
-            variant: String::new(),
-        });
-        assert!(ir.contains("kb_layout = \"ir\""), "{ir}");
+    }
+
+    #[test]
+    fn a_layout_that_is_not_latin_comes_after_us_english() {
+        let lua = |l: &str, v: &str| {
+            keyboard_lua(&Xkb {
+                layout: l.into(),
+                variant: v.into(),
+            })
+        };
+        assert!(lua("ru", "").contains("kb_layout = \"us,ru,ir\""));
+        assert!(lua("ir", "").contains("kb_layout = \"us,ir\""));
+        let bg = lua("bg", "phonetic");
+        assert!(bg.contains("kb_layout = \"us,bg,ir\""), "{bg}");
+        assert!(bg.contains("kb_variant = \",phonetic,\""), "{bg}");
+        assert!(lua("rs", "").contains("kb_layout = \"us,rs,ir\""));
+        assert!(lua("rs", "latin").contains("kb_layout = \"rs,ir\""));
+        assert!(lua("il", "").contains("kb_layout = \"us,il,ir\""));
+    }
+
+    /// systemd's kbd-model-map (src/locale/kbd-model-map, 2026-12-02): the
+    /// layout and variant columns of every line.
+    const SYSTEMD_LAYOUTS: &str = "ara,us -;be -;bg,us ,phonetic;bg,us -;br -;by,us -;ca -;\
+        ch de_nodeadkeys;ch fr;cz qwerty;cz,us -;cz,us qwerty,;de -;de nodeadkeys;dk -;ee -;\
+        es -;es dvorak;fi -;fr -;fr latin9;gb -;ge,us -;gr,us -;hr -;hu -;hu qwerty;ie -;il -;\
+        is -;it -;jp -;kh,us -;kr -;kz,us -;latam -;lt -;lv apostrophe;lv tilde;mk,us -;nl -;\
+        no -;pl -;pt -;ro -;ro cedilla;ro std;ro std_cedilla;rs -;rs latin;ru,us -;se -;si -;\
+        sk -;sk qwerty;tj -;tr -;ua,us -;us -;us dvorak;us dvorak-alt-intl;us intl";
+
+    /// Layouts whose first level is not Latin, by the script they type.
+    const NOT_LATIN: &[&str] = &[
+        "ara", "bg", "by", "ge", "gr", "il", "kh", "kz", "mk", "ru", "tj", "ua",
+    ];
+
+    #[test]
+    fn every_keyboard_systemd_offers_has_a_latin_first_layout() {
+        let mut seen = 0;
+        for entry in SYSTEMD_LAYOUTS.split(';') {
+            let Some((layouts, variants)) = entry.trim().split_once(' ') else {
+                continue;
+            };
+            let line = format!("k {layouts} pc105 {variants} -\n");
+            let Some(xkb) = xkb_for(&line, "k") else {
+                continue;
+            };
+            seen += 1;
+            let lua = keyboard_lua(&xkb);
+            let first = lua
+                .split("kb_layout = \"")
+                .nth(1)
+                .and_then(|r| r.split([',', '"']).next())
+                .unwrap_or_default()
+                .to_owned();
+            let cyrillic_serbian = xkb.layout == "rs" && !xkb.variant.starts_with("latin");
+            let expect_us = NOT_LATIN.contains(&xkb.layout.as_str()) || cyrillic_serbian;
+            assert_eq!(
+                first == "us",
+                expect_us || xkb.layout == "us",
+                "{entry}: {lua}"
+            );
+            assert!(
+                types_latin(
+                    &first,
+                    if first == xkb.layout {
+                        &xkb.variant
+                    } else {
+                        ""
+                    }
+                ),
+                "{entry}: the first layout {first} does not type Latin"
+            );
+            assert!(
+                lua.contains(&xkb.layout),
+                "{entry}: the chosen layout is kept"
+            );
+        }
+        assert_eq!(seen, 62);
     }
 
     #[test]

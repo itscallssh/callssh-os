@@ -130,7 +130,7 @@ USERNAME=saman
 PASSWORD=$SECRET
 HOSTNAME=simurvan-dual
 TIMEZONE=Asia/Tehran
-KEYMAP=de
+KEYMAP=ru
 ERASE=/dev/vda
 ANS
 python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
@@ -147,7 +147,9 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift
     rm -f -- "$sock"
-    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-NEVER x &
+    # When the guest says its login screen is up, the password is typed
+    # there too (dual-guest.sh checks the desktop starts).
+    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
     shooter=$!
     # 2 GiB of RAM: the low-memory case (installer comparison, gap 13).
     timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 2048 \
@@ -177,9 +179,11 @@ grep -aq 'DUAL-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did no
 stages_ok=1
 for n in 1 2; do
     say "boot $n from the disk: the passphrase at Simurvan's boot screen (serial log: $WORK/boot$n.log)"
-    # German keyboard (KEYMAP above): the keys sent type the passphrase on
-    # it, so the disk opens only if the boot screen reads German.
-    QMP_LAYOUT=de QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
+    # Russian keyboard (KEYMAP above, ADR 0030): the passphrase is Latin and
+    # typed with US English keys, so the disk opens only if the boot screen
+    # reads Latin letters with the Russian keymap, and the login screen
+    # only if its first layout is Latin.
+    QMP_LAYOUT=us QMP_TYPE_TEXT=$SECRET QMP_TYPE_START=40 QMP_TYPE_EVERY=15 QMP_TYPE_STOP="dual-boot stage" vm "boot$n"
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; stages_ok=0; break; }
     grep -aq 'E2E: FAIL' "$WORK/boot$n.log" && { say "boot $n: a check failed"; stages_ok=0; break; }
 done

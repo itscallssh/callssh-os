@@ -418,12 +418,13 @@ fi
 # past that adds something the live system does not need this early, or
 # moves the budget in the ADR with the reason.
 LIVE_INITRAMFS_BUDGET=$((64 << 20))
+LIVE_UNPACKED_BUDGET=$((128 << 20))
 isize=$(stat -c %s -- "$img")
 ((isize <= LIVE_INITRAMFS_BUDGET)) ||
     die "the live initramfs is $isize bytes, over its budget of $LIVE_INITRAMFS_BUDGET (ADR 0035): see what grew with lsinitcpio -a"
 # The main archive is zstd (archiso.conf): the kernel unpacks it on every
 # live boot, several times faster than releng's xz.
-[[ $(tail -c +$((off + 1)) -- "$img" | head -c 4 | od -An -tx1 | tr -d ' \n') == 28b52ffd ]] ||
+[[ $(od -An -tx1 -j "$off" -N 4 -- "$img" | tr -d ' \n') == 28b52ffd ]] ||
     die "the live initramfs's main archive is not zstd (ADR 0035)"
 early=$(bsdtar -tf "$img" 2>/dev/null | sed 's|^\./||') || true
 for vendor in GenuineIntel AuthenticAMD; do
@@ -431,7 +432,9 @@ for vendor in GenuineIntel AuthenticAMD; do
         die "the live initramfs's early archive lacks $vendor microcode"
 done
 inall=$(printf '%s\n%s\n' "$early" "$ilist")
-kver=$(grep -oE '^usr/lib/modules/[^/]+/kernel/' <<<"$inall" | head -n1 | cut -d/ -f4)
+# One reader, no pipe: a reader that stops early would end the build with
+# SIGPIPE under pipefail (run 46995760297, exit 141).
+kver=$(awk -F/ '/^usr\/lib\/modules\/[^/]+\/kernel\// { print $4; exit }' <<<"$inall")
 [[ -n $kver ]] || die "the live initramfs holds no kernel modules"
 kbuiltin=$(live "usr/lib/modules/$kver/modules.builtin")
 [[ -n $kbuiltin ]] || die "the live system has no modules.builtin for $kver"
@@ -455,7 +458,16 @@ dropped=$(grep -E '/kernel/drivers/net/(ethernet|wireless|usb)/|^usr/lib/firmwar
 [[ -z $dropped ]] || die "the live initramfs carries what it does not need before its root (ADR 0035): $dropped"
 grep -qx 'usr/share/plymouth/themes/simurvan/simurvan.script' <<<"$ilist" ||
     die "the live initramfs lacks Simurvan's boot screen"
-say "the live initramfs is $isize bytes ($((isize >> 20)) MiB of its $((LIVE_INITRAMFS_BUDGET >> 20)) MiB budget): $(grep -c . <<<"$early") files unpacked as they are, $(grep -c . <<<"$ilist") compressed"
+# Unpacked, it lives in the kernel's rootfs, a tmpfs of half the memory:
+# on a 384 MiB machine releng's image did not fit ("Initramfs unpacking
+# failed: write error", run 46990627685), and the live system never came up.
+early_bytes=$(bsdtar -tvf "$img" 2>/dev/null | awk '{ s += $5 } END { print s + 0 }') || true
+main_bytes=$(tail -c +$((off + 1)) -- "$img" | bsdtar -tvf - 2>/dev/null | awk '{ s += $5 } END { print s + 0 }') || true
+unpacked=$((${early_bytes:-0} + ${main_bytes:-0}))
+((main_bytes > 0)) || die "cannot read the sizes in the live initramfs's main archive"
+((unpacked <= LIVE_UNPACKED_BUDGET)) ||
+    die "the live initramfs unpacks to $unpacked bytes, over its budget of $LIVE_UNPACKED_BUDGET (ADR 0035): it must fit in half the memory of a small machine"
+say "the live initramfs is $isize bytes ($((isize >> 20)) MiB of its $((LIVE_INITRAMFS_BUDGET >> 20)) MiB budget), $unpacked unpacked ($((unpacked >> 20)) MiB of $((LIVE_UNPACKED_BUDGET >> 20)) MiB): $(grep -c . <<<"$early") files unpacked as they are, $(grep -c . <<<"$ilist") compressed"
 if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
     for f in root.tar.zst boot.tar.zst shared.list; do
         [[ -s $R/simurvan/image/$f ]] || die "the ISO lacks simurvan/image/$f"

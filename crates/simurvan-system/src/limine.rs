@@ -1299,6 +1299,25 @@ pub fn simurvan_entry(entries: &[FirmwareEntry]) -> Option<&FirmwareEntry> {
         .find(|e| e.path.replace('/', "\\").eq_ignore_ascii_case(&want))
 }
 
+/// A partition GUID as text (`12345678-1234-5678-9abc-def011223344`) in
+/// the mixed-endian bytes of a hard drive node, for tests here and in the
+/// installer. `None` when it is not a GUID.
+#[doc(hidden)]
+pub fn guid_bytes(text: &str) -> Option<[u8; 16]> {
+    let hex: String = text.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut raw = [0u8; 16];
+    for (slot, at) in raw.iter_mut().zip((0..32).step_by(2)) {
+        *slot = u8::from_str_radix(hex.get(at..at + 2)?, 16).ok()?;
+    }
+    raw[0..4].reverse();
+    raw[4..6].reverse();
+    raw[6..8].reverse();
+    Some(raw)
+}
+
 /// A `Boot####` variable as efivarfs holds it (attributes, then an
 /// `EFI_LOAD_OPTION` with a GPT hard drive node and a file path node), for
 /// tests here and in doctor.

@@ -27,6 +27,7 @@
 pub mod answers;
 pub mod disks;
 pub mod events;
+pub mod firmware;
 pub mod hardware;
 pub mod image;
 pub mod medium;

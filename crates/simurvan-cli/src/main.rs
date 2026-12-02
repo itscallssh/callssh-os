@@ -153,6 +153,14 @@ enum MachineCmd {
         #[arg(long, hide = true, default_value = "/")]
         root: PathBuf,
     },
+    /// Print the kernel modules of the drivers this machine's GPUs use, one
+    /// per line: the fallback initramfs carries these and no other GPU's
+    /// driver or firmware (its simurvan-kms hook, ADR 0035).
+    GpuModules {
+        /// Read ROOT/sys (tests).
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -307,6 +315,7 @@ fn main() -> ExitCode {
         Command::Boot(BootCmd::ModulesSave) => sys_cmds::modules_save(),
         Command::Boot(BootCmd::ModulesRestore) => sys_cmds::modules_restore(),
         Command::Machine(MachineCmd::Detect { root }) => machine::detect(&root),
+        Command::Machine(MachineCmd::GpuModules { root }) => machine::gpu_modules(&root),
         Command::State { check } => sys_cmds::state(check),
         Command::Monitors(MonitorsCmd::Apply { dry_run }) => machine::apply(dry_run),
     }

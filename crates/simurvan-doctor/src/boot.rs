@@ -142,6 +142,38 @@ fn space_problem(avail: u64, need: u64) -> Option<String> {
     })
 }
 
+/// What the next update may write on the EFI partition after its slot copy
+/// (ADR 0035): a new kernel and both its images, each beside the old one
+/// until it replaces it. The current files stand in for the new ones; a
+/// fallback image not built yet counts at its budget, the most the update's
+/// `fallback` fact builds.
+fn update_writes(esp: &std::path::Path, files: &limine::KernelFiles) -> u64 {
+    let size = |name: &str| std::fs::metadata(esp.join(name)).map_or(0, |md| md.len());
+    let fallback = files
+        .fallback_initramfs
+        .as_deref()
+        .map(size)
+        .filter(|len| *len > 0)
+        .unwrap_or(simurvan_system::state::FALLBACK_BUDGET);
+    size(&files.kernel) + size(&files.initramfs) + fallback
+}
+
+/// `avail` bytes free against the slot copy (`slot`), the headroom, and
+/// what a kernel upgrade writes (`writes`, [`update_writes`]): the forecast
+/// of an update that would start but could run out of room half way, which
+/// it then undoes.
+fn forecast_problem(avail: u64, slot: u64, writes: u64) -> Option<String> {
+    let want = slot + limine::ARM_HEADROOM + writes;
+    (avail < want).then(|| {
+        format!(
+            "{} has {} MiB free; a kernel upgrade needs about {} MiB (the previous kernel's copy, then a new kernel and its two images beside the old ones), so it could run out of room and be undone",
+            limine::ESP,
+            avail >> 20,
+            want.div_ceil(1 << 20)
+        )
+    })
+}
+
 /// Free bytes on the file system holding `abs` on the running machine.
 fn free_bytes(abs: &str) -> Option<u64> {
     let out = std::process::Command::new("df")
@@ -154,6 +186,32 @@ fn free_bytes(abs: &str) -> Option<u64> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|l| l.trim().parse().ok())
+}
+
+/// Room on the EFI partition of the running machine: for the next
+/// update's slot copy (a refusal when it lacks), and for a kernel upgrade
+/// after it (the forecast, a note).
+fn space_checks<E: simurvan_system::Exec>(
+    m: &simurvan_system::Machine<E>,
+    c: &limine::Config,
+    problems: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) {
+    let esp = m.path(limine::ESP);
+    match (limine::current_files(c), free_bytes(limine::ESP)) {
+        (Ok(files), Some(avail)) => {
+            let (spare, _) = limine::spare_slot(&limine::EfiVars::of(m));
+            if let Ok(need) = limine::slot_need(&esp, spare, &esp, &files) {
+                if let Some(p) = space_problem(avail, need) {
+                    problems.push(p);
+                } else if let Some(p) = forecast_problem(avail, need, update_writes(&esp, &files)) {
+                    notes.push(p);
+                }
+            }
+        }
+        (_, None) => notes.push(format!("the free space on {} cannot be read", limine::ESP)),
+        (Err(_), _) => {}
+    }
 }
 
 /// The result from what the checks found.
@@ -286,18 +344,7 @@ pub fn check(host: &Host) -> CheckResult {
     if let Some(c) = &config
         && host.root == std::path::Path::new("/")
     {
-        match (limine::current_files(c), free_bytes(limine::ESP)) {
-            (Ok(files), Some(avail)) => {
-                let (spare, _) = limine::spare_slot(&limine::EfiVars::of(&m));
-                if let Ok(need) = limine::slot_need(&esp, spare, &esp, &files)
-                    && let Some(p) = space_problem(avail, need)
-                {
-                    problems.push(p);
-                }
-            }
-            (_, None) => notes.push(format!("the free space on {} cannot be read", limine::ESP)),
-            (Err(_), _) => {}
-        }
+        space_checks(&m, c, &mut problems, &mut notes);
     }
     let shipped = digest(&host.path("/usr/share/limine/BOOTX64.EFI"));
     for bin in ["EFI/simurvan/BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"] {
@@ -517,6 +564,60 @@ mod tests {
         assert!(space_problem(110 << 20, 100 << 20).is_some());
         let p = space_problem(50 << 20, 100 << 20).unwrap_or_default();
         assert!(p.contains("50 MiB free") && p.contains("116 MiB"), "{p}");
+    }
+
+    /// The EFI partition of a real install (sizes from the install E2E):
+    /// the kernel, its autodetected image and its fallback image.
+    fn sized_esp(t: &Path, fallback: Option<u64>) -> limine::KernelFiles {
+        let mut files = limine::KernelFiles::arch_linux(None);
+        let mut sizes = vec![
+            ("vmlinuz-linux", 16 << 20),
+            ("initramfs-linux.img", 30 << 20),
+        ];
+        match fallback {
+            Some(len) => sizes.push(("initramfs-linux-fallback.img", len)),
+            None => files.fallback_initramfs = None,
+        }
+        for (name, len) in sizes {
+            let made = std::fs::create_dir_all(t.join("boot"))
+                .and_then(|()| std::fs::File::create(t.join("boot").join(name)))
+                .and_then(|f| f.set_len(len));
+            assert!(made.is_ok(), "{name}");
+        }
+        files
+    }
+
+    #[test]
+    fn the_forecast_counts_a_new_kernel_and_both_images() {
+        let t = tempfile::tempdir();
+        assert!(t.is_ok(), "temp dir");
+        let Ok(t) = t else { return };
+        let esp = t.path().join("boot");
+        let files = sized_esp(t.path(), Some(90 << 20));
+        let writes = update_writes(&esp, &files);
+        assert_eq!(writes, (16 + 30 + 90) << 20);
+        // A slot copy of 46 MiB: 46 + 16 headroom + 136 written = 198 MiB.
+        assert_eq!(forecast_problem(400 << 20, 46 << 20, writes), None);
+        let p = forecast_problem(150 << 20, 46 << 20, writes).unwrap_or_default();
+        assert!(
+            p.contains("150 MiB free") && p.contains("about 198 MiB"),
+            "{p}"
+        );
+        // Enough for the slot copy, not for the upgrade: the update starts,
+        // so this is the forecast, not space_problem's refusal.
+        assert_eq!(space_problem(150 << 20, 46 << 20), None);
+    }
+
+    #[test]
+    fn a_fallback_not_built_yet_counts_at_its_budget() {
+        let t = tempfile::tempdir();
+        assert!(t.is_ok(), "temp dir");
+        let Ok(t) = t else { return };
+        let files = sized_esp(t.path(), None);
+        assert_eq!(
+            update_writes(&t.path().join("boot"), &files),
+            (46 << 20) + simurvan_system::state::FALLBACK_BUDGET
+        );
     }
 
     #[test]

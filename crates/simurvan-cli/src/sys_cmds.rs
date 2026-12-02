@@ -466,8 +466,12 @@ pub fn state(check: bool) -> ExitCode {
             Status::Differs(w) => ("next update", w.as_str()),
             Status::Kept(w) => ("kept", w.as_str()),
             Status::Reboot(w) => ("reboot", w.as_str()),
+            Status::Blocked(w) => ("blocked", w.as_str()),
         };
-        open |= matches!(r.status, Status::Differs(_) | Status::Reboot(_));
+        open |= matches!(
+            r.status,
+            Status::Differs(_) | Status::Reboot(_) | Status::Blocked(_)
+        );
         if why.is_empty() {
             println!("{:<10} {word}", r.name);
         } else {

@@ -339,6 +339,22 @@ fn write_ours(path: &Path, text: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// `simurvan machine gpu-modules`: the modules of this machine's GPU
+/// drivers, one per line (ADR 0035). Nothing printed is not an error: a
+/// machine whose display has no driver module boots its fallback on the
+/// firmware's framebuffer.
+pub fn gpu_modules(root: &Path) -> ExitCode {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    for m in simurvan_system::gpu::display_modules(root) {
+        // A reader that stops early is not an error.
+        if writeln!(out, "{m}").is_err() {
+            break;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// `simurvan machine detect`: write the machine layer's generated files.
 pub fn detect(root: &Path) -> ExitCode {
     let sys = root.join("sys");

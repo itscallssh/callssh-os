@@ -179,5 +179,24 @@ for h in iso/profile/airootfs/etc/initcpio/hooks/*; do
     expect 0 "initcpio hook $(basename "$h") has its install file" test -f "iso/profile/airootfs/etc/initcpio/install/$(basename "$h")"
 done
 
+# The live initramfs (ADR 0035): Simurvan's own hook list, the one
+# iso/build.sh checks, with no network boot and no filesystems hook; the
+# live root image's file system comes from simurvan-medium instead.
+lconf=iso/profile/airootfs/etc/mkinitcpio.conf.d/archiso.conf
+lhooks=$(grep '^HOOKS=' "$lconf" 2>/dev/null)
+expect 0 "the live initramfs's hooks are the ones iso/build.sh checks" \
+    grep -qxF "live_hooks='$lhooks'" iso/build.sh
+for h in archiso_pxe_common archiso_pxe_nbd archiso_pxe_http archiso_pxe_nfs filesystems kms autodetect; do
+    expect 1 "the live initramfs has no $h hook" grep -qE "^HOOKS=\(.*[( ]${h}[ )]" "$lconf"
+done
+for h in plymouth simurvan-shell archiso simurvan-medium block keyboard microcode; do
+    expect 0 "the live initramfs has the $h hook" grep -qE "^HOOKS=\(.*[( ]${h}[ )]" "$lconf"
+done
+expect 0 "the live initramfs is zstd" grep -qx 'COMPRESSION="zstd"' "$lconf"
+expect 0 "simurvan-medium adds the live root image's squashfs" \
+    grep -qx '    add_module "squashfs"' iso/profile/airootfs/etc/initcpio/install/simurvan-medium
+expect 0 "iso/build.sh holds the live initramfs to a size budget" \
+    grep -qE '^LIVE_INITRAMFS_BUDGET=\$\(\([0-9]+ << 20\)\)$' iso/build.sh
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

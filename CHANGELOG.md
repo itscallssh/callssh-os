@@ -5,6 +5,12 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0035)
+- The live ISO's initramfs has Simurvan's own hook list: no network boot, no `filesystems` or `kms` hook, zstd instead of xz. LIVE_SUMMARY `iso/build.sh` checks its hooks, contents and size budget. A low-memory E2E boots the ISO at 384, 512 and 768 MiB to its installer, with the boot screen on screen.
+
+### Added (ADR 0035)
+- Installed systems get a fallback initramfs again, with every storage and input driver but only the machine's own GPU drivers and firmware (`simurvan machine gpu-modules`, the `simurvan-kms` hook), and its Limine entry. It is a machine-state fact, so earlier installs get it with their next update; with too little room on the EFI partition it is reported as blocked instead of failing the update, and an undone update leaves no fallback image behind. Doctor forecasts whether the EFI partition has room for a kernel upgrade (a new kernel and both images).
+
 ### Fixed (ADR 0034)
 - Every boot unpacks the initramfs before init runs (`initramfs_async=0`), so Plymouth keeps the passphrase prompt on the boot screen; machines installed earlier get it with their next update. The dual-boot E2E proves the passphrase is asked through Plymouth, never on the text console.
 

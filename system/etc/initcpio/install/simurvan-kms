@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The fallback initramfs's GPU drivers (ADR 0035): those of this machine's
+# GPUs, each with its firmware, instead of mkinitcpio's kms hook, which
+# without autodetect adds every GPU's driver and firmware. Simurvan's
+# preset (/etc/mkinitcpio.d/linux.preset) builds the fallback image with
+# `-S autodetect,kms -A simurvan-kms`; the default image keeps kms with
+# autodetect. Here, not in /usr/lib/initcpio: a file there rebuilds every
+# image on each upgrade of the package that ships it.
+build() {
+    local mod
+    # simurvan machine gpu-modules: the modules bound to this machine's
+    # display devices now. None (no binary, no module) leaves the boot
+    # screen on the firmware's framebuffer through the built-in simpledrm.
+    while read -r mod; do
+        [[ $mod =~ ^[A-Za-z0-9_-]+$ ]] && add_module "$mod?"
+    done < <(simurvan machine gpu-modules 2>/dev/null)
+    # As kms does: a privacy screen's driver must be there before the GPU's.
+    add_checked_modules_from_symbol 'drm_privacy_screen_register' '=drivers/platform'
+}
+
+help() {
+    cat <<HELPEOF
+Adds the KMS drivers of this machine's GPUs (and their firmware) for a
+fallback image built without autodetect, instead of every GPU's.
+HELPEOF
+}

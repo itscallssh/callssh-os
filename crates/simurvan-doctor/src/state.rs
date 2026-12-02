@@ -28,6 +28,13 @@ fn report(facts: &[state::Report]) -> CheckResult {
             _ => None,
         })
         .collect();
+    let blocked: Vec<String> = facts
+        .iter()
+        .filter_map(|f| match &f.status {
+            Status::Blocked(why) => Some(line(f, why)),
+            _ => None,
+        })
+        .collect();
     let kept = facts
         .iter()
         .filter(|f| matches!(f.status, Status::Kept(_)))
@@ -37,6 +44,13 @@ fn report(facts: &[state::Report]) -> CheckResult {
             "state",
             format!("not up to date: {}", differs.join("; ")),
             "sudo simurvan update (it brings them, with a snapshot and undo)",
+        );
+    }
+    if !blocked.is_empty() {
+        return warn(
+            "state",
+            format!("cannot be brought now: {}", blocked.join("; ")),
+            "free the room it names; the next sudo simurvan update then brings it",
         );
     }
     if !reboot.is_empty() {
@@ -105,6 +119,24 @@ mod tests {
         )]);
         assert_eq!(r.status, Check::Warn);
         assert!(r.summary.starts_with("waiting for a reboot"));
+    }
+
+    #[test]
+    fn a_blocked_fact_warns_with_what_stops_it() {
+        let r = report(&[
+            fact("cmdline", Status::Holds),
+            fact(
+                "fallback",
+                Status::Blocked("no room on the EFI partition".into()),
+            ),
+        ]);
+        assert_eq!(r.status, Check::Warn);
+        assert!(
+            r.summary
+                .contains("cannot be brought now: fallback (no room on the EFI partition)"),
+            "{}",
+            r.summary
+        );
     }
 
     #[test]

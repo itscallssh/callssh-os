@@ -121,22 +121,19 @@ ln -sf ../simurvan-console-font.service \
 for pkg in hwdata smartmontools limine; do
     grep -qx "$pkg" "$P/packages.x86_64" || printf '%s\n' "$pkg" >>"$P/packages.x86_64"
 done
+# The live initramfs's hooks (iso/profile/airootfs/etc/mkinitcpio.conf.d/
+# archiso.conf, ADR 0035), in this order: Plymouth right after udev, so the
+# boot screen comes up as soon as there is a framebuffer; simurvan-shell
+# after it, so a rescue shell quits Plymouth first and gets the keyboard
+# (hooks/simurvan-shell); simurvan-medium right after archiso, whose mount
+# handler it takes over to find the medium however the ISO reached the
+# machine: a written image, a file copy, or the .iso as a file on a Ventoy
+# or other multiboot stick (hooks/simurvan-medium). No network boot and no
+# filesystems hook: what they add is not needed to reach the live root.
 hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
-sed -i -E '/^HOOKS=/{/[( ]plymouth[ )]/!s/([( ])udev([ )])/\1udev plymouth\2/}' "$hooks_conf"
-grep -qE '^HOOKS=\(.*[( ]udev plymouth[ )]' "$hooks_conf" ||
-    die "cannot add plymouth after udev in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
-# A rescue shell quits Plymouth first, so it gets the keyboard
-# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-shell).
-sed -i -E '/^HOOKS=/{/[( ]simurvan-shell[ )]/!s/([( ])plymouth([ )])/\1plymouth simurvan-shell\2/}' "$hooks_conf"
-grep -qE '^HOOKS=\(.*[( ]udev plymouth simurvan-shell[ )]' "$hooks_conf" ||
-    die "cannot add simurvan-shell after plymouth in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
-# The medium is found however the ISO reached the machine: a written image,
-# a file copy, or the .iso as a file on a Ventoy or other multiboot stick
-# (iso/profile/airootfs/etc/initcpio/hooks/simurvan-medium). Right after
-# archiso, whose mount handler it takes over.
-sed -i -E '/^HOOKS=/{/[( ]simurvan-medium[ )]/!s/([( ])archiso([ )])/\1archiso simurvan-medium\2/}' "$hooks_conf"
-grep -qE '^HOOKS=\(.*[( ]archiso simurvan-medium[ )]' "$hooks_conf" ||
-    die "cannot add simurvan-medium after archiso in $hooks_conf: $(grep '^HOOKS=' "$hooks_conf")"
+live_hooks='HOOKS=(base udev plymouth simurvan-shell microcode modconf memdisk archiso simurvan-medium archiso_loop_mnt block keyboard)'
+[[ $(grep '^HOOKS=' "$hooks_conf") == "$live_hooks" ]] ||
+    die "the live initramfs's hooks in $hooks_conf are not Simurvan's: $(grep '^HOOKS=' "$hooks_conf" | paste -sd' ')"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
 # The medium check runs from boot (simurvan-medium-check.service).
 mkdir -p "$P/airootfs/etc/systemd/system/multi-user.target.wants"
@@ -414,6 +411,51 @@ done
 if live etc/pacman.d/hooks/80-simurvan-live.hook >/dev/null; then
     die "the build-time hook 80-simurvan-live.hook was left on the live system"
 fi
+# The live initramfs is small enough for firmware with a fragmented memory
+# map (ADR 0035): Limine needs one free block of its size, and without it
+# the kernel starts with no initramfs, a panic that looks like a bad stick.
+# Its budget is the measured size with headroom; a change that grows it
+# past that adds something the live system does not need this early, or
+# moves the budget in the ADR with the reason.
+LIVE_INITRAMFS_BUDGET=$((64 << 20))
+isize=$(stat -c %s -- "$img")
+((isize <= LIVE_INITRAMFS_BUDGET)) ||
+    die "the live initramfs is $isize bytes, over its budget of $LIVE_INITRAMFS_BUDGET (ADR 0035): see what grew with lsinitcpio -a"
+# The main archive is zstd (archiso.conf): the kernel unpacks it on every
+# live boot, several times faster than releng's xz.
+[[ $(tail -c +$((off + 1)) -- "$img" | head -c 4 | od -An -tx1 | tr -d ' \n') == 28b52ffd ]] ||
+    die "the live initramfs's main archive is not zstd (ADR 0035)"
+early=$(bsdtar -tf "$img" 2>/dev/null | sed 's|^\./||') || true
+for vendor in GenuineIntel AuthenticAMD; do
+    grep -qx "kernel/x86/microcode/$vendor.bin" <<<"$early" ||
+        die "the live initramfs's early archive lacks $vendor microcode"
+done
+inall=$(printf '%s\n%s\n' "$early" "$ilist")
+kver=$(grep -oE '^usr/lib/modules/[^/]+/kernel/' <<<"$inall" | head -n1 | cut -d/ -f4)
+[[ -n $kver ]] || die "the live initramfs holds no kernel modules"
+kbuiltin=$(live "usr/lib/modules/$kver/modules.builtin")
+[[ -n $kbuiltin ]] || die "the live system has no modules.builtin for $kver"
+# has_module NAME: the module's file is in the live initramfs, or it is
+# built into the kernel.
+has_module() {
+    grep -qE "/$1\.ko(\.(zst|xz|gz))?\$" <<<"$inall" || grep -qE "/$1\.ko\$" <<<"$kbuiltin"
+}
+# What reaches the medium and the live root, and a keyboard for the rescue
+# shell, however the medium is attached.
+for mod in squashfs overlay loop dm-snapshot isofs vfat exfat ntfs3 ext4 udf sr_mod sd_mod usb-storage uas \
+    ahci nvme virtio_blk virtio_scsi xhci-pci ehci-pci mmc_block sdhci-pci usbhid hid-generic atkbd simpledrm; do
+    has_module "$mod" || die "the live initramfs lacks $mod (ADR 0035)"
+done
+# What the live system does not need before its root: network boot (its
+# Ethernet, wireless and USB network drivers, their firmware and tools),
+# every file system's mount helper, and GPU drivers and their firmware (the
+# boot screen draws on the firmware's framebuffer through simpledrm). The
+# block hook's virtio drivers stay, virtio_net among them: one small module.
+dropped=$(grep -E '/kernel/drivers/net/(ethernet|wireless|usb)/|^usr/lib/firmware/(amdgpu|radeon|i915|xe|nvidia|nouveau|amdnpu|intel/vpu|rtl_nic|bnx2|bnx2x|tigon|qed)/|/kernel/drivers/gpu/drm/(amd|radeon|i915|xe|nouveau)/|^usr/bin/(curl|nbd-client|nfsmount|ipconfig|bcachefs|mount\.)' <<<"$inall" | head -n 5 | paste -sd' ') || true
+[[ -z $dropped ]] || die "the live initramfs carries what it does not need before its root (ADR 0035): $dropped"
+grep -qx 'usr/share/plymouth/themes/simurvan/simurvan.script' <<<"$ilist" ||
+    die "the live initramfs lacks Simurvan's boot screen"
+say "the live initramfs is $isize bytes ($((isize >> 20)) MiB of its $((LIVE_INITRAMFS_BUDGET >> 20)) MiB budget): $(grep -c . <<<"$early") files unpacked as they are, $(grep -c . <<<"$ilist") compressed"
 if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
     for f in root.tar.zst boot.tar.zst shared.list; do
         [[ -s $R/simurvan/image/$f ]] || die "the ISO lacks simurvan/image/$f"

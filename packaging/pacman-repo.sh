@@ -40,8 +40,13 @@ set -Eeuo pipefail
 shopt -s inherit_errexit
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# repo.conf sits beside this script in the checkout and on the ISO; an
+# installed system keeps it in Simurvan's config/ (ADR 0028: this script is
+# /usr/share/simurvan/bin/pacman-repo).
+CONF=$HERE/repo.conf
+[[ -f $CONF ]] || CONF=$HERE/../config/repo.conf
 # shellcheck source=repo.conf
-source "$HERE/repo.conf"
+source "$CONF"
 LOCAL_CONF=${SIMURVAN_REPO_LOCAL_CONF:-/etc/simurvan/repo.conf}
 if [[ -f $LOCAL_CONF ]]; then
     # shellcheck source=/dev/null

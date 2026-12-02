@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # Lay out everything the simurvan package installs under DESTDIR. The one
-# definition of where simurvan's files live: used by the package
+# definition of where simurvan's files live (ADR 0028): used by the package
 # (packaging/simurvan/PKGBUILD) and by the VM tests that build a system by
 # hand.
 #
 #   packaging/stage.sh DESTDIR SIMURVAN_BINARY
 #
-# The binary must run on this machine: it renders the theme files. The
-# system part under /usr/share/simurvan is sealed with MANIFEST.sha256, so
-# `simurvan doctor` notices any change to it.
+# Everything Simurvan owns lives in /usr/share/simurvan, by purpose: bin/
+# (its programs, 755), config/, hypr/, greeter/, shell/, themes/, boot/,
+# fonts/, skel/, all sealed with MANIFEST.sha256 so `simurvan doctor`
+# notices any change. Outside it only what a tool reads in its own place:
+# systemd units, pacman hooks, /etc files, /usr/bin/simurvan, the license
+# and docs, and two real copies (Plymouth's theme and the console fonts,
+# which mkinitcpio copies into the initramfs and doctor checks against
+# boot/plymouth and fonts/). /usr/lib/simurvan holds only links into bin/
+# and config/, so systems and callers from before keep working.
+#
+# The binary must run on this machine: it renders the theme files.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -21,12 +29,14 @@ BIN=${2:?simurvan binary}
 die() { printf 'stage: %s\n' "$*" >&2; exit 1; }
 [[ -x $BIN ]] || die "$BIN is not executable"
 
+share=$DEST/usr/share/simurvan
+
 install -Dm755 -- "$BIN" "$DEST/usr/bin/simurvan"
 # System files: modes are set here, never taken from the checkout.
 (cd "$ROOT/system" && find . -type f -print0) | while IFS= read -r -d '' f; do
     f=${f#./}
     case $f in
-        usr/lib/simurvan/*) mode=755 ;;
+        usr/share/simurvan/bin/*) mode=755 ;;
         *) mode=644 ;;
     esac
     install -Dm"$mode" -- "$ROOT/system/$f" "$DEST/$f"
@@ -35,13 +45,12 @@ done
 # The repository section of pacman.conf, kept current by the package's
 # install script (a promoted channel or a new mirror reaches installed
 # systems with the next update).
-install -Dm755 -- "$ROOT/packaging/pacman-repo.sh" "$DEST/usr/lib/simurvan/pacman-repo.sh"
+install -Dm755 -- "$ROOT/packaging/pacman-repo.sh" "$share/bin/pacman-repo"
 # Downloads a transaction's packages before it runs (ADR 0019); `simurvan
 # update` calls it before its snapshot.
-install -Dm755 -- "$ROOT/packaging/pacman-fetch.sh" "$DEST/usr/lib/simurvan/pacman-fetch"
-install -Dm644 -- "$ROOT/packaging/repo.conf" "$DEST/usr/lib/simurvan/repo.conf"
+install -Dm755 -- "$ROOT/packaging/pacman-fetch.sh" "$share/bin/pacman-fetch"
+install -Dm644 -- "$ROOT/packaging/repo.conf" "$share/config/repo.conf"
 
-share=$DEST/usr/share/simurvan
 cp -r -- "$ROOT/shell" "$share/shell"
 install -d -- "$share/themes"
 for t in chini lajvard; do
@@ -50,8 +59,29 @@ done
 install -Dm644 -- "$ROOT/docs/KEYBINDINGS.md" "$DEST/usr/share/doc/simurvan/KEYBINDINGS.md"
 install -Dm644 -- "$ROOT/LICENSE" "$DEST/usr/share/licenses/simurvan/LICENSE"
 
+# Real copies where mkinitcpio and Plymouth look (a link there could
+# dangle inside the initramfs).
+for f in "$share"/boot/plymouth/*; do
+    install -Dm644 -- "$f" "$DEST/usr/share/plymouth/themes/simurvan/${f##*/}"
+done
+for f in "$share"/fonts/*.psf.gz; do
+    install -Dm644 -- "$f" "$DEST/usr/share/kbd/consolefonts/${f##*/}"
+done
+
+# The old home of the programs, for one transition (ADR 0028 decision 3).
+install -d -- "$DEST/usr/lib/simurvan"
+for p in greeter session firstboot setup-user console-font pacman-fetch; do
+    ln -sfn -- "../../share/simurvan/bin/$p" "$DEST/usr/lib/simurvan/$p"
+done
+ln -sfn -- ../../share/simurvan/bin/pacman-repo "$DEST/usr/lib/simurvan/pacman-repo.sh"
+ln -sfn -- ../../share/simurvan/config/repo.conf "$DEST/usr/lib/simurvan/repo.conf"
+for l in "$DEST"/usr/lib/simurvan/*; do
+    [[ -e $l ]] || die "the link ${l#"$DEST"} points nowhere"
+done
+
 find "$share" -type d -exec chmod 755 {} +
-find "$share" -type f -exec chmod 644 {} +
+find "$share" -type f ! -path "$share/bin/*" -exec chmod 644 {} +
+find "$share/bin" -type f -exec chmod 755 {} +
 # The manifest is built outside $share: inside, find would list it.
 tmp=$(mktemp)
 (cd "$share" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$tmp"

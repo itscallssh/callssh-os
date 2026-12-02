@@ -1059,12 +1059,16 @@ fn install_steps<E: Exec>(
             )
         })
         .and_then(|_| {
-            run(
-                m,
-                STEPS[3],
-                "cryptsetup",
-                &["open", "--key-file", &k, &root, MAPPER],
-            )
+            // ADR 0032: the tuning is stored in the LUKS2 header
+            // (--persistent), so every later open (boot, rescue) uses it.
+            let mut args = vec!["open", "--key-file", &k];
+            let tuning = luks_tuning(m, disk);
+            if !tuning.is_empty() {
+                args.push("--persistent");
+                args.extend(tuning);
+            }
+            args.extend([root.as_str(), MAPPER]);
+            run(m, STEPS[3], "cryptsetup", &args)
         });
         let _ = std::fs::remove_file(&key);
         r?;
@@ -1758,6 +1762,28 @@ pub fn install_limine<E: Exec>(
     Ok(())
 }
 
+/// How the encrypted root opens on `disk` (ADR 0032): discards pass
+/// through when the disk takes them, so the SSD learns which blocks are
+/// free; on a disk that does not spin, dm-crypt works inline instead of
+/// through its work queues. A disk that cannot be read is left untuned.
+fn luks_tuning<E: Exec>(m: &Machine<E>, disk: &str) -> Vec<&'static str> {
+    let name = disk.rsplit('/').next().unwrap_or(disk);
+    let queue = m.path(&format!("/sys/block/{name}/queue"));
+    let read = |f: &str| {
+        std::fs::read_to_string(queue.join(f))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
+    let mut out = Vec::new();
+    if read("discard_max_bytes").is_some_and(|b| b > 0) {
+        out.push("--allow-discards");
+    }
+    if read("rotational") == Some(0) {
+        out.extend(["--perf-no_read_workqueue", "--perf-no_write_workqueue"]);
+    }
+    out
+}
+
 /// The firmware's entry for this install (ADR 0031). A refusal on a disk
 /// of its own is a note: the firmware starts the disk's standard path,
 /// which is Simurvan's. Beside another system it stops the install, since
@@ -1905,6 +1931,39 @@ mod install_tests {
 
     /// The new EFI partition's GUID in the install scripts.
     const OWN_ESP: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    #[test]
+    fn the_encrypted_root_is_tuned_by_what_the_disk_is() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        let disk = |name: &str, rotational: &str, discard: &str| {
+            let q = t.path().join(format!("sys/block/{name}/queue"));
+            assert!(std::fs::create_dir_all(&q).is_ok());
+            assert!(std::fs::write(q.join("rotational"), rotational).is_ok());
+            assert!(std::fs::write(q.join("discard_max_bytes"), discard).is_ok());
+        };
+        disk("nvme0n1", "0\n", "2199023255040\n");
+        disk("sda", "1\n", "0\n");
+        disk("vda", "0\n", "0\n");
+        assert_eq!(
+            luks_tuning(&m, "/dev/nvme0n1"),
+            [
+                "--allow-discards",
+                "--perf-no_read_workqueue",
+                "--perf-no_write_workqueue"
+            ]
+        );
+        // A spinning disk without TRIM, and one that cannot be read: as is.
+        assert_eq!(luks_tuning(&m, "/dev/sda"), Vec::<&str>::new());
+        assert_eq!(luks_tuning(&m, "/dev/sdz"), Vec::<&str>::new());
+        assert_eq!(
+            luks_tuning(&m, "/dev/vda"),
+            ["--perf-no_read_workqueue", "--perf-no_write_workqueue"]
+        );
+    }
 
     #[test]
     fn a_refused_boot_entry_is_a_note_alone_and_a_stop_beside_another_system() {

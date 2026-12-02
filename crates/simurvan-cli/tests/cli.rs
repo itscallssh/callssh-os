@@ -82,6 +82,23 @@ fn doctor_runs_and_never_panics() {
 }
 
 #[test]
+fn doctor_keeps_its_status_when_the_reader_stops_early() {
+    // `simurvan doctor | grep -q …` under pipefail: grep exits at its first
+    // match and closes the pipe. Doctor used to panic on the next line
+    // (exit 101), which failed the dual-boot E2E at random (run 46943079134).
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let o = Command::new(env!("CARGO_BIN_EXE_simurvan"))
+        .arg("doctor")
+        .stdout(writer)
+        .output()
+        .expect("run simurvan");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(matches!(code(&o), 0 | 1), "{:?} {err}", o.status);
+}
+
+#[test]
 fn theme_check_passes_for_builtins() {
     assert_eq!(code(&simurvan(&["theme", "check"])), 0);
 }

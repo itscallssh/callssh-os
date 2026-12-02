@@ -404,23 +404,20 @@ fn with_path(file: Option<PathBuf>, f: impl FnOnce(PathBuf) -> ExitCode) -> Exit
 
 fn doctor() -> ExitCode {
     let results = simurvan_doctor::run_all(&Host::system());
-    for r in &results {
-        println!("{r}");
-    }
-    match simurvan_doctor::overall(&results) {
-        Status::Fail => {
-            println!("\nSome checks failed.");
-            ExitCode::from(EXIT_FAILED)
-        }
-        Status::Warn => {
-            println!("\nUsable, with warnings.");
-            ExitCode::SUCCESS
-        }
-        Status::Pass => {
-            println!("\nAll checks passed.");
-            ExitCode::SUCCESS
-        }
-    }
+    let (summary, code) = match simurvan_doctor::overall(&results) {
+        Status::Fail => ("Some checks failed.", ExitCode::from(EXIT_FAILED)),
+        Status::Warn => ("Usable, with warnings.", ExitCode::SUCCESS),
+        Status::Pass => ("All checks passed.", ExitCode::SUCCESS),
+    };
+    // A reader that stops early (`simurvan doctor | grep -q …`, `| head`)
+    // closes the pipe: stop writing, and still answer with the checks'
+    // status instead of panicking on the broken pipe (exit 101).
+    let mut out = std::io::stdout().lock();
+    let _ = results
+        .iter()
+        .try_for_each(|r| writeln!(out, "{r}"))
+        .and_then(|()| writeln!(out, "\n{summary}"));
+    code
 }
 
 fn config_check(path: &Path) -> ExitCode {

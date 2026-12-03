@@ -418,6 +418,24 @@ if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     e2e_finish
 fi
 secs=$(($(date +%s) - t0))
+# The finished run's timeline, for the run's per-step times
+# (tests/e2e/install_timeline.py, ADR 0039): from the installer's own log,
+# each step, each command it ran, and where a stretch of files began
+# (./ from the image's archive, / copied from the live system). Seconds
+# as the log counts them; nothing secret is in these lines (the log masks
+# a hash, and no passphrase is ever an argument).
+awk '/^\[ *[0-9]+s\] === install begins/ { n = NR } { line[NR] = $0 }
+    END {
+        kind = ""
+        for (i = n; i <= NR; i++) {
+            l = line[i]
+            if (l ~ /^\[ *[0-9]+s\] (===|==>| ok)/ || l ~ /^\[ *[0-9]+s\]       \$ /) { print l; kind = ""; continue }
+            if (l ~ /^\[ *[0-9]+s\]       \.\//) k2 = "archive"
+            else if (l ~ /^\[ *[0-9]+s\]       \//) k2 = "live"
+            else continue
+            if (k2 != kind) { sub(/       .*/, "       (files: " k2 ")", l); print l; kind = k2 }
+        }
+    }' /run/simurvan/install.log 2>/dev/null | cut -c1-200 | sed 's/^/E2E-TL /'
 # R ran the same plan again: the log holds both runs, the stopped one and
 # this one (gap 3).
 runs=$(grep -c '^\[ *[0-9]*s\] === install begins' /run/simurvan/install.log 2>/dev/null || true)

@@ -118,6 +118,11 @@ real_repos() { [[ -f /etc/pacman.conf.real ]] && cp /etc/pacman.conf.real /etc/p
 state_old() {
     sed -i -E '/^    cmdline: /s/ (fbcon=nodefer|initramfs_async=0)//g' /boot/limine/limine.conf
     systemctl disable --quiet fstrim.timer
+    # ADR 0035: mkinitcpio's own preset, no fallback image, and no Limine
+    # entry for it (the entry runs from its title to the next blank line).
+    sed 's/%PKGBASE%/linux/g' /usr/share/mkinitcpio/hook.preset >/etc/mkinitcpio.d/linux.preset
+    sed -i '/^\/simurvan-fallback-initramfs$/,/^$/d' /boot/limine/limine.conf
+    rm -f /boot/initramfs-linux-fallback.img
     sync
 }
 cmdlines_have() { # every entry's command line has $1
@@ -422,6 +427,32 @@ when: $(journalctl -b -o short-monotonic --no-pager -q -u systemd-vconsole-setup
     { echo "--- journal -p warning (first boot)"; journalctl -b -p warning --no-pager -q -o short-monotonic; } >>"$STATE/log" 2>&1
 }
 
+# ADR 0035: the fallback image beside the autodetected one reaches the disk
+# and types on any machine (every storage and input driver), carries only
+# this machine's GPU driver (QEMU's standard VGA: bochs) and no other GPU's
+# driver or firmware, and stays within its budget (FALLBACK_BUDGET in
+# crates/simurvan-system/src/state.rs).
+FALLBACK_BUDGET=$((80 << 20))
+fallback_image_ok() {
+    local img=/boot/initramfs-linux-fallback.img list builtin size mod missing='' foreign
+    [[ -f $img ]] || { fail "fallback image" "no $img: $(find /boot -maxdepth 1 -printf '%f ')"; return; }
+    size=$(stat -c %s -- "$img")
+    list=$(lsinitcpio -l "$img" 2>&1)
+    builtin=$(cat "/usr/lib/modules/$(uname -r)/modules.builtin" 2>/dev/null)
+    for mod in bochs ahci nvme virtio_blk virtio_scsi sd_mod sr_mod usb_storage uas xhci_pci ehci_pci \
+        sdhci_pci mmc_block usbhid hid_generic virtio_input atkbd i8042; do
+        grep -qE "/${mod//_/[-_]}\.ko(\.(zst|xz|gz))?\$" <<<"$list" ||
+            grep -qE "/${mod//_/[-_]}\.ko\$" <<<"$builtin" || missing+=" $mod"
+    done
+    foreign=$(grep -E '/kernel/drivers/gpu/drm/(.*/)?(amdgpu|i915|xe|nouveau|radeon)\.ko|^usr/lib/firmware/(amdgpu|i915|xe|nvidia|radeon)/' <<<"$list" | head -n 3 | tr '\n' ' ')
+    [[ -z $missing && -z $foreign ]] && ((size <= FALLBACK_BUDGET)) &&
+        pass "the fallback image is $size bytes ($((size >> 20)) MiB of its $((FALLBACK_BUDGET >> 20)) MiB budget, $(grep -c '\.ko' <<<"$list") modules): every disk and keyboard driver, bochs, no other GPU's driver or firmware" ||
+        fail "fallback image" "$size bytes (budget $FALLBACK_BUDGET); missing:${missing:- none}; other GPUs: ${foreign:-none}"
+    grep -qx '/simurvan-fallback-initramfs' /boot/limine/limine.conf &&
+        grep -qx '    module_path: boot():/initramfs-linux-fallback.img' /boot/limine/limine.conf &&
+        pass "Limine has the fallback entry" || fail "fallback entry" "$(grep -A6 fallback /boot/limine/limine.conf)"
+}
+
 stage1() {
     say "boot 1: the fresh install"
     login_screen
@@ -439,6 +470,7 @@ stage1() {
         pass "Limine booted the normal entry (LoaderEntrySelected=simurvan)" || fail "normal entry" "$(cat "$STATE/normal-entry")"
     [[ -z $(efivar LoaderEntryDefault) ]] && pass "no default override after the install" || fail "default after install" "$(efivar LoaderEntryDefault)"
     simurvan_slots_ok && pass "both fallback slots hold the installed kernel, verified" || fail "slots" "$(ls -la /boot/simurvan/slot-* 2>&1)"
+    fallback_image_ok
     [[ -f /var/lib/simurvan/installed ]] && pass "the installer verified the system before the reboot" || fail "installer marker"
     # ADR 0025: what the system was installed from, and that it was good.
     head -n1 /var/log/simurvan/medium.txt 2>/dev/null | grep -qx 'state=good' &&
@@ -499,6 +531,7 @@ stage1() {
     o=$(out_of simurvan state --check)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=1' <<<"$o" && grep -q '^cmdline .*next update' <<<"$o" && grep -q '^fstrim .*next update' <<<"$o" &&
+        grep -q '^fallback .*next update' <<<"$o" &&
         grep -q '^\[warn\] state .*not up to date' <<<"$(simurvan doctor 2>&1)" &&
         pass "state: an older machine's facts are named, and doctor warns" || fail "state of an older machine" "$o"
 
@@ -512,7 +545,8 @@ stage1() {
     o=$(out_of simurvan update -y)
     printf '%s\n' "$o" >>"$STATE/log"
     grep -q 'exit=0' <<<"$o" && pass "real update from the mirrors: $(grep -m1 -E '^(Updated|Nothing|Everything)' <<<"$o")" || fail "real update" "$o"
-    grep -q '^State: cmdline' <<<"$o" && grep -q '^State: fstrim' <<<"$o" && cmdlines_have fbcon=nodefer && cmdlines_have initramfs_async=0 &&
+    grep -q '^State: cmdline' <<<"$o" && grep -q '^State: fstrim' <<<"$o" && grep -q '^State: fallback' <<<"$o" &&
+        [[ -f /boot/initramfs-linux-fallback.img ]] && cmdlines_have fbcon=nodefer && cmdlines_have initramfs_async=0 &&
         systemctl is-enabled --quiet fstrim.timer && [[ ! -e /var/lib/simurvan/update/limine.conf.before ]] &&
         grep -q 'exit=0' <<<"$(out_of simurvan state --check)" &&
         pass "state: the update brought the older machine forward, inside its snapshot pair" ||
@@ -560,6 +594,11 @@ stage1() {
         [[ ! -e /var/lib/simurvan/update/limine.conf.before ]] &&
         pass "D the undo put the Limine config and fstrim.timer back as they were" ||
         fail "D state undo" "$(grep cmdline /boot/limine/limine.conf | head -n2); $(systemctl is-enabled fstrim.timer 2>&1)"
+    # The update built a fallback image before it was undone (ADR 0035): no
+    # entry names it after the undo, so it must not stay on the EFI partition.
+    [[ ! -e /boot/initramfs-linux-fallback.img ]] && ! grep -q 'simurvan-fallback-initramfs' /boot/limine/limine.conf &&
+        pass "D the undo left no fallback image the update built" ||
+        fail "D stale fallback image" "$(ls -la /boot/initramfs-linux-fallback.img 2>&1)"
 
     o=$(out_of simurvan rollback "$(cat "$STATE/pre_b" 2>/dev/null || echo 0)")
     printf '%s\n' "$o" >>"$STATE/log"

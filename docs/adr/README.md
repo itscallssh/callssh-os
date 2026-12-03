@@ -4,3 +4,43 @@ One file per decision: context, decision, consequences. A decision is changed
 by a new ADR that supersedes the old one, never by editing history.
 
 Template: copy [0000-template.md](0000-template.md).
+
+## Index
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-arch-linux-base.md) | Arch Linux as the base | accepted |
+| [0002](0002-rust-core.md) | Rust for the core and CLI | accepted |
+| [0003](0003-single-config-file.md) | One validated TOML file describes the machine | accepted |
+| [0004](0004-own-package-repo.md) | Our own pacman repo with release channels | accepted; the pinning is done by date, see [0012](0012-dated-arch-snapshots.md); stable by promotion, see [0013](0013-stable-channel-by-promotion.md) |
+| [0005](0005-hardware-scope.md) | Intel/AMD only until 1.0-beta | accepted |
+| [0006](0006-snapshot-before-change.md) | Snapshot before every system change | accepted |
+| [0007](0007-iso-installer-uses-archinstall.md) | The ISO installer drives archinstall | accepted; to be superseded by [0022](0022-native-installer.md) (own installer) when ROADMAP phase 1B is done |
+| [0008](0008-rollback-by-subvolume-swap.md) | Undo updates in place; roll back by swapping the root subvolume | accepted |
+| [0009](0009-update-journal.md) | An update journal, recovered at boot | accepted |
+| [0010](0010-fallback-boot-entry.md) | Boot the kernel from before the update while an update runs | accepted; to be superseded by [0021](0021-limine-bootloader.md) (Limine) when ROADMAP phase 1A is done |
+| [0011](0011-three-repositories.md) | Three repositories: source, packages, the user's config | proposed |
+| [0012](0012-dated-arch-snapshots.md) | Arch from a dated snapshot, per channel | accepted; one date for all channels since [0013](0013-stable-channel-by-promotion.md) |
+| [0013](0013-stable-channel-by-promotion.md) | The stable channel: a lock file, promoted bytes, a time gate | accepted |
+| [0014](0014-graphical-login.md) | Graphical login: greetd and Simurvan's own greeter | accepted |
+| [0015](0015-quickshell-built-for-the-snapshot.md) | Quickshell built for the snapshot's Qt | accepted |
+| [0016](0016-aarch64-packages.md) | aarch64: a signed, dated copy of the install set, hosted on GitHub | accepted (2026-11-29; may be revised by a later ADR) |
+| [0017](0017-aarch64-lock-and-publication.md) | aarch64: a lock file for the copy, and how it is published | accepted (2026-11-29) |
+| [0018](0018-simurvan-on-aarch64.md) | `[simurvan]` on aarch64: build, channels and pacman.conf | accepted (2026-11-29) |
+| [0019](0019-signature-missing-on-a-package-cache.md) | A signature missing on a package cache: fetch it again from the archive | accepted (2026-11-29; the build side in PR #26, the installer and `simurvan update` after it) |
+| [0020](0020-second-repository-host.md) | A second host for the simurvan channels: Codeberg | accepted (2026-11-30; Saman created codeberg.org/simurlabs/pkgs and the `CODEBERG_TOKEN` secret) |
+| [0021](0021-limine-bootloader.md) | Limine is Simurvan's boot loader | accepted (2026-11-30, Saman); implementation pending (ROADMAP phase 1A). Until every phase 1A item is ticked, installed systems keep systemd-boot and ADR 0010. |
+| [0022](0022-native-installer.md) | Simurvan's own installer on the ISO | accepted (2026-11-30, Saman); implementation pending (ROADMAP phase 1B). Until every phase 1B item is ticked, the ISO keeps `simurvan-install` with archinstall (ADR 0007). |
+| [0023](0023-dual-boot-free-space-and-boot-look.md) | Dual boot, installing into free space, and how Simurvan looks at boot | accepted (2026-11-30, Saman) |
+| [0024](0024-disk-encryption-and-choices-by-keyboard.md) | Disk encryption, and every choice in the installer picked from a list | accepted (2026-11-30, Saman) |
+| [0025](0025-trusted-medium-and-hardware-report.md) | A medium that proves itself, and a hardware report before the disk | accepted (2026-11-30, Saman) |
+| [0026](0026-iso-boot-look.md) | The ISO starts as Simurvan: no menu, no Arch, the name in Libron | accepted (2026-12-01, Saman) |
+| [0027](0027-image-install-rescue-and-verified-boot.md) | Next-generation ISO: image install, rescue medium, verified boot | accepted (2026-12-01, Saman: "choose what install really needs and do it"); decision 6 stays proposed until its probe passes |
+| [0028](0028-one-home-for-simurvan-files.md) | One home for Simurvan's files, three layers, sectioned config | accepted |
+| [0029](0029-machine-state-converges.md) | Machine state converges on every update | accepted (amended 2026-12-02: decision 3 as built) |
+| [0030](0030-latin-first-keyboard.md) | The first keyboard layout always types Latin | accepted |
+| [0031](0031-firmware-boot-entry.md) | The firmware boot entry is matched by partition and read back | accepted |
+| [0032](0032-trim-through-encryption.md) | TRIM passes through the encrypted root; no dm-crypt work queues on SSDs | accepted |
+| [0033](0033-keyboard-before-unlock.md) | The keyboard's own modules in the initramfs | accepted |
+| [0034](0034-boot-screen-holds-the-prompt.md) | The boot screen holds the passphrase prompt | accepted |
+| [0035](0035-small-live-initramfs-and-own-gpu-fallback.md) | A small, fast live initramfs; a fallback image with this machine's GPU only | accepted |

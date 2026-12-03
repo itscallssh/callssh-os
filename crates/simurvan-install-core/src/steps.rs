@@ -1322,6 +1322,17 @@ fn install_steps<E: Exec>(
         "/etc/mkinitcpio.conf.d/simurvan.conf",
         &hooks(a.encrypt),
     )?;
+    // A fallback image beside the autodetected one (ADR 0035): every
+    // storage and input driver, only this machine's GPU drivers. Built by
+    // `mkinitcpio -P` in step 9, with the simurvan package's simurvan-kms
+    // hook; Limine gets its entry in step 10.
+    write(
+        m,
+        env,
+        STEPS[7],
+        simurvan_system::state::PRESET,
+        simurvan_system::state::FALLBACK_PRESET,
+    )?;
     // The modules of this machine's keyboards (ADR 0033), read from the
     // live system's sysfs: the same hardware the new system starts on.
     let keyboard = simurvan_system::input::keyboard_modules(&m.root);

@@ -81,16 +81,8 @@ fn main() -> ExitCode {
 )]
 fn unattended(file: &str, install: bool) -> Result<(), String> {
     let m = Machine::system();
-    let failed: Vec<_> = preflight::checks(&m)
-        .into_iter()
-        .filter(|c| !c.ok)
-        .collect();
-    if install && !failed.is_empty() {
-        return Err(failed
-            .iter()
-            .map(|c| format!("{}: {}", c.name, c.detail))
-            .collect::<Vec<_>>()
-            .join("; "));
+    if install && let Some(why) = preflight::refuse(&m, &preflight::checks(&m)) {
+        return Err(why);
     }
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     if install {

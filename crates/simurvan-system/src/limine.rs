@@ -139,7 +139,7 @@ pub fn comment_for(title: &str) -> &'static str {
     match title {
         ENTRY_PREVIOUS_A | ENTRY_PREVIOUS_B => "Simurvan with a kernel from before an update",
         ENTRY_TRIAL => "Simurvan, first boot of a new kernel",
-        ENTRY_FALLBACK => "Simurvan with every driver in the initramfs",
+        ENTRY_FALLBACK => "Simurvan with every disk and keyboard driver in the initramfs",
         _ => "Simurvan",
     }
 }

@@ -97,6 +97,26 @@ pub fn checks<E: Exec>(m: &Machine<E>) -> Vec<Check> {
     out
 }
 
+/// The unattended install's answer to `checks` that did not pass, as one
+/// line (`memory: 700 MiB usable (2 GiB of RAM needed)`), written to the
+/// live system's event journal and a test VM's port as `refused` (ADR 0027
+/// decision 2): a machine that cannot be installed to says why on the
+/// event stream, as a refused medium does. `None` when every check passed;
+/// nothing is written then.
+pub fn refuse<E: Exec>(m: &Machine<E>, checks: &[Check]) -> Option<String> {
+    let failed: Vec<String> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| format!("{}: {}", c.name, c.detail))
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let why = failed.join("; ");
+    crate::events::Journal::live(&m.root).record(&crate::events::Record::Refused(why.clone()));
+    Some(why)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +173,39 @@ mod tests {
         // QEMU -m 2048 with OVMF, Arch's kernel: 1.92 GiB.
         assert!(mem(2_013_000).is_some_and(|x| x.ok && x.detail.contains("2 GiB of RAM needed")));
         assert!(mem(1_000_000).is_some_and(|x| !x.ok));
+    }
+
+    #[test]
+    fn a_refusal_is_on_the_event_stream_and_a_pass_writes_nothing() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: Script::default(),
+        };
+        let journal = t
+            .path()
+            .join(crate::events::JOURNAL.trim_start_matches('/'));
+        let pass = Check {
+            name: "UEFI",
+            ok: true,
+            detail: "UEFI firmware".into(),
+        };
+        assert_eq!(refuse(&m, std::slice::from_ref(&pass)), None);
+        assert!(!journal.exists());
+        let low = Check {
+            name: "memory",
+            ok: false,
+            detail: "700 MiB usable (2 GiB of RAM needed)".into(),
+        };
+        assert_eq!(
+            refuse(&m, &[pass, low]).as_deref(),
+            Some("memory: 700 MiB usable (2 GiB of RAM needed)")
+        );
+        let text = std::fs::read_to_string(&journal).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        let line = lines.first().copied().unwrap_or_default();
+        assert!(line.contains(r#""event":"refused""#), "{line}");
+        assert!(line.contains("memory: 700 MiB usable"), "{line}");
     }
 }

@@ -73,6 +73,9 @@ Recorded as ADRs in [docs/adr](adr/):
 - [0022](adr/0022-native-installer.md) Simurvan's own installer on the ISO (phase 1B; supersedes 0007 when done)
 - [0023](adr/0023-dual-boot-free-space-and-boot-look.md) to [0027](adr/0027-image-install-rescue-and-verified-boot.md): dual boot, encryption, a medium that proves itself, the ISO's boot look, the next-generation ISO
 - [0028](adr/0028-one-home-for-simurvan-files.md) One home for Simurvan's files (`/usr/share/simurvan`), three config layers, a sectioned desktop config
+- [0029](adr/0029-machine-state-converges.md) Machine state converges on every update (`simurvan state`)
+- [0030](adr/0030-latin-first-keyboard.md) to [0034](adr/0034-boot-screen-holds-the-prompt.md): a Latin first keyboard layout, the firmware entry by partition, TRIM through encryption, the keyboard before unlock, the passphrase on the boot screen
+- [0035](adr/0035-small-live-initramfs-and-own-gpu-fallback.md) A small, fast live initramfs; installed systems get a fallback image with their own GPU only
 
 Visual language: [DESIGN.md](DESIGN.md).
 

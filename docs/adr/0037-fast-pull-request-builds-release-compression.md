@@ -57,6 +57,27 @@ needs only a fresh install, not the canary updates before it.
    wall time, every VM's seconds, the ISO's size and compression, and every
    workflow on the commit. No comment is posted.
 
+## Measured
+
+PR #104 (run 47072889356) before, this change's first run (47084226429,
+every cache cold) after:
+
+| | before | after |
+|---|---|---|
+| Build the ISO (job) | 18:24 | 8:21 |
+| `iso/build.sh` | 1013 s | 289 s |
+| system image packing | 543 s (`zstd -19`) | 12 s (`zstd -6`) |
+| live root (squashfs) | about 4 min, 1073 MB (xz) | under 1 min, 1148 MB (zstd) |
+| system image | 605 MB | 710 MB |
+| ISO | 1942 MB | 2131 MB (2032 MiB) |
+| install VM / the installer's own count | 498 s / 128 s | 419 s / 88 s |
+| boots after the install | 12 in a row, about 560 s | canary 377 s and kernel 157 s side by side |
+| Install job | 18:57 | 15:09 |
+| live-ISO tests | 4 jobs, 4 downloads | 1 job, 10:38 |
+| whole pull request | about 37 min | 23:43 |
+
+The live initramfs is unchanged: 50,177,215 bytes.
+
 ## Consequences
 
 - The fast ISO is larger than a release one and is never published.

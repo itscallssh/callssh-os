@@ -6,7 +6,7 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Changed (ADR 0037)
-- Pull request checks build the ISO with fast compression (zstd for the live root and the system image) and every other build, releases included, with the small one (xz and `zstd -19`). The ISO records which in `simurvan/build-profile` under its signed manifest; `iso/build.sh` refuses a fast build with a signing key or on a tag, and `packaging/release-iso.sh` signs and publishes only a release build. ISO E2E now also runs on every merge to main, with the release compression.
+- Pull request checks build the ISO with fast compression (zstd for the live root and the system image) and every other build, releases included, with the small one (xz and `zstd -19`). Measured: building the ISO 18:24 → 8:21, a whole pull request about 37 → 24 minutes; the fast ISO is 2131 MB against 1942 MB. The ISO records which in `simurvan/build-profile` under its signed manifest; `iso/build.sh` refuses a fast build with a signing key or on a tag, and `packaging/release-iso.sh` signs and publishes only a release build. ISO E2E now also runs on every merge to main, with the release compression.
 - The ISO E2E install job boots the installed system as two chains side by side on copy-on-write layers over one install (the canary updates, the real kernel update), each VM with its own time limit; the four live-ISO tests share one job and one download of the ISO; cargo and a Quickshell built in the job are cached by their lock file, PKGBUILD and snapshot.
 - ISO E2E and the aarch64 E2E run for a change to any crate, `themes/` or `config/` (they skipped some before). A new push to a pull request cancels its older CI and key-expiry runs too; runs on main are never cancelled.
 

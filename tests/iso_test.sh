@@ -198,5 +198,34 @@ expect 0 "simurvan-medium adds the live root image's squashfs" \
 expect 0 "iso/build.sh holds the live initramfs to a size budget" \
     grep -qE '^LIVE_INITRAMFS_BUDGET=\$\(\([0-9]+ << 20\)\)$' iso/build.sh
 
+# Compression profiles (ADR 0037, iso/compression.sh): release is the
+# default and what profiledef.sh carries; fast is zstd; nothing else is a
+# profile; a fast build is never signed and never built on a tag.
+comp() { bash -c 'source iso/compression.sh && iso_compression "$1" && printf "%s %s %s" "$SFS_COMP" "$IMAGE_ZSTD_LEVEL" "${SFS_OPTS[*]}"' _ "$1"; }
+expect 0 "release: xz live root with the x86 filter, zstd -19 image" \
+    test "$(comp release)" = "xz 19 -comp xz -Xbcj x86 -b 1M -Xdict-size 1M"
+expect 0 "fast: zstd live root and image" test "$(comp fast)" = "zstd 6 -comp zstd -Xcompression-level 6 -b 1M"
+expect 1 "no other compression profile" comp quick
+expect 1 "an empty profile is refused" comp ''
+# prof PROFILE FILE: FILE (a copy of profiledef.sh) given PROFILE's options.
+prof() { (source iso/compression.sh && iso_compression "$1" && iso_profile_sfs "$2"); }
+fast_line="airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '6' '-b' '1M')"
+cp iso/profile/profiledef.sh "$tmp/profiledef.sh"
+expect 0 "profiledef.sh carries the release squashfs options" prof release "$tmp/profiledef.sh"
+expect 0 "and a release build leaves it as it is" cmp -s "$tmp/profiledef.sh" iso/profile/profiledef.sh
+expect 0 "a fast build's squashfs options" prof fast "$tmp/profiledef.sh"
+expect 0 "replace that line" grep -qxF "$fast_line" "$tmp/profiledef.sh"
+expect 0 "and only that line" test "$(diff "$tmp/profiledef.sh" iso/profile/profiledef.sh | grep -c '^[<>]')" = 2
+printf 'x\nairootfs_image_tool_options=(a)\nairootfs_image_tool_options=(b)\n' >"$tmp/twice.sh"
+expect 1 "a profile with two squashfs option lines is refused" prof fast "$tmp/twice.sh"
+expect 2 "build.sh refuses an unknown compression profile" env SIMURVAN_ISO_COMPRESSION=quick bash iso/build.sh
+expect 1 "build.sh never signs a fast build" env SIMURVAN_ISO_COMPRESSION=fast SIMURVAN_MEDIUM_KEY=/k bash iso/build.sh
+expect 0 "and says why" bash -c 'SIMURVAN_ISO_COMPRESSION=fast SIMURVAN_MEDIUM_KEY=/k bash iso/build.sh 2>&1 | grep -q "never signed"'
+expect 1 "build.sh builds no fast ISO on a tag" env SIMURVAN_ISO_COMPRESSION=fast GITHUB_REF=refs/tags/v1.0.0 bash iso/build.sh
+expect 0 "the release workflow builds release explicitly" grep -qE '^ +SIMURVAN_ISO_COMPRESSION: release$' .github/workflows/iso.yml
+expect 1 "the release workflow never builds fast" grep -qE 'SIMURVAN_ISO_COMPRESSION[:=].*fast' .github/workflows/iso.yml
+expect 0 "the ISO E2E builds fast only for a pull request" \
+    grep -qF "SIMURVAN_ISO_COMPRESSION: \${{ github.event_name == 'pull_request' && 'fast' || 'release' }}" .github/workflows/iso-e2e.yml
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

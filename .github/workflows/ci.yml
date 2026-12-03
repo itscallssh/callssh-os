@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its run still going. Runs on main
+# are never cancelled: Packages publishes after each one passes.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,8 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
-      - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh tests/limine/*.sh
-      - run: shellcheck iso/build.sh iso/make-image.sh iso/limine-iso.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity system/usr/share/simurvan/bin/*
+      - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh tests/limine/*.sh tests/ci/*.sh
+      - run: shellcheck iso/build.sh iso/make-image.sh iso/compression.sh iso/limine-iso.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity system/usr/share/simurvan/bin/*
       - run: shellcheck -x -P packaging packaging/*.sh packaging/*/*.install && shellcheck -x -P . packaging/*/PKGBUILD
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
@@ -56,6 +58,10 @@ jobs:
       - run: bash tests/repo_hygiene_test.sh
       - run: bash tests/console_font_test.sh
       - run: bash tests/qmp_shots_test.sh
+      # CI's own tools (ADR 0037): retries only on network flakes; the
+      # speed summary of the ISO E2E run.
+      - run: bash tests/net_retry_test.sh
+      - run: bash tests/speed_summary_test.sh
 
   arch:
     name: Build and test on Arch Linux

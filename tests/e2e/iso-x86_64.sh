@@ -5,6 +5,16 @@
 # rollback and a power cut mid-update on that real install. See
 # iso-guest.sh for what is checked after the install.
 #
+# After the install, two chains of boots run side by side (ADR 0037), each
+# on its own qcow2 copy-on-write layer over the installed disk, so neither
+# reinstalls and neither sees the other's changes: canary (boots 1 to 8,
+# the updates, undo, rollback, power cut and failed trial) and kernel (a
+# real kernel update from the fresh install, boots 8 to 12). Each VM has a
+# time limit: ISO_E2E_INSTALL_TIMEOUT (1200 s; an install takes about 500),
+# ISO_E2E_FIRST_BOOT_TIMEOUT (900 s; a first boot about 220, Chromium
+# included) and ISO_E2E_BOOT_TIMEOUT (480 s; any other boot at most 70).
+# Each VM's seconds go to WORK_DIR/timings.tsv.
+#
 #   tests/e2e/iso-x86_64.sh ISO POOL_DIR WORK_DIR
 #
 # POOL_DIR holds the canary packages (make_packages.py --no-qs) and Arch's
@@ -19,7 +29,9 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ISO=$(realpath -- "${1:?ISO}")
 POOL=$(realpath -- "${2:?canary pool}")
 WORK=${3:?work dir}
-TIMEOUT=${ISO_E2E_TIMEOUT:-3600}
+INSTALL_TIMEOUT=${ISO_E2E_INSTALL_TIMEOUT:-1200}
+FIRST_BOOT_TIMEOUT=${ISO_E2E_FIRST_BOOT_TIMEOUT:-900}
+BOOT_TIMEOUT=${ISO_E2E_BOOT_TIMEOUT:-480}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 
@@ -85,14 +97,15 @@ accel=(-accel tcg -cpu max)
 if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
 
 mkdir -p -- "$WORK/shots"
+rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv"
 # The runner says here, on the guest's web server, when it has taken a
 # screen the guest asked for (qmp_shots.py QMP_SHOT_ACKS): iso-live.sh
 # changes the screen only after that.
 mkdir -p -- "$WORK/www/shots"
-vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in $WORK/shots
-    local name=$1 shooter
+vm() { # vm <name> <disk> <vars> <seconds> <extra qemu args...>: serial log $WORK/<name>.log, screens in $WORK/shots
+    local name=$1 disk=$2 nvram=$3 limit=$4 shooter t0=$SECONDS
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
-    shift
+    shift 4
     rm -f -- "$sock"
     # When the guest says its login screen is up, type the password on it
     # (iso-guest.sh checks the desktop starts). The live system starts on
@@ -103,14 +116,17 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
     QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
-    timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+    local rc=0
+    timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
         -qmp "unix:$sock,server,nowait" \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
-        -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
-        -drive "file=$WORK/disk.qcow2,if=virtio,format=qcow2" \
+        -drive "if=pflash,format=raw,file=$nvram" \
+        -drive "file=$disk,if=virtio,format=qcow2" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-        -display none -serial "file:$log" -no-reboot "$@" || true
+        -display none -serial "file:$log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
+    ((rc != 124)) || say "$name: stopped at its time limit of $limit s"
+    printf '%s\t%s\t%s\n' "$name" "$((SECONDS - t0))" "$([[ $rc == 124 ]] && echo timeout || echo ended)" >>"$WORK/timings.tsv"
 }
 
 say "installing from the ISO (serial log: $WORK/install.log)"
@@ -124,7 +140,7 @@ esp_add_options "$WORK/under-test.iso" "script=http://10.0.2.2:8000/live.sh cons
     die "cannot prepare the ISO's entry"
 # ADR 0027 decision 2: the installer's events come out on a virtio-serial
 # port; the test decides on them (tests/e2e/check_events.py).
-vm install -cdrom "$WORK/under-test.iso" -boot d \
+vm install "$WORK/disk.qcow2" "$WORK/vars.fd" "$INSTALL_TIMEOUT" -cdrom "$WORK/under-test.iso" -boot d \
     -device virtio-serial-pci -chardev "file,id=ev,path=$WORK/install-events.jsonl" \
     -device virtserialport,chardev=ev,name=org.simurvan.install.0
 rm -f -- "$WORK/under-test.iso"
@@ -169,48 +185,87 @@ grep -aq 'ok \[6/12\] Get the base system' "$WORK/install.log" ||
 grep -aq 'ISO-E2E: PASS installed offline from the image on the medium' "$WORK/install.log" ||
     die "the install was not offline from the image (ADR 0027)"
 
+# The installed disk stays as the install left it; each chain boots its own
+# copy-on-write layer over it, with its own copy of the firmware's variables.
+# The chain reaches the guest as the credential simurvan.e2e.chain.
 # Boot 6 is a trial of an initramfs that cannot boot: it must panic and
 # reset by itself (panic=10; -no-reboot ends QEMU), well inside a short
 # limit, and boot 7 checks that the firmware then took the previous slot.
-# Boots 8 to 12: the fix after it, then a real kernel update.
-for n in $(seq 1 12); do
-    say "booting the installed system from its disk, boot $n (serial log: $WORK/boot$n.log)"
-    if ((n > 1)) && grep -aq 'E2E-NEXT-BOOT-FAILS' "$WORK/boot$((n - 1)).log"; then
-        t0=$SECONDS
-        TIMEOUT=300 vm "boot$n"
-        if grep -aq 'E2E: ' "$WORK/boot$n.log" || ((SECONDS - t0 >= 290)); then
-            say "boot $n should have failed by itself and did not ($((SECONDS - t0)) s)"
-            break
+chain() { # chain NAME FIRST LAST: iso-guest.sh's stages FIRST..LAST on NAME's layer
+    local name=$1 first=$2 last=$3 n prefix=boot prev='' limit t0
+    [[ $name == kernel ]] && prefix=kernel-boot
+    local disk=$WORK/chain-$name.qcow2 nvram=$WORK/vars-$name.fd
+    local oem=(-smbios "type=11,value=io.systemd.credential:simurvan.e2e.chain=$name")
+    for n in $(seq "$first" "$last"); do
+        say "$name: booting the installed system from its disk, boot $n (serial log: $WORK/$prefix$n.log)"
+        if [[ -n $prev ]] && grep -aq 'E2E-NEXT-BOOT-FAILS' "$WORK/$prev.log"; then
+            t0=$SECONDS
+            vm "$prefix$n" "$disk" "$nvram" 300 "${oem[@]}"
+            if grep -aq 'E2E: ' "$WORK/$prefix$n.log" || ((SECONDS - t0 >= 290)); then
+                say "$name: boot $n should have failed by itself and did not ($((SECONDS - t0)) s)"
+                return 1
+            fi
+            say "$name: boot $n failed by itself, as it should, in $((SECONDS - t0)) s"
+            prev=$prefix$n
+            continue
         fi
-        say "boot $n failed by itself, as it should, in $((SECONDS - t0)) s"
-        continue
-    fi
-    vm "boot$n"
-    grep -aq 'E2E-RESULT' "$WORK/boot$n.log" && break
-    grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; break; }
+        limit=$BOOT_TIMEOUT
+        [[ -z $prev ]] && limit=$FIRST_BOOT_TIMEOUT
+        vm "$prefix$n" "$disk" "$nvram" "$limit" "${oem[@]}"
+        prev=$prefix$n
+        grep -aq 'E2E-RESULT' "$WORK/$prefix$n.log" && return 0
+        grep -aq "E2E-STAGE-DONE $n" "$WORK/$prefix$n.log" || { say "$name: boot $n did not finish its stage"; return 1; }
+    done
+    say "$name: no result after boot $last"
+    return 1
+}
+for c in canary kernel; do
+    rm -f -- "$WORK/chain-$c.qcow2"
+    qemu-img create -q -f qcow2 -b "$WORK/disk.qcow2" -F qcow2 "$WORK/chain-$c.qcow2"
+    cp -- "$WORK/vars.fd" "$WORK/vars-$c.fd"
 done
+t0=$SECONDS
+chain canary 1 8 > >(sed -u 's/^/[canary] /') 2>&1 &
+canary_pid=$!
+chain kernel 8 12 > >(sed -u 's/^/[kernel] /') 2>&1 &
+kernel_pid=$!
+wait "$canary_pid" || true
+wait "$kernel_pid" || true
+say "both chains ended in $((SECONDS - t0)) s"
 # The guest's own log (full command output) from its @log subvolume.
-guest_log() {
+guest_log() { # guest_log CHAIN: from that chain's layer
     command -v qemu-nbd >/dev/null && sudo -n true 2>/dev/null || return 0
     sudo modprobe nbd max_part=8 || return 0
-    sudo qemu-nbd -r -c /dev/nbd0 "$WORK/disk.qcow2" || return 0
+    sudo qemu-nbd -r -c /dev/nbd0 "$WORK/chain-$1.qcow2" || return 0
     sleep 2
     local mnt
     mnt=$(mktemp -d)
     if sudo mount -o ro,subvol=@log /dev/nbd0p2 "$mnt"; then
         # shellcheck disable=SC2024  # the copy belongs to the runner, not root
-        sudo cat "$mnt/e2e/log" >"$WORK/guest.log" 2>/dev/null || true
+        sudo cat "$mnt/e2e/log" >"$WORK/guest-$1.log" 2>/dev/null || true
         # The desktop after the login, as saman's Hyprland drew it (grim).
-        # shellcheck disable=SC2024
-        sudo cat "$mnt/e2e/desktop.png" >"$WORK/shots/desktop-after-login.png" 2>/dev/null || rm -f "$WORK/shots/desktop-after-login.png"
+        if [[ $1 == canary ]]; then
+            # shellcheck disable=SC2024
+            sudo cat "$mnt/e2e/desktop.png" >"$WORK/shots/desktop-after-login.png" 2>/dev/null || rm -f "$WORK/shots/desktop-after-login.png"
+        fi
         sudo umount "$mnt"
     fi
     sudo qemu-nbd -d /dev/nbd0 >/dev/null || true
 }
-guest_log
-grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log | sed 's/^.*E2E: /E2E: /' || true
-if ! grep -aq 'E2E-RESULT PASS' "$WORK"/boot*.log; then
-    for f in "$WORK"/install.log "$WORK"/boot*.log; do
+guest_log canary
+guest_log kernel
+grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log "$WORK"/kernel-boot*.log | sed 's/^.*E2E: /E2E: /' || true
+ok=1
+for c in canary:boot kernel:kernel-boot; do
+    if grep -aq 'E2E-RESULT PASS' "$WORK/${c#*:}"[0-9]*.log 2>/dev/null; then
+        say "PASS the ${c%%:*} chain"
+    else
+        say "FAIL the ${c%%:*} chain"
+        ok=0
+    fi
+done
+if ((!ok)); then
+    for f in "$WORK"/install.log "$WORK"/boot*.log "$WORK"/kernel-boot*.log; do
         [[ -f $f ]] || continue
         printf '\n----- last lines of %s -----\n' "$f"
         tail -n 120 -- "$f" | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'

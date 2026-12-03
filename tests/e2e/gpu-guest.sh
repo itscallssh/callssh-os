@@ -246,8 +246,15 @@ if [[ $mode == vmware ]]; then
     senv=$(U systemctl --user show-environment 2>&1)
     grep -qx LIBGL_ALWAYS_SOFTWARE=1 <<<"$senv" && grep -qx GSK_RENDERER=cairo <<<"$senv" &&
         pass "systemd's user manager (and so D-Bus activation) has the software set" || fail "systemd env" "$senv"
-    [[ -z $(jline simurvan-shell-watch 'drew nothing') ]] && pass "the shell's watchdog stayed quiet ($(jline simurvan-shell-watch 'is on the screen'))" ||
-        fail "shell watchdog" "$(journalctl -b --no-pager -t simurvan-shell-watch 2>&1)"
+    # Its verdict, not its silence: shell-watch looks once a second, so
+    # the journal line comes a moment after the layers are up (an earlier
+    # run read it too soon and passed with "()"). It says one or the other
+    # within its 30 s.
+    shell_verdict() { [[ -n $(jline simurvan-shell-watch 'the shell is on the screen|drew nothing') ]]; }
+    wait_for 45 shell_verdict
+    sw=$(jline simurvan-shell-watch 'the shell is on the screen')
+    [[ -n $sw && -z $(jline simurvan-shell-watch 'drew nothing') ]] && pass "the shell's watchdog stayed quiet (${sw#the })" ||
+        fail "shell watchdog" "no verdict, or drew nothing: $(journalctl -b --no-pager -t simurvan-shell-watch 2>&1)"
 
     say "E2E-KEYS {super-e}"
     if wait_for 60 nautilus_up; then

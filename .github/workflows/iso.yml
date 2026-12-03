@@ -50,7 +50,20 @@ jobs:
           umask 077
           gpg --batch --armor --export-secret-keys "$REPO_KEY_FPR" >"$RUNNER_TEMP/medium-key.gpg"
           echo "SIMURVAN_MEDIUM_KEY=$RUNNER_TEMP/medium-key.gpg" >>"$GITHUB_ENV"
-      - run: bash iso/build.sh --out out
+      # A release ISO: the smallest compression, never the fast one of pull
+      # request checks (ADR 0037). Named here so it cannot change by default.
+      - name: Build the ISO (release compression)
+        env:
+          SIMURVAN_ISO_COMPRESSION: release
+        run: bash iso/build.sh --out out
+      - name: The ISO says it is a release build
+        shell: bash
+        run: |
+          set -euo pipefail
+          isos=(out/simurvan-*.iso)
+          p=$(bsdtar -xOf "${isos[0]}" simurvan/build-profile)
+          echo "$p"
+          grep -qx 'compression=release' <<<"$p" || { echo "::error::not a release build"; exit 1; }
       - name: Forget the exported key
         if: always() && startsWith(github.ref, 'refs/tags/v')
         run: rm -f -- "$RUNNER_TEMP/medium-key.gpg"

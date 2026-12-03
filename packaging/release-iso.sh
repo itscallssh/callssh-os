@@ -11,6 +11,10 @@
 #                                        verify, then attach the three files
 #                                        to the release TAG of OWNER/REPO
 #
+# Only a release build is signed or published (ADR 0037): the ISO's
+# simurvan/build-profile must say compression=release, and the signed
+# medium manifest must name that very file.
+#
 # Trust comes only from packaging/simurvan-keyring/simurvan.asc and the
 # fingerprint packaging/repo.conf names: a signature by any other key, or
 # a key file that does not hold that fingerprint, is refused. Inside the
@@ -40,6 +44,8 @@ if [[ -n ${RELEASE_KEYFILE:-}${RELEASE_KEY_FPR:-} ]]; then
     KEYFILE=$RELEASE_KEYFILE REPO_KEY_FPR=$RELEASE_KEY_FPR
 fi
 MANIFEST=simurvan/medium.sha256
+# How the ISO was built (iso/build.sh, ADR 0037): only release is signed.
+PROFILE=simurvan/build-profile
 # GitHub refuses release assets of 2 GiB and more.
 ASSET_MAX=$(( (2 << 30) - 1 ))
 
@@ -113,7 +119,27 @@ verify() {
     bsdtar -xf "$iso" -C "$TMP/medium" "$MANIFEST" "$MANIFEST.sig" 2>/dev/null ||
         die "$name: no $MANIFEST with its signature inside (not built by iso/build.sh with ADR 0025?)"
     signed_by "$name: its $MANIFEST" "$TMP/medium/$MANIFEST.sig" "$TMP/medium/$MANIFEST"
-    say "$name: SHA-256 and signature good, medium manifest signed, all by $REPO_KEY_FPR"
+    release_build "$iso" "$TMP/medium/$MANIFEST"
+    say "$name: SHA-256 and signature good, medium manifest signed, all by $REPO_KEY_FPR; a release build"
+}
+
+# release_build ISO [MANIFEST]: the ISO's build profile says release (ADR
+# 0037); with MANIFEST (already verified), that manifest names this file.
+release_build() {
+    local iso=$1 manifest=${2:-} name d want comp
+    name=$(basename -- "$iso")
+    d=$TMP/profile
+    rm -rf -- "$d" && mkdir -p -- "$d"
+    bsdtar -xf "$iso" -C "$d" "$PROFILE" 2>/dev/null && [[ -f $d/$PROFILE ]] ||
+        die "$name: no $PROFILE inside (not built by iso/build.sh with ADR 0037); only a release build is signed"
+    if [[ -n $manifest ]]; then
+        want=$(awk -v p="$PROFILE" '$2 == p { print $1; exit }' "$manifest")
+        [[ -n $want && $(sha256sum -- "$d/$PROFILE" | cut -d' ' -f1) == "$want" ]] ||
+            die "$name: its $PROFILE is not the one its signed $MANIFEST names"
+    fi
+    comp=$(sed -n 's/^compression=//p' "$d/$PROFILE" | head -n1)
+    [[ $comp == release ]] ||
+        die "$name: a ${comp:-unnamed} build ($PROFILE); only a release build is signed or published (ADR 0037)"
 }
 
 sign() {
@@ -122,6 +148,7 @@ sign() {
     dir=$(dirname -- "$iso") name=$(basename -- "$iso")
     gpg --batch --list-secret-keys "$REPO_KEY_FPR" >/dev/null 2>&1 ||
         die "the secret half of $REPO_KEY_FPR is not in the gpg keyring (packaging/import-signing-key.sh)"
+    release_build "$iso"
     rm -f -- "$iso.sha256" "$iso.sig"
     (cd -- "$dir" && sha256sum -- "$name" >"$name.sha256")
     gpg --batch --quiet --yes --local-user "$REPO_KEY_FPR" --detach-sign --output "$iso.sig" -- "$iso" ||

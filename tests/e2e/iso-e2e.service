@@ -6,6 +6,9 @@ ConditionPathExists=!/var/log/e2e/finished
 
 [Service]
 Type=oneshot
+# The chain this disk runs (canary or kernel, ADR 0037), from the VM's
+# SMBIOS OEM strings (iso-x86_64.sh: io.systemd.credential:simurvan.e2e.chain=...).
+ImportCredential=simurvan.e2e.chain
 ExecStart=/root/e2e/iso-guest.sh
 StandardOutput=tty
 StandardError=tty

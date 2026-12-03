@@ -45,15 +45,20 @@ done
 export RELEASE_KEYFILE=$work/release.asc RELEASE_KEY_FPR=$FPR_release
 cat "$work/release.asc" "$work/other.asc" >"$work/both.asc"
 
-# mkiso <out> <key>: an ISO whose medium manifest is signed by <key>.
+# mkiso <out> <key> [<compression>|none] [changed]: an ISO whose medium
+# manifest is signed by <key>, built with <compression> (iso/build.sh's
+# simurvan/build-profile, ADR 0037; default release; none: no profile);
+# changed: the profile is changed after the manifest was made.
 mkiso() {
-    local out=$1 key=$2 t
+    local out=$1 key=$2 comp=${3:-release} t
     t=$(mktemp -d "$work/tree.XXXXXX")
     mkdir -p "$t/arch/x86_64" "$t/simurvan"
     head -c 200000 /dev/urandom >"$t/arch/x86_64/airootfs.sfs"
-    sha256sum "$t/arch/x86_64/airootfs.sfs" | sed "s#  $t/#  #" >"$t/simurvan/medium.sha256"
+    [[ $comp == none ]] || printf 'compression=%s\nlive-root=xz\nimage=zstd-19\n' "$comp" >"$t/simurvan/build-profile"
+    (cd "$t" && find . -type f ! -name 'medium.sha256*' -printf '%P\n' | LC_ALL=C sort | xargs sha256sum) >"$t/simurvan/medium.sha256"
     GNUPGHOME=$work/$key-gnupg gpg --batch --quiet --detach-sign \
         --output "$t/simurvan/medium.sha256.sig" "$t/simurvan/medium.sha256"
+    [[ ${4:-} == changed ]] && printf 'compression=release\nlive-root=xz\nimage=zstd-19\n\n' >"$t/simurvan/build-profile"
     xorriso -as mkisofs -iso-level 3 -rational-rock -volid SIMURVAN_TEST -output "$out" "$t" >/dev/null 2>&1
 }
 
@@ -109,10 +114,27 @@ mkiso "$T2/simurvan-2026.12.01-x86_64.iso" other
 refuse "signing an ISO whose medium trusts a throwaway key" 'medium.sha256: not a valid signature' \
     sign release "$T2/simurvan-2026.12.01-x86_64.iso"
 T3=$work/nomanifest
-mkdir -p "$T3/tree/arch"
+mkdir -p "$T3/tree/arch" "$T3/tree/simurvan"
 printf x >"$T3/tree/arch/x"
+printf 'compression=release\n' >"$T3/tree/simurvan/build-profile"
 xorriso -as mkisofs -rational-rock -output "$T3/simurvan-2026.12.01-x86_64.iso" "$T3/tree" >/dev/null 2>&1
 refuse "an ISO without a medium manifest" 'no simurvan/medium.sha256' sign release "$T3/simurvan-2026.12.01-x86_64.iso"
+# Only a release build is signed (ADR 0037), and nothing is written for
+# any other.
+for c in fast none release:changed; do
+    T4=$work/profile-${c%%:*}-${c#*:}
+    mkdir -p "$T4"
+    mkiso "$T4/simurvan-2026.12.01-x86_64.iso" release "${c%%:*}" "${c#*:}"
+    case $c in
+        fast) pat='a fast build .* only a release build is signed' ;;
+        none) pat='no simurvan/build-profile inside' ;;
+        *) pat='build-profile is not the one its signed simurvan/medium.sha256 names' ;;
+    esac
+    refuse "signing an ISO with build profile $c" "$pat" sign release "$T4/simurvan-2026.12.01-x86_64.iso"
+done
+check "a fast build was left unsigned" test ! -e "$work/profile-fast-fast/simurvan-2026.12.01-x86_64.iso.sig"
+check "the signed ISO's manifest names its build profile" \
+    bash -c "bsdtar -xOf '$ISO' simurvan/medium.sha256 | grep -q '  simurvan/build-profile\$'"
 cp "$ISO" "$work/other-name.iso"
 refuse "a file not named as iso/build.sh names ISOs" 'not an ISO name' sign release "$work/other-name.iso"
 refuse "signing without the release key's secret half" 'secret half' sign other "$ISO"

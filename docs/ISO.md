@@ -12,6 +12,12 @@ sudo iso/build.sh            # about 15-30 min, needs ~6 GB free in /var/tmp
 ls out/                      # simurvan-YYYY.MM.DD-x86_64.iso and .sha256
 ```
 
+The ISO is compressed for size (the release profile). For a quick build you
+will not publish, `sudo SIMURVAN_ISO_COMPRESSION=fast iso/build.sh` stores
+the same files in zstd: larger, and about ten minutes faster (ADR 0037).
+Pull request checks build that way; the ISO says which in
+`simurvan/build-profile`, and only a release build is ever signed.
+
 `build.sh` copies archiso's `releng` profile, adds the overlay in
 `iso/profile`, builds the `simurvan` package (`packaging/build-packages.sh`;
 what it installs and where: `packaging/stage.sh`, from `system/`) and adds

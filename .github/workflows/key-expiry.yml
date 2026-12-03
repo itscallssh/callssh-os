@@ -17,6 +17,10 @@ on:
       - packaging/repo.conf
   workflow_dispatch:
 
+concurrency:
+  group: key-expiry-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

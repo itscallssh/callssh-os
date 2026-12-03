@@ -223,7 +223,7 @@ if [[ -n ${DRIVER[$mode]:-} ]]; then
     # Mesa's renderer on the card, opened as Hyprland opens it (GBM, EGL,
     # OpenGL ES): Hyprland's own log does not name it.
     card=$(grep -m1 -oP '^gpu\t\Kcard[0-9]+' <<<"$m")
-    r=$(python3 /root/e2e/gl_renderer.py "/dev/dri/${card:-card0}" 2>&1)
+    r=$(python3 /root/e2e/gl_renderer.py "/dev/dri/${card:-card0}" 2>/dev/null)
     say "RENDERER $mode: $r on /dev/dri/${card:-card0}; GPU: $(gpu_line)"
     finish
 fi
@@ -347,7 +347,7 @@ if [[ $mode == vmware ]]; then
     shot desktop-client-env
     d=$(doctor_graphics)
     grep -q '^\[ ok \] graphics .*apps draw in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
-    r=$(LIBGL_ALWAYS_SOFTWARE=1 python3 /root/e2e/gl_renderer.py /dev/dri/card0 2>&1)
+    r=$(LIBGL_ALWAYS_SOFTWARE=1 python3 /root/e2e/gl_renderer.py /dev/dri/card0 2>/dev/null)
     say "RENDERER vmware: the apps in software: Mesa with LIBGL_ALWAYS_SOFTWARE gives $r; Qt Quick's software backend; GTK's cairo"
     finish
 fi

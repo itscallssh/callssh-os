@@ -127,3 +127,22 @@ tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e                 # every 
 tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware qxl-vga  # some
 ```
 
+
+## One job alone, by hand
+
+`ISO E2E` can run one test job (and for `gpu`, some of its cases) on a
+branch, with the ISO of an earlier run when nothing that goes into it
+changed:
+
+```sh
+gh workflow run iso-e2e.yml --ref BRANCH -f only=gpu -f gpu_cases=qxl-vga -f compression=fast
+```
+
+`only` is `all`, `install`, `gpu`, `live`, `dualboot` or `migrate`; the
+others are skipped. The job `ISO inputs` keys the ISO by
+`tests/ci/iso-inputs.sh`: a hash of every committed file but `tests/` and
+`.github/`, the main commit the tree is built on, and the compression. When
+a kept ISO (3 days) has the same key, the build is skipped and that ISO is
+downloaded from its run; otherwise it is built. `compression=fast` matches
+the ISO a pull request's run built. A pull request's own run is always
+whole and builds its ISO, and it is the run that decides a merge.

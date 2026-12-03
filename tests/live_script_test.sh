@@ -30,7 +30,12 @@ mkdir -p "$work/bin" "$work/dev"
 # line, consumed in order; 0 writes a script that prints RAN).
 cat >"$work/bin/systemctl" <<'S'
 #!/usr/bin/env bash
-[[ ! -e $WORK/offline ]]
+# `systemctl start network-online.target` returns once the network is
+# online; offline, it never returns (the script's own limit stops it).
+[[ $* == "start network-online.target" ]] || exit 1
+echo started >>"$WORK/online-started"
+[[ -e $WORK/offline ]] && sleep 30
+exit 0
 S
 cat >"$work/bin/curl" <<'S'
 #!/usr/bin/env bash
@@ -79,6 +84,7 @@ check "…each failed try logged with curl's status and message" has "$work/out"
 check "…and the network's state" has "$work/out" "addresses: ens3 UP 10.0.2.15/24"
 check "…the second too" has "$work/out" "try 2 of 5 failed: curl 7"
 check "…then the script runs" has "$work/out" "RAN"
+check "…after network-online.target was started (nothing else pulls it in)" test -s "$work/online-started"
 check "…its log is on the serial console as well" has "$work/dev/ttyS0" "try 1 of 5 failed: curl 7"
 check "…which says it runs it" has "$work/dev/ttyS0" "running $U"
 
@@ -130,7 +136,7 @@ if command -v curl >/dev/null && command -v python3 >/dev/null; then
     rm -f -- "$work/startup"
     WORK=$work PATH=$work/bin-real:$PATH SIMURVAN_CMDLINE=$work/cmdline SIMURVAN_DEV=$work/dev \
         SIMURVAN_SCRIPT_DEST=$work/startup SIMURVAN_SCRIPT_TRIES=20 SIMURVAN_SCRIPT_PAUSE=0.5 \
-        SIMURVAN_ONLINE_WAIT=0 bash -c 'systemctl() { return 0; }; export -f systemctl; bash "$0"' "$AS" >"$work/out" 2>&1
+        SIMURVAN_ONLINE_WAIT=0 bash "$AS" >"$work/out" 2>&1
     check "real curl, a server that starts late: refused tries logged" has "$work/out" "failed: curl 7"
     check "…then the script ran" has "$work/out" "REAL-RAN"
     kill "$http_pid" 2>/dev/null

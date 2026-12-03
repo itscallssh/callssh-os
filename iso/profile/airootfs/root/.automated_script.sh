@@ -2,12 +2,13 @@
 # The script= boot parameter: fetch that script (a URL or a path) and run
 # it, once, on the first console. Simurvan's own (it replaces the releng
 # profile's file of this name), for one reason: a download must not fail
-# in silence. releng's version waits for network-online.target, tries
-# curl once with -s (a link with no address yet is "couldn't connect",
-# which curl's own --retry does not retry), and on failure runs nothing
-# and says nothing; network-online.target is also reached when
-# systemd-networkd-wait-online gives up after 120 s. An E2E boot then sat
-# at its prompt from 138 s with no request in the server's log.
+# in silence. releng's version runs curl in a transient unit after
+# network-online.target with -s: a refused connection is retried, but a
+# link with no address yet ("couldn't connect", network unreachable) is
+# not, and on failure it runs nothing and says nothing. That target is
+# also reached when systemd-networkd-wait-online gives up after 120 s. An
+# E2E boot then sat at its prompt from 138 s with no request in the
+# server's log.
 #
 # Here every try is logged, a network that is not up yet is waited for
 # within a bound, an HTTP error is reported at once, and a script that
@@ -70,14 +71,16 @@ net_state() {
 }
 
 download() {
-    local url=$1 n rc err waited=0
-    if ! systemctl --quiet is-active network-online.target 2>/dev/null; then
+    local url=$1 n rc err
+    # Nothing else in the live system pulls network-online.target in, so
+    # it is started here (as releng's transient unit does with Wants=):
+    # that waits for systemd-networkd-wait-online, which ends when a link
+    # is online or after its own 120 s. Bounded here too.
+    if ((online_wait > 0)); then
         log "waiting for the network (network-online.target, at most ${online_wait} s)"
-        until systemctl --quiet is-active network-online.target 2>/dev/null; do
-            ((waited >= online_wait)) && { log "the network is not online after ${online_wait} s; trying anyway ($(net_state))"; break; }
-            sleep 1
-            waited=$((waited + 1))
-        done
+        if ! timeout "$online_wait" systemctl start network-online.target 2>/dev/null; then
+            log "the network is not online after ${online_wait} s; trying anyway ($(net_state))"
+        fi
     fi
     log "downloading $url"
     for ((n = 1; n <= tries; n++)); do

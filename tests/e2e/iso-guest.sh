@@ -491,8 +491,9 @@ desktop_actions() {
         fail "a focused window on workspace 1" "active '$addr': $(as_saman hyprctl -j activewindow 2>&1 | head -c 600)"
     fi
     # An app's file chooser through the portal (xdg-desktop-portal and its
-    # GTK back end): the dialog maps, Escape cancels it, the portal answers
-    # the app (Response 1). The asking app stays on the bus meanwhile.
+    # GTK back end): the dialog maps, Escape closes it, the portal answers
+    # the app that no file was chosen. The asking app stays on the bus
+    # meanwhile.
     install -m755 /root/e2e/portal_chooser.py /tmp/e2e-portal_chooser.py
     rm -f /tmp/e2e-portal.out
     as_saman python3 /tmp/e2e-portal_chooser.py 60 >/tmp/e2e-portal.out 2>&1 &
@@ -505,8 +506,12 @@ desktop_actions() {
         answered() { grep -q '^response \|^no response' /tmp/e2e-portal.out 2>/dev/null; }
         wait_until 30 answered
         code=$(sed -n 's/^response //p' /tmp/e2e-portal.out)
-        [[ $code == 1 ]] && ! has_chooser &&
-            pass "a portal file chooser answered: its dialog was mapped (xdg-desktop-portal-gtk), Escape closed it, the app got Response 1 (cancelled)" ||
+        # Escape closes the dialog without a choice: Response 2 from
+        # xdg-desktop-portal-gtk (its dialog's delete event; run
+        # 47098594508), 1 from a back end that cancels; 0 would mean a
+        # file was chosen.
+        [[ $code == 1 || $code == 2 ]] && ! has_chooser &&
+            pass "a portal file chooser answered: its dialog was mapped (xdg-desktop-portal-gtk), Escape closed it, the app got Response $code (no file chosen)" ||
             fail "portal file chooser answers" "$(cat /tmp/e2e-portal.out); dialog still mapped: $(window xdg-desktop-portal-gtk)"
     else
         fail "portal file chooser" "$(cat /tmp/e2e-portal.out 2>&1); $(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, mapped}]' 2>&1); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i portal | tail -n 15)"

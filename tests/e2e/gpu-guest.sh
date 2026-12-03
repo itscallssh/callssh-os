@@ -15,7 +15,7 @@
 #               its driver, no quirk; the greeter draws with the GPU path,
 #               its watchdog quiet; the password logs in; the shell's
 #               layers are up, its watchdog quiet; doctor says drawn with
-#               the GPU; Hyprland's renderer is reported (RENDERER)
+#               the GPU; Mesa's renderer on the card is reported (RENDERER)
 #   vmware 1    on QEMU's VMware SVGA: the device is there and Linux's
 #               vmwgfx refuses it (QEMU's device has no pitchlock), leaving
 #               no DRM device; the machine layer claims no vmwgfx quirk
@@ -161,9 +161,12 @@ gpu_line() { /usr/share/simurvan/bin/client-env --gpu; }
 doctor_graphics() { "$@" simurvan doctor 2>&1 | grep -A1 -E '^\[(.ok.|warn|FAIL)\] graphics '; }
 
 # The GPU matrix (gpu-x86_64.sh): each of QEMU's display devices and the
-# driver Linux binds to it.
-declare -A DRIVER=([std]=bochs-drm [bochs-display]=bochs-drm [virtio-vga]=virtio_gpu
-    [virtio-gpu-pci]=virtio_gpu [qxl-vga]=qxl)
+# driver the machine layer names for it: the driver of the card's PCI
+# function. A virtio GPU's function is bound by virtio-pci; virtio_gpu
+# drives the virtio device under it (checked apart below). Run
+# 47098594508: machine.txt "gpu card1 virtio-pci 0x1af4".
+declare -A DRIVER=([std]=bochs-drm [bochs-display]=bochs-drm [virtio-vga]=virtio-pci
+    [virtio-gpu-pci]=virtio-pci [qxl-vga]=qxl)
 mode=$(cat "$STATE/mode" 2>/dev/null)
 [[ $mode == vmware || $mode == watchdog || -n ${DRIVER[$mode]:-} ]] ||
     { fail "case" "'$mode': gpu-e2e-prep found no simurvan.e2e.case"; finish; }
@@ -178,11 +181,6 @@ say "$mode, stage $stage; GPU: $(gpu_line)"
 # up and its watchdog quiet; doctor says drawn with the GPU. The runner
 # judges both screens by their pixels. QEMU's devices have no 3D here, so
 # Mesa draws with llvmpipe: also the machine without a GPU.
-hypr_log() { # saman's Hyprland's log
-    local sig
-    sig=$(find "$urun/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2)
-    cat "$urun/hypr/$sig/hyprland.log" 2>/dev/null
-}
 if [[ -n ${DRIVER[$mode]:-} ]]; then
     want=${DRIVER[$mode]}
     m=$(cat /etc/simurvan/machine.txt 2>&1)
@@ -190,6 +188,11 @@ if [[ -n ${DRIVER[$mode]:-} ]]; then
         grep -q '^# Nothing needed' /etc/simurvan/client.env && ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
         pass "the machine layer: $(grep -E '^(gpu|screen)' <<<"$m" | cut -f1-4 | tr '\t\n' '  ')(driver $want); no quirk, client.env needs nothing" ||
         fail "machine layer ($want)" "$m; $(cat /etc/simurvan/client.env /etc/simurvan/env.lua 2>&1)"
+    if [[ $want == virtio-pci ]]; then
+        v=$(find /sys/bus/virtio/drivers/virtio_gpu -maxdepth 1 -name 'virtio*' -printf '%f ' 2>/dev/null)
+        [[ -n $v ]] && pass "virtio_gpu drives the GPU's virtio device ($v)" ||
+            fail "virtio_gpu bound" "$(find /sys/bus/virtio/drivers -maxdepth 2 -printf '%P ' 2>&1)"
+    fi
     if wait_for 90 greeter_seen; then
         pass "the greeter's layer is on the screen ($(jline simurvan-greeter 'is on the screen'))"
     else
@@ -217,12 +220,11 @@ if [[ -n ${DRIVER[$mode]:-} ]]; then
     shot "desktop-$mode"
     d=$(doctor_graphics)
     grep -q '^\[ ok \] graphics  *drawn with the GPU' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
-    log=$(hypr_log)
-    r=$(grep -m1 -oE '(GL_RENDERER|Renderer)[:=] .*' <<<"$log")
-    [[ -n $r ]] || r=$(grep -m1 -oE 'llvmpipe[^"]*' <<<"$log")
-    [[ -n $r ]] || r="not named in Hyprland's log"
-    { echo "--- saman's Hyprland log (GL)"; grep -iE 'renderer|vendor|GL_|EGL|llvmpipe|virgl|backend' <<<"$log" | head -n 40; } >>"$STATE/log"
-    say "RENDERER $mode: $r; GPU: $(gpu_line)"
+    # Mesa's renderer on the card, opened as Hyprland opens it (GBM, EGL,
+    # OpenGL ES): Hyprland's own log does not name it.
+    card=$(grep -m1 -oP '^gpu\t\Kcard[0-9]+' <<<"$m")
+    r=$(python3 /root/e2e/gl_renderer.py "/dev/dri/${card:-card0}" 2>&1)
+    say "RENDERER $mode: $r on /dev/dri/${card:-card0}; GPU: $(gpu_line)"
     finish
 fi
 
@@ -345,9 +347,8 @@ if [[ $mode == vmware ]]; then
     shot desktop-client-env
     d=$(doctor_graphics)
     grep -q '^\[ ok \] graphics .*apps draw in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
-    r=$(grep -m1 -oE '(GL_RENDERER|Renderer)[:=] .*' <<<"$(hypr_log)")
-    [[ -n $r ]] || r="not named in Hyprland's log"
-    say "RENDERER vmware: the apps in software (LIBGL_ALWAYS_SOFTWARE: Mesa's software rasterizer; Qt Quick's software backend; GTK's cairo); boot 2's Hyprland on the standard VGA: $r"
+    r=$(LIBGL_ALWAYS_SOFTWARE=1 python3 /root/e2e/gl_renderer.py /dev/dri/card0 2>&1)
+    say "RENDERER vmware: the apps in software: Mesa with LIBGL_ALWAYS_SOFTWARE gives $r; Qt Quick's software backend; GTK's cairo"
     finish
 fi
 

@@ -43,7 +43,8 @@
 #
 #   tests/e2e/gpu-x86_64.sh ISO WORK_DIR [CASE...]   (default: every case)
 #
-# Needs qemu-system-x86 ovmf libarchive-tools util-linux python3, and
+# Needs qemu-system-x86 ovmf libarchive-tools util-linux python3 (and, on
+# Debian and Ubuntu, qemu-system-modules-spice for qxl-vga), and
 # /dev/kvm. The disks are files in WORK_DIR.
 
 set -Eeuo pipefail
@@ -97,6 +98,7 @@ mkdir -p -- "$WORK/www/shots" "$WORK/iso" "$WORK/shots"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
 install -m755 "$HERE/gpu-live.sh" "$WORK/www/live.sh"
 install -m755 "$HERE/gpu-guest.sh" "$WORK/www/gpu-guest.sh"
+install -m755 "$HERE/gl_renderer.py" "$WORK/www/gl_renderer.py"
 install -m644 "$HERE/gpu-e2e.service" "$WORK/www/gpu-e2e.service"
 install -m644 "$HERE/gpu-e2e-prep.service" "$WORK/www/gpu-e2e-prep.service"
 cat >"$WORK/www/answers" <<ANS

@@ -79,7 +79,8 @@ both mapped in `hyprctl -j clients`; Super+Shift+2 moves the focused
 window to workspace 2 and Super+Shift+1 back; an app (`portal_chooser.py`,
 which stays on the bus) asks the portal for a file chooser, its dialog
 (`xdg-desktop-portal-gtk`) maps, Escape closes it and the app gets the
-portal's answer, Response 1. A screen that fails is in the artifact
+portal's answer that nothing was chosen (Response 2 from the GTK back end,
+1 from one that cancels). A screen that fails is in the artifact
 `iso-e2e-screens`.
 
 ```sh
@@ -110,7 +111,7 @@ it drew, with which renderer, in how many seconds.
 | `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification naming the GPU, then says software drew nothing either; doctor |
 | `vmware` | boot 1 on `-device vmware-svga`: the device is on the PCI bus, vmwgfx refuses it (below) and no DRM device is left; the machine layer claims no vmwgfx quirk; the greeter's Hyprland cannot start and the text login takes tty1 with its journal line (the screen is taken and described, not judged: it is black). Boot 2 on the standard VGA with the software set in a `client.env` of the person's own: kept by `machine detect`; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it; the desktop with Nautilus open passes `check_desktop.py` |
 
-| `std`, `virtio-vga`, `virtio-gpu-pci`, `qxl-vga`, `bochs-display` | the GPU matrix: one boot on that QEMU display device (`-vga std`, else `-vga none -device NAME`), 200 s at most. The machine layer names the driver Linux bound (`bochs-drm`, `virtio_gpu`, `qxl`) and claims no quirk, `client.env` needs nothing; the greeter's layer is up with no software set and its watchdog quiet; its screen passes `check_greeter.py`; the password logs in; the island and the rail are up, the shell's watchdog quiet, and the desktop's screen passes `check_desktop.py`; doctor says drawn with the GPU; Hyprland's GL renderer is reported. QEMU gives these devices no 3D, so Mesa draws with llvmpipe: this is also the machine without a GPU |
+| `std`, `virtio-vga`, `virtio-gpu-pci`, `qxl-vga`, `bochs-display` | the GPU matrix: one boot on that QEMU display device (`-vga std`, else `-vga none -device NAME`), 200 s at most. The machine layer names the driver of the card's PCI function (`bochs-drm`, `qxl`; `virtio-pci` for the virtio GPUs, whose virtio device `virtio_gpu` drives, checked apart) and claims no quirk, `client.env` needs nothing; the greeter's layer is up with no software set and its watchdog quiet; its screen passes `check_greeter.py`; the password logs in; the island and the rail are up, the shell's watchdog quiet, and the desktop's screen passes `check_desktop.py`; doctor says drawn with the GPU; Mesa's renderer on the card is reported (`gl_renderer.py`: GBM, EGL and OpenGL ES on the card, as Hyprland opens it). The job installs `qemu-system-modules-spice`: on Ubuntu QEMU's `qxl-vga` is in that module package. QEMU gives these devices no 3D, so Mesa draws with llvmpipe: this is also the machine without a GPU |
 
 QEMU's VMware SVGA cannot show vmwgfx at work: the device has no
 pitchlock, so Linux's vmwgfx refuses it ("Hardware has no pitchlock",

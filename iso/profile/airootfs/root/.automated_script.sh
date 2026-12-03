@@ -21,6 +21,8 @@
 #   SIMURVAN_SCRIPT_TRIES download tries (20), SIMURVAN_SCRIPT_PAUSE s between (3)
 #   SIMURVAN_ONLINE_WAIT  s to wait for network-online.target (150)
 #   SIMURVAN_DEV          where the consoles' device files are (/dev)
+#   SIMURVAN_SERIAL_RETRIES, SIMURVAN_SERIAL_PAUSE  a cut-off serial
+#                         line is written again (5 times, 0.2 s apart)
 
 set -u
 
@@ -30,6 +32,8 @@ tries=${SIMURVAN_SCRIPT_TRIES:-20}
 pause=${SIMURVAN_SCRIPT_PAUSE:-3}
 online_wait=${SIMURVAN_ONLINE_WAIT:-150}
 devdir=${SIMURVAN_DEV:-/dev}
+serial_retries=${SIMURVAN_SERIAL_RETRIES:-5}
+serial_pause=${SIMURVAN_SERIAL_PAUSE:-0.2}
 
 # The value of script= on the kernel's command line (the last one wins,
 # as with other parameters).
@@ -53,13 +57,30 @@ serial_consoles() {
     done
 }
 
+# One line to one serial console. A write can be cut off: when
+# serial-getty@ttyS0 starts, systemd hangs the tty up (TTYVHangup=) and
+# every descriptor open on it fails mid-write, so a line comes out
+# half-written and the rest is lost (seen in an E2E: "simurvan script="
+# then the next line). A failed write is made again on a fresh open,
+# on its own line, a bounded number of times.
+serial_put() {
+    local dev=$1 line=$2 n
+    printf '%s\r\n' "$line" >>"$dev" 2>/dev/null && return 0
+    for ((n = 1; n <= serial_retries; n++)); do
+        sleep "$serial_pause"
+        printf '\r\n%s\r\n' "$line" >>"$dev" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 log() {
     local line dev
     line="simurvan script=: $*"
     printf '%s\n' "$line"
     while read -r dev; do
-        [[ -n $dev && -w $dev ]] && printf '%s\r\n' "$line" >>"$dev" 2>/dev/null
+        [[ -n $dev && -w $dev ]] && serial_put "$dev" "$line"
     done < <(serial_consoles)
+    return 0
 }
 
 # What the network looks like, for a failed try's log.

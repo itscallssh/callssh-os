@@ -226,6 +226,8 @@ expect 0 "the release workflow builds release explicitly" grep -qE '^ +SIMURVAN_
 expect 1 "the release workflow never builds fast" grep -qE 'SIMURVAN_ISO_COMPRESSION[:=].*fast' .github/workflows/iso.yml
 expect 0 "the ISO E2E builds fast only for a pull request" \
     grep -qF "SIMURVAN_ISO_COMPRESSION: \${{ github.event_name == 'pull_request' && 'fast' || 'release' }}" .github/workflows/iso-e2e.yml
+expect 0 "and nothing else in it sets the compression (a run by hand builds release)" \
+    test "$(grep -cE 'SIMURVAN_ISO_COMPRESSION[:=]' .github/workflows/iso-e2e.yml)" = 1
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

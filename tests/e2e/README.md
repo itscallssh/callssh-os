@@ -135,7 +135,7 @@ branch, with the ISO of an earlier run when nothing that goes into it
 changed:
 
 ```sh
-gh workflow run iso-e2e.yml --ref BRANCH -f only=gpu -f gpu_cases=qxl-vga -f compression=fast
+gh workflow run iso-e2e.yml --ref BRANCH -f only=gpu -f gpu_cases=qxl-vga
 ```
 
 `only` is `all`, `install`, `gpu`, `live`, `dualboot` or `migrate`; the
@@ -143,6 +143,7 @@ others are skipped. The job `ISO inputs` keys the ISO by
 `tests/ci/iso-inputs.sh`: a hash of every committed file but `tests/` and
 `.github/`, the main commit the tree is built on, and the compression. When
 a kept ISO (3 days) has the same key, the build is skipped and that ISO is
-downloaded from its run; otherwise it is built. `compression=fast` matches
-the ISO a pull request's run built. A pull request's own run is always
+downloaded from its run: first the fast one a pull request's run built,
+then a release one. A run by hand never builds fast (ADR 0037, guarded by
+`tests/iso_test.sh`): with nothing to reuse it builds the release ISO. A pull request's own run is always
 whole and builds its ISO, and it is the run that decides a merge.

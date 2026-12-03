@@ -26,11 +26,6 @@ on:
         description: "gpu job: the cases, space-separated (empty: every case), e.g. qxl-vga"
         type: string
         default: ""
-      compression:
-        description: "The ISO's compression: release (as main and releases build it) or fast (as a pull request builds it, so its ISO can be reused)"
-        type: choice
-        options: [release, fast]
-        default: release
   # Every merge to main, with the release compression: the ISO a release
   # would ship is tested end to end too (ADR 0037).
   push:
@@ -85,9 +80,11 @@ jobs:
     # main commit the tree is built on (git merge-base with main: the
     # simurvan in the ISO counts commits and must not look older than the
     # one main published, iso-guest.sh), and the compression. A run by hand
-    # whose key matches an earlier run's ISO, still kept, reuses that ISO
-    # and skips the build; nothing else reuses one. The ISO's own simurvan
-    # then carries the earlier commit's pkgver.
+    # whose tree matches an earlier run's ISO, still kept, reuses that ISO
+    # and skips the build: the fast one a pull request built, else a
+    # release one. A run by hand never builds fast (ADR 0037): with no ISO
+    # to reuse it builds the release one. Nothing else reuses an ISO. The
+    # reused ISO's own simurvan carries the earlier commit's pkgver.
     name: ISO inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -97,8 +94,6 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
       reuse_run: ${{ steps.find.outputs.run }}
-    env:
-      COMPRESSION: ${{ github.event_name == 'pull_request' && 'fast' || (github.event_name == 'workflow_dispatch' && inputs.compression) || 'release' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,24 +102,26 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref != 'refs/heads/main'
         run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit origin/main
       - id: key
-        run: bash tests/ci/iso-inputs.sh "$COMPRESSION" >>"$GITHUB_OUTPUT"
+        run: bash tests/ci/iso-inputs.sh release >>"$GITHUB_OUTPUT"
       - id: find
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.key.outputs.key }}
         shell: bash
         run: |
           set -euo pipefail
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=iso-inputs-$KEY&per_page=20" \
-            --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
-          if [[ -n $run ]] && [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=iso-under-test" \
-              --jq '[.artifacts[] | select(.expired | not)] | length') == 1 ]]; then
-            echo "Reusing the ISO of run $run (inputs $KEY)" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "run=$run" >>"$GITHUB_OUTPUT"
-          else
-            echo "No kept ISO for inputs $KEY: building one" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          for c in fast release; do
+            key=$(bash tests/ci/iso-inputs.sh "$c" | sed 's/^key=//')
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=iso-inputs-$key&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            if [[ -n $run ]] && [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=iso-under-test" \
+                --jq '[.artifacts[] | select(.expired | not)] | length') == 1 ]]; then
+              echo "Reusing the $c ISO of run $run (inputs $key)" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "run=$run" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No kept ISO for these inputs: building the release one" | tee -a "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build the ISO
@@ -138,7 +135,7 @@ jobs:
     env:
       # ADR 0037: fast only for a pull request; main and a run by hand build
       # what a release builds. iso/build.sh refuses fast on a tag or signed.
-      SIMURVAN_ISO_COMPRESSION: ${{ github.event_name == 'pull_request' && 'fast' || (github.event_name == 'workflow_dispatch' && inputs.compression) || 'release' }}
+      SIMURVAN_ISO_COMPRESSION: ${{ github.event_name == 'pull_request' && 'fast' || 'release' }}
     outputs:
       iso_bytes: ${{ steps.iso.outputs.bytes }}
       compression: ${{ steps.iso.outputs.compression }}

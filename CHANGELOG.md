@@ -5,6 +5,13 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0036, amendment of 2026-12-04)
+- The desktop shell no longer waits 25 s after the login before its island and rail show (25 to 29 s from the login in every run; the rest of that time measured 2.5 s). Its first use of Quickshell's PowerProfiles asked power-profiles-daemon for its interface synchronously, while loading the whole shell, and a daemon not up yet (its unit starts after `multi-user.target`) held that call for D-Bus's 25 s timeout with no island and no rail on the screen. Shown by the ISO E2E (run 47198054034): 25.4 s in one `Introspect` to `org.freedesktop.UPower.PowerProfiles`, no CPU used. The shell now follows the profile live only once the daemon has answered the status process, and takes it from the status process until then.
+
+### Added (ADR 0037, amendment of 2026-12-04)
+- Budgets in the ISO E2E speed summary, like `LIVE_INITRAMFS_BUDGET`: the installer's own count of an install (150 s; 65 to 134 s measured) and boot 1's login to the shell's layers (6000 ms). Over a budget, the Speed summary job fails naming the measure; `tests/speed_summary_test.sh` covers on, over and not measured.
+- The ISO E2E keeps the journal from the login to the shell's layers, systemd-analyze --user blame, and the shell's log with times, in the run's guest log.
+
 ### Added (ADR 0036, amendment of 2026-12-03)
 - The ISO E2E install job uses the desktop by its keys on boot 1, each result read back from Hyprland (`hyprctl -j clients`, `activewindow`, `activeworkspace`, `workspaces`, `layers`): foot and Nautilus map on workspace 1; Super+T floats the focused window and tiles it again; Super+Shift+2, Super+1, Super+2 and Super+Shift+1 move it and show each workspace with the right window focused; Super+Space opens the launcher and Escape closes it; the portal's file chooser maps floating and answers; Super+Q closes both windows. A failed step takes the screen as it was (`shots/desktop-fail-N.png`) and logs Hyprland's view of it, published with the run's logs and on its `e2e/iso-<run>` branch.
 - The time from the login to the shell's layers on boot 1 is measured (logind's session start to the island and the rail in `hyprctl layers`, every 0.2 s) and shown in the run's speed summary.

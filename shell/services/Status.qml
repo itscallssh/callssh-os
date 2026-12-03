@@ -10,10 +10,11 @@ import Quickshell.Services.UPower
 //
 // Reading: Wi-Fi and the power profile come live from D-Bus through
 // Quickshell (Quickshell.Networking, PowerProfiles), so they change the
-// moment the machine does and cost nothing while idle. Battery, brightness
-// and night light come from `simurvan status --watch` (Rust), which only
-// reads files on its fast tick; its Wi-Fi and profile values are a fallback
-// for when the D-Bus services are missing.
+// moment the machine does and cost nothing while idle; the profile once
+// power-profiles-daemon has answered the status process (below). Battery,
+// brightness and night light come from `simurvan status --watch` (Rust),
+// which only reads files on its fast tick; its Wi-Fi and profile values are
+// a fallback for when the D-Bus services are missing or not up yet.
 //
 // Acting: every action goes through `simurvan`, never through a shell
 // string, so names and passwords cannot be misread as commands.
@@ -63,9 +64,16 @@ Singleton {
     }
 
     // power-profiles-daemon tells us about every change, including ones made
-    // outside the shell (powerprofilesctl, another app).
+    // outside the shell (powerprofilesctl, another app). Only once the daemon
+    // answers, which the status process shows by reading a profile from it:
+    // the first use of Quickshell's PowerProfiles asks the daemon for its
+    // interface synchronously, on the thread that loads the whole shell, and
+    // a daemon not up yet (its unit starts after multi-user.target) holds that
+    // call for D-Bus's 25 s timeout, with no island and no rail on the screen
+    // meanwhile (ADR 0036, amendment of 2026-12-04).
+    property bool profileDaemon: false
     Connections {
-        target: PowerProfiles
+        target: root.profileDaemon ? PowerProfiles : null
         function onProfileChanged() {
             switch (PowerProfiles.profile) {
             case PowerProfile.PowerSaver: root.powerProfile = "power-saver"; break;
@@ -84,6 +92,7 @@ Singleton {
         root.battery = s.battery;
         root.brightness = s.brightness;
         if (!root.profileLive) root.powerProfile = s.power_profile;
+        if (s.power_profile) root.profileDaemon = true;
         root.dnd = s.dnd;
         root.nightLight = s.night_light === true;
         // hyprsunset starts neutral at login: put night light back on.

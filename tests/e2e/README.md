@@ -75,7 +75,9 @@ screendump when the guest asks): `greeter` before the password
 `desktop-apps` with two windows open (`check_desktop.py`). The time from
 the login (logind's session of saman) to the shell's island and rail in
 `hyprctl layers`, asked every 0.2 s, is logged (`E2E-TIME
-login-to-shell-layers`) and shown in the run's speed summary. After the
+login-to-shell-layers`), shown in the run's speed summary and held to
+its budget there (ADR 0037, amendment of 2026-12-04), with the journal of
+that window and the shell's log with times in the guest's log. After the
 boot is judged clean, the desktop is used as a person would, by its keys
 on the German keyboard chosen at install, each result read back from
 Hyprland (`hyprctl -j clients`, `activewindow`, `activeworkspace`,

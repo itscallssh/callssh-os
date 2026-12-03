@@ -8,21 +8,28 @@
 Gap P1-7 measured both initramfs images Simurvan boots.
 
 **The live ISO's.** archiso's releng profile builds it with network boot
-(`archiso_pxe_*`), mkinitcpio's `filesystems` and `kms` hooks and xz:
-88,058,992 bytes (84.0 MiB). Of that, 40 MiB are kernel modules (15 MiB of
-them network drivers for booting over a network, 4.2 MiB NIC firmware),
-18.6 MiB Intel microcode in the uncompressed early archive, and the xz
-main archive takes about 1.0 s to unpack in the kernel. For reference,
-omarchy-iso 4.5.0's live initramfs is 99,068,397 bytes, zstd, about
-0.09 s to unpack. Simurvan's goal is to be clearly smaller and faster than
-both, and to show it with numbers from its own E2E.
+(`archiso_pxe_*`), mkinitcpio's `block` and `filesystems` hooks and xz:
+88,058,992 bytes (84.0 MiB). mkinitcpio puts files that are already
+compressed (modules, firmware) and CPU microcode in an uncompressed early
+archive: 66.0 MB there, 40.2 MiB of it modules (15.0 MiB network drivers,
+7.8 MiB file systems), 18.6 MiB microcode and 4.2 MiB NIC firmware. The xz
+main archive (21.7 MB) unpacks to 79.5 MB, with curl, OpenSSL's TLS
+stack, Kerberos, NFS and NBD tools for network boot and every mount
+helper (bcachefs alone 8.9 MiB). Unpacked, 145.5 MB. In a 512 MiB VM the
+kernel took 1.27 s to unpack it. For reference, omarchy-iso 4.5.0's live
+initramfs is 99,068,397 bytes, zstd, 149 MB unpacked. Simurvan's goal is
+to be clearly smaller and faster than both, and to show it with numbers
+from its own E2E.
 
 Size is not only speed. Limine needs one free block of memory as large as
 the initramfs. Firmware with a fragmented memory map (seen on machines
 with little memory and on some laptops) cannot hand over such a block;
 the kernel then starts without an initramfs and panics, which looks like
-a bad USB stick. Low memory under OVMF reproduces this independently of
-any one firmware.
+a bad USB stick. And while the kernel unpacks, the image and its unpacked
+files are both in memory: with 384 MiB, releng's image ended in
+"Initramfs unpacking failed: write error" and a rescue shell (run
+46990627685). Low memory under OVMF reproduces both independently of any
+one firmware.
 
 **The installed system's.** mkinitcpio 42.2's preset builds only the
 autodetected image. The installer adds Limine's fallback entry only when a
@@ -51,9 +58,9 @@ GPU's firmware: most of the image, for hardware the machine does not have.
      devices). Their drivers depend on their cards' Ethernet drivers, so
      `block` alone brought Ethernet drivers and NIC firmware back (run
      46999167204: cnic, cxgb3).
-   - No `kms` hook: the boot screen draws on the firmware's framebuffer
-     through the kernel's built-in simpledrm; the GPU's own driver loads
-     from the live root.
+   - No `kms` hook, as in releng: the boot screen draws on the firmware's
+     framebuffer through the kernel's built-in simpledrm; the GPU's own
+     driver loads from the live root.
    - zstd `-19`, modules kept compressed one by one: zstd unpacks several
      times faster than xz, and decompressed modules would take several
      times the memory on a small machine.
@@ -112,12 +119,30 @@ install E2E (`tests/e2e/iso-guest.sh` prints the fallback size):
 
 | Image | Measured | Budget |
 | --- | --- | --- |
-| Live initramfs | MEASURED_LIVE | `LIVE_INITRAMFS_BUDGET` = LIVE_BUDGET |
-| Fallback image (QEMU, bochs) | MEASURED_FALLBACK | `FALLBACK_BUDGET` = FALLBACK_BUDGET_VALUE |
+| Live initramfs | 50,177,215 bytes (47.9 MiB), 88,105,331 unpacked (run 47002518049) | `LIVE_INITRAMFS_BUDGET` = 56 MiB, `LIVE_UNPACKED_BUDGET` = 96 MiB |
+| Fallback image (QEMU, bochs) | 69,035,660 bytes (65.8 MiB), 976 modules (run 47002518049) | `FALLBACK_BUDGET` = 80 MiB |
+
+Each budget is the measured size with room for what later kernels and
+microcode add (about 8 MiB, 17%, for the live image; 14 MiB, 21%, for
+the fallback image, which carries the full module set of every storage
+and input driver). A change that crosses one adds something the image
+does not need, or moves the budget here with its reason. The fallback
+budget is also the room the `fallback` fact and doctor's forecast count
+on the EFI partition, so it stays close to what the image takes.
 
 ## Consequences
 
-- The live image is BEFORE_AFTER, and its unpack time UNPACK_TIMES.
+- The live image is 50,177,215 bytes instead of releng's 88,058,992 (43%
+  smaller, about half of omarchy-iso 4.5.0's 99,068,397), and 88.1 MB
+  unpacked instead of 145.5 MB (omarchy-iso: 149 MB). Its main archive
+  unpacks in 0.104 s instead of 1.05 s on the same host (omarchy-iso:
+  0.123 s). In the 512 MiB VM the kernel unpacks it in 0.12 s instead of
+  1.27 s, and /init starts 1.15 s after the kernel instead of 2.06 s; the
+  installer answers at 512 MiB after 43 s (46 s before) and at 768 MiB
+  after 41 s (45 s). At 384 MiB the ISO now reaches its installer (46 s),
+  where releng's image ended in "Initramfs unpacking failed: write error".
+  Runs 46990627685 (before) and 47002518049 (after); Simurvan's boot
+  screen was on screen at 384, 512 and 768 MiB.
 - A legacy BIOS boot of the ISO has no GPU driver before the live root;
   the boot screen there depends on the framebuffer the loader set. UEFI,
   which Simurvan's Limine requires to install, is what the E2E proves.

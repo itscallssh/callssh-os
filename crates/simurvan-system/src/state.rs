@@ -77,8 +77,10 @@ fallback_options=(-S autodetect,kms -A simurvan-kms)
 
 /// What a fallback image may take on the EFI partition (ADR 0035): the size
 /// the install E2E holds it to, and the room the `fallback` fact wants free
-/// before it builds one.
-pub const FALLBACK_BUDGET: u64 = 160 << 20;
+/// before it builds one. Measured at 69,035,660 bytes (65.8 MiB, QEMU with
+/// bochs, run 47002518049); the rest is room for the modules and firmware
+/// later kernels add, as the live image's budget has.
+pub const FALLBACK_BUDGET: u64 = 80 << 20;
 
 /// How [`converge`] builds the fallback image alone, with the options of
 /// [`FALLBACK_PRESET`]'s `fallback` entry. Not `mkinitcpio -p linux`: that

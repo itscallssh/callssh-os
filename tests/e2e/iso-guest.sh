@@ -432,7 +432,7 @@ when: $(journalctl -b -o short-monotonic --no-pager -q -u systemd-vconsole-setup
 # this machine's GPU driver (QEMU's standard VGA: bochs) and no other GPU's
 # driver or firmware, and stays within its budget (FALLBACK_BUDGET in
 # crates/simurvan-system/src/state.rs).
-FALLBACK_BUDGET=$((160 << 20))
+FALLBACK_BUDGET=$((80 << 20))
 fallback_image_ok() {
     local img=/boot/initramfs-linux-fallback.img list builtin size mod missing='' foreign
     [[ -f $img ]] || { fail "fallback image" "no $img: $(find /boot -maxdepth 1 -printf '%f ')"; return; }

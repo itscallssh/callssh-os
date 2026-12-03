@@ -416,11 +416,13 @@ fi
 # The live initramfs is small enough for firmware with a fragmented memory
 # map (ADR 0035): Limine needs one free block of its size, and without it
 # the kernel starts with no initramfs, a panic that looks like a bad stick.
-# Its budget is the measured size with headroom; a change that grows it
-# past that adds something the live system does not need this early, or
-# moves the budget in the ADR with the reason.
-LIVE_INITRAMFS_BUDGET=$((64 << 20))
-LIVE_UNPACKED_BUDGET=$((128 << 20))
+# Its budgets are the sizes measured in run 47002518049 with room for a
+# kernel or microcode update (50,177,215 bytes, 88,105,331 unpacked; both
+# are in memory while the kernel unpacks it). A change that grows it past
+# them adds something the live system does not need this early, or moves
+# the budget in the ADR with the reason.
+LIVE_INITRAMFS_BUDGET=$((56 << 20))
+LIVE_UNPACKED_BUDGET=$((96 << 20))
 isize=$(stat -c %s -- "$img")
 ((isize <= LIVE_INITRAMFS_BUDGET)) ||
     die "the live initramfs is $isize bytes, over its budget of $LIVE_INITRAMFS_BUDGET (ADR 0035): see what grew with lsinitcpio -a"

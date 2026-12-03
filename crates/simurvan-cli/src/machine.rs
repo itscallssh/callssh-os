@@ -375,7 +375,9 @@ fn write_ours(path: &Path, text: &str) -> std::io::Result<bool> {
 }
 
 /// `simurvan machine gpu-modules`: the modules of this machine's GPU
-/// drivers, one per line (ADR 0035). Nothing printed is not an error: a
+/// drivers, one per line (ADR 0035 and its amendment of 2026-12-03: the
+/// PCI display controllers' drivers, the virtio devices' under them,
+/// and the DRM cards'). Nothing printed is not an error: a
 /// machine whose display has no driver module boots its fallback on the
 /// firmware's framebuffer.
 pub fn gpu_modules(root: &Path) -> ExitCode {

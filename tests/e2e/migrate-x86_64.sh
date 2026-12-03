@@ -15,6 +15,8 @@
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 TIMEOUT=${MIGRATE_E2E_TIMEOUT:-1200}
@@ -37,7 +39,7 @@ label=$(blkid -o value -s LABEL -- "$ISO")
 rm -rf -- "$WORK/www" "$WORK/iso"
 mkdir -p -- "$WORK/www" "$WORK/iso"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
-install -m755 "$HERE/migrate-live.sh" "$WORK/www/live.sh"
+e2e_live_script migrate "$WORK/www/live.sh"
 install -m755 "$HERE/migrate-guest.sh" "$WORK/www/migrate-guest.sh"
 install -m644 "$HERE/migrate-e2e.service" "$WORK/www/migrate-e2e.service"
 cat >"$WORK/www/answers" <<'ANS'
@@ -48,25 +50,24 @@ PASSWORD=simurvan-e2e
 HOSTNAME=simurvan-migrate
 TIMEZONE=UTC
 ANS
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
 disk=$WORK/disk.qcow2
 rm -f -- "$disk"
 qemu-img create -q -f qcow2 "$disk" 30G
 cp -- "$vars" "$WORK/vars.fd"
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 vm() { # vm <name> <limit> [qemu args...]: serial log $WORK/<name>.log
-    local name=$1 limit=$2
+    local name=$1 limit=$2 rc=0 var=MIGRATE_E2E_BOOT_TIMEOUT
     shift 2
+    [[ $name == install ]] && var=MIGRATE_E2E_TIMEOUT
     timeout "$limit" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
         -drive "if=pflash,format=raw,readonly=on,file=$code" \
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
         -drive "file=$disk,if=virtio,format=qcow2" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-        -display none -serial "file:$WORK/$name.log" -no-reboot "$@" || true
+        -display none -serial "file:$WORK/$name.log" -no-reboot "$@" || rc=$?
+    e2e_time_limit "$name" "$rc" "$limit" "$var"
 }
 
 say "installing, then turning it into a systemd-boot install (serial log: $WORK/install.log)"

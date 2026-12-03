@@ -15,6 +15,8 @@
 # Needs qemu-system-x86 ovmf libarchive-tools python3, /dev/kvm for speed.
 set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 TIMEOUT=${SHELL_E2E_TIMEOUT:-420}
@@ -40,8 +42,7 @@ opts=$(bsdtar -xOf "$ISO" EFI/BOOT/limine.conf | sed -n 's/^[[:space:]]*cmdline:
 opts=$(sed -E 's/archisosearchuuid=[^ ]+/archisosearchuuid=1999-01-01-00-00-00-00/' <<<"$opts")
 say "boot options: $opts"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 log=$WORK/shell.log sock=$WORK/qmp.sock
 : >"$log"
 rm -f -- "$sock"

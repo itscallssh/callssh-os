@@ -27,6 +27,8 @@
 # sudo (losetup, mount) for the exFAT and Ventoy sticks; /dev/kvm for speed.
 set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
@@ -45,8 +47,7 @@ for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share
     [[ -f $c ]] && { code=$c; break; }
 done
 [[ -n $code ]] || die "no OVMF firmware found (install ovmf)"
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 
 rm -rf -- "$WORK/iso" && mkdir -p -- "$WORK/iso" "$WORK/shots"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
@@ -201,6 +202,9 @@ sys.exit(0 if b"\x63\x82\x53\x63" in d else 1)' "$pcap"; then
         say "PASS $name: the live system started from the stick"
     else
         say "FAIL $name: the live system never came up (screens in $WORK/shots/$name-*)"
+        # The serial console's last lines, so the runner's own output says
+        # where the boot stopped.
+        tail -n 40 -- "$WORK/$name.log" | tr -d '\r' | sed "s/^/    $name serial: /"
         return 1
     fi
 }

@@ -5,30 +5,15 @@
 # installer must give, shows its screens, then asks for an unattended
 # install that must be refused. The host then checks the disk is unchanged.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
-tee_pid=$!
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial
 
 say() { printf 'REFUSE-E2E: %s\n' "$*"; }
-# Power off only once tee has written everything to the serial port: a
-# bare poweroff can stop tee with the last lines still in its pipe, and
-# the host then misses REFUSE-DONE (ISO E2E run 47109237264, attempt 2).
-# Closing our end lets tee drain and exit; at most 10 s, in case a child
-# still holds the pipe.
-finish() {
-    sync
-    exec >/dev/null 2>&1
-    for _ in $(seq 1 100); do
-        kill -0 "$tee_pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    poweroff
-}
 B=http://10.0.2.2:8000
-scenario=$(curl -fsS --retry 5 "$B/scenario") || { say "FAIL fetch the scenario"; finish; }
-if ! curl -fsS --retry 5 -o /root/answers "$B/answers"; then
-    say "FAIL fetch the answers"
-    finish
-fi
+e2e_fetch "$B/scenario" /root/scenario || { say "FAIL fetch the scenario"; e2e_finish; }
+scenario=$(cat /root/scenario)
+e2e_fetch "$B/answers" /root/answers || { say "FAIL fetch the answers"; e2e_finish; }
 chmod 600 /root/answers
 say "scenario $scenario"
 
@@ -55,7 +40,7 @@ secure-boot-on)
         say "FAIL the medium is not good: $medium"
     fi
     ;;
-*) say "FAIL unknown scenario $scenario"; finish ;;
+*) say "FAIL unknown scenario $scenario"; e2e_finish ;;
 esac
 
 # The guided installer on the screen: its first screen (the medium's
@@ -108,4 +93,4 @@ if grep -q 'Simurvan is installed' <<<"$out"; then
 fi
 sync
 say "REFUSE-DONE"
-finish
+e2e_finish

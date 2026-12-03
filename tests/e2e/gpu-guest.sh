@@ -174,6 +174,40 @@ stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 echo "$stage" >"$STATE/stage.now"
 say "$mode, stage $stage; GPU: $(gpu_line)"
 
+# ADR 0035 (amendment of 2026-12-03): on a virtio GPU, simurvan machine
+# gpu-modules names virtio_gpu (the GPU's PCI function is bound by
+# virtio-pci, and so is its DRM card's device; virtio_gpu drives the
+# virtio device under it), and the fallback image built here, as the
+# preset's fallback entry builds it (state.rs FALLBACK_BUILD), holds it.
+# The image had it before too, through mkinitcpio's block hook; the
+# FALLBACK lines say which hook added it.
+fallback_has_virtio_gpu() {
+    local fb=/tmp/e2e-fallback.img pci='' d mods drm t0=$SECONDS
+    for d in /sys/bus/pci/devices/*; do
+        [[ $(cat "$d/class" 2>/dev/null) == 0x03* ]] && pci+="$(basename "$(readlink -f "$d/driver" 2>/dev/null)") "
+    done
+    mods=$(simurvan machine gpu-modules 2>&1 | tr '\n' ' ')
+    # What sysfs says about each card, for the record: its device's driver
+    # and that driver's module link.
+    for d in /sys/class/drm/card[0-9]*; do
+        [[ $d == *-* ]] && continue
+        say "FALLBACK $mode: $(basename "$d"): device $(readlink -f "$d/device" 2>&1), driver $(readlink "$d/device/driver" 2>&1), module link $(readlink "$d/device/driver/module" 2>&1)"
+    done
+    if ! mkinitcpio -v -k /boot/vmlinuz-linux -g "$fb" -S autodetect,kms -A simurvan-kms >/tmp/e2e-fallback.log 2>&1; then
+        fail "fallback image on $mode" "mkinitcpio: $(tail -n 20 /tmp/e2e-fallback.log)"
+        return
+    fi
+    # Which build hook put virtio-gpu in (mkinitcpio -v names each hook,
+    # then what it adds).
+    say "FALLBACK $mode: virtio-gpu added under: $(awk '/Running build hook/ {h=$NF} /virtio-gpu/ {print h; exit}' /tmp/e2e-fallback.log)"
+    drm=$(lsinitcpio -l "$fb" 2>/dev/null | grep -E '/kernel/drivers/gpu/drm/.*\.ko' | sed 's,.*/,,; s,\.ko.*,,' | sort | tr '\n' ' ')
+    say "FALLBACK $mode: the display's PCI driver: ${pci:-none}; simurvan machine gpu-modules: ${mods:-none}; the image's DRM modules: ${drm:-none}; $(stat -c %s "$fb") bytes, built in $((SECONDS - t0)) s"
+    [[ " $mods " == *" virtio_gpu "* && " $drm " == *" virtio-gpu "* ]] &&
+        pass "the fallback image built on $mode has virtio_gpu (simurvan machine gpu-modules: $mods)" ||
+        fail "fallback image on $mode" "no virtio_gpu: gpu-modules '$mods'; its DRM modules '$drm'"
+    rm -f -- "$fb"
+}
+
 # ------------------------------------------------------------- matrix
 # One boot on the device: the machine layer names its driver and claims no
 # quirk; the login screen draws with the GPU path (no software set) and
@@ -225,6 +259,7 @@ if [[ -n ${DRIVER[$mode]:-} ]]; then
     card=$(grep -m1 -oP '^gpu\t\Kcard[0-9]+' <<<"$m")
     r=$(python3 /root/e2e/gl_renderer.py "/dev/dri/${card:-card0}" 2>/dev/null)
     say "RENDERER $mode: $r on /dev/dri/${card:-card0}; GPU: $(gpu_line)"
+    [[ $want == virtio-pci ]] && fallback_has_virtio_gpu
     finish
 fi
 

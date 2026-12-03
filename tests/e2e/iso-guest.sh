@@ -539,6 +539,56 @@ kernel_errors() {
         grep -v -e 'virt/tdx: TDX not supported by the host platform' || true
 }
 
+# One line systemd itself logs at error level now and then, harmless and
+# known upstream, kept out only with its proof. Ten seconds after the
+# login (logind's UserStopDelaySec) logind stops the greeter user's
+# manager, user@<greeter>.service, and ends the logind session that
+# manager has. Its PAM helper, (sd-pam), closes its PAM session at the
+# same moment, and pam_systemd asks logind to release a session logind has
+# just removed: "ReleaseSession failed: io.systemd.Login.NoSuchSession".
+# A race between two cleanups of the same session, inside systemd
+# (pam_systemd and logind), not an order of greetd's: systemd/systemd
+# pull request 36848 ("pam_systemd: don't warn if the logind session to
+# release doesn't exist (anymore)", open) describes it; Fedora, CachyOS
+# and NixOS users with other greeters log the same line. ISO E2E run
+# 47102265032 had it (53.5 s, 10 s after the login at 43.5 s). The line
+# is let through only when it is exactly that one, from the greeter's
+# (sd-pam) (journal field _UID), and logind holds no session of the
+# greeter afterwards and its manager has stopped: nothing was left behind.
+RELEASE_RACE='pam_systemd(systemd-user:session): Varlink call io.systemd.Login.ReleaseSession failed: io.systemd.Login.NoSuchSession'
+release_race_proven() { # release_race_proven LINE: 0 when LINE is that race, harmless
+    local line=$1 pid guid
+    [[ $line == *" (sd-pam)["*"]: $RELEASE_RACE" ]] || return 1
+    pid=${line##*"(sd-pam)["}
+    pid=${pid%%]*}
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    guid=$(id -u greeter 2>/dev/null) || return 1
+    journalctl -b -q --no-pager -o export "_PID=$pid" "_UID=$guid" -p err 2>/dev/null |
+        grep -qxF "MESSAGE=$RELEASE_RACE" || return 1
+    # The stop that logged it ends within moments: at most 10 s.
+    local _
+    for _ in $(seq 1 20); do
+        if ! loginctl list-sessions --no-legend 2>/dev/null | awk '{print $3}' | grep -qx greeter &&
+            [[ $(systemctl show -P ActiveState "user@$guid.service" 2>/dev/null) == inactive ]]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+service_errors() { # the first boot's errors, the proven race left out (and said)
+    local line
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        if release_race_proven "$line"; then
+            say "NOTE systemd's known ReleaseSession race at the greeter's manager stop (systemd PR 36848), proven harmless: ${line%%:*}" >&2
+            continue
+        fi
+        printf '%s\n' "$line"
+    done < <(journalctl -b -p err --no-pager -q -o short-monotonic _TRANSPORT=syslog + _TRANSPORT=journal + _TRANSPORT=stdout 2>&1 |
+        grep -v -e 'iso-e2e' -e 'iso-guest' || true)
+}
+
 clean_boot() {
     local failed errs kerr i net
     # Boot is over when no job but this test's own is queued.
@@ -553,8 +603,7 @@ when: $(journalctl -b -o short-monotonic --no-pager -q -u systemd-vconsole-setup
     kerr=$(kernel_errors)
     [[ -z $kerr ]] && pass "the kernel logged no error (drivers, firmware, file systems)" ||
         fail "kernel errors" "$kerr"
-    errs=$(journalctl -b -p err --no-pager -q -o short-monotonic _TRANSPORT=syslog + _TRANSPORT=journal + _TRANSPORT=stdout 2>&1 |
-        grep -v -e 'iso-e2e' -e 'iso-guest' || true)
+    errs=$(service_errors)
     [[ -z $errs ]] && pass "no service logged an error on the first boot" || fail "service errors" "$errs"
     for i in $(seq 1 60); do
         net=$(nmcli -t -f STATE general 2>/dev/null)

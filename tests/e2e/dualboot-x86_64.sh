@@ -24,6 +24,8 @@
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
 WORK=${3:?work dir}
@@ -112,7 +114,7 @@ say "Windows-like disk ready: ESP, MSR, NTFS, recovery; free space between"
 rm -rf -- "$WORK/www" "$WORK/iso"
 mkdir -p -- "$WORK/www" "$WORK/iso"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
-install -m755 "$HERE/dual-live.sh" "$WORK/www/live.sh"
+e2e_live_script dual "$WORK/www/live.sh"
 install -m755 "$HERE/dual-guest.sh" "$WORK/www/dual-guest.sh"
 install -m644 "$HERE/dual-e2e.service" "$WORK/www/dual-e2e.service"
 mkdir -p -- "$WORK/www/pool"
@@ -133,17 +135,14 @@ TIMEZONE=Asia/Tehran
 KEYMAP=ru
 ERASE=/dev/vda
 ANS
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 cp -- "$vars" "$WORK/vars.fd"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 mkdir -p -- "$WORK/shots"
 vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
-    local name=$1 shooter limit=$TIMEOUT
-    [[ $name == boot* ]] && limit=$BOOT_TIMEOUT
+    local name=$1 shooter limit=$TIMEOUT var=DUAL_E2E_TIMEOUT rc=0
+    [[ $name == boot* ]] && limit=$BOOT_TIMEOUT var=DUAL_E2E_BOOT_TIMEOUT
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift
     rm -f -- "$sock"
@@ -163,8 +162,9 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
         -drive "if=pflash,format=raw,file=$WORK/vars.fd" \
         -drive "file=$disk,if=virtio,format=raw,discard=unmap" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-        -display none -serial "file:$log" -no-reboot "$@" || true
+        -display none -serial "file:$log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
+    e2e_time_limit "$name" "$rc" "$limit" "$var" "$WORK/host.log"
 }
 
 say "installing into the free space, encrypted (serial log: $WORK/install.log)"

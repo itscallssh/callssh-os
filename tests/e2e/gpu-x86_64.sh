@@ -50,6 +50,8 @@
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
@@ -75,6 +77,15 @@ BOOT_TIMEOUT=${GPU_E2E_BOOT_TIMEOUT:-300}
 # A matrix case is one boot to the desktop: about 60 s.
 MATRIX_TIMEOUT=${GPU_E2E_MATRIX_TIMEOUT:-200}
 limit_of() { [[ $1 == vmware || $1 == watchdog ]] && echo "$BOOT_TIMEOUT" || echo "$MATRIX_TIMEOUT"; }
+# The variable that sets a VM's limit, for the message when it is hit
+# (NAME: install, or CASE-bootN).
+limit_var_of() {
+    case $1 in
+        install) echo GPU_E2E_TIMEOUT ;;
+        vmware-* | watchdog-*) echo GPU_E2E_BOOT_TIMEOUT ;;
+        *) echo GPU_E2E_MATRIX_TIMEOUT ;;
+    esac
+}
 JOBS=${GPU_E2E_JOBS:-2}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
@@ -96,7 +107,7 @@ E2E_PASSWORD=simurvan-e2e
 rm -rf -- "$WORK/www" "$WORK/iso" "$WORK/shots" "$WORK"/*.log
 mkdir -p -- "$WORK/www/shots" "$WORK/iso" "$WORK/shots"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
-install -m755 "$HERE/gpu-live.sh" "$WORK/www/live.sh"
+e2e_live_script gpu "$WORK/www/live.sh"
 install -m755 "$HERE/gpu-guest.sh" "$WORK/www/gpu-guest.sh"
 install -m755 "$HERE/gl_renderer.py" "$WORK/www/gl_renderer.py"
 install -m644 "$HERE/gpu-e2e.service" "$WORK/www/gpu-e2e.service"
@@ -109,14 +120,11 @@ PASSWORD=$E2E_PASSWORD
 HOSTNAME=simurvan-gpu
 TIMEZONE=UTC
 ANS
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 vm() { # vm NAME DISK VARS LIMIT [qemu args...]: serial log $WORK/NAME.log, screens in $WORK/shots
-    local name=$1 disk=$2 nvram=$3 limit=$4 shooter sock=$WORK/qmp-$1.sock
+    local name=$1 disk=$2 nvram=$3 limit=$4 shooter sock=$WORK/qmp-$1.sock rc=0
     shift 4
     rm -f -- "$sock"
     # Types the password once the guest says the login screen is up, takes
@@ -131,8 +139,9 @@ vm() { # vm NAME DISK VARS LIMIT [qemu args...]: serial log $WORK/NAME.log, scre
         -drive "if=pflash,format=raw,file=$nvram" \
         -drive "file=$disk,if=virtio,format=qcow2" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-        -display none -serial "file:$WORK/$name.log" -no-reboot "$@" || true
+        -display none -serial "file:$WORK/$name.log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
+    e2e_time_limit "$name" "$rc" "$limit" "$(limit_var_of "$name")" "$WORK/host.log"
 }
 
 t0=$SECONDS

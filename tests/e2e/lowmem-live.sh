@@ -5,7 +5,9 @@
 # installer's first screen, then asks for an unattended install, which must
 # be refused for too little memory on the installer's event stream.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial
 
 say() { printf 'LOWMEM-E2E: %s\n' "$*"; }
 uptime_s() { cut -d' ' -f1 /proc/uptime; }
@@ -45,4 +47,4 @@ say "TIME installer asked for an unattended install at $(uptime_s) s"
 say "installer exit status $? at $(uptime_s) s"
 say "DONE"
 sleep 2
-systemctl poweroff
+e2e_finish

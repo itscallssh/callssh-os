@@ -25,6 +25,8 @@
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
@@ -54,7 +56,7 @@ label=$(blkid -o value -s LABEL -- "$ISO")
 rm -rf -- "$WORK/www" "$WORK/iso"
 mkdir -p -- "$WORK/www" "$WORK/iso" "$WORK/shots"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
-install -m755 "$HERE/refuse-live.sh" "$WORK/www/live.sh"
+e2e_live_script refuse "$WORK/www/live.sh"
 cat >"$WORK/www/answers" <<'ANS'
 DISK=/dev/vda
 ERASE=/dev/vda
@@ -63,12 +65,9 @@ PASSWORD=simurvan-e2e
 HOSTNAME=simurvan-refuse
 TIMEZONE=UTC
 ANS
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 
 # The target disk: random bytes where a partition table, a file system
 # or a wipe would land, zeros between.
@@ -100,9 +99,7 @@ vm() { # vm NAME FIRMWARE_CODE VARS KERNEL MEDIUM [qemu args...]
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
-    if ((${rc:-0} == 124)); then
-        echo "E2E: FAIL $name: the VM did not power off within $TIMEOUT s (REFUSE_E2E_TIMEOUT)" | tee -a "$WORK/host.log"
-    fi
+    e2e_time_limit "$name" "$rc" "$TIMEOUT" REFUSE_E2E_TIMEOUT "$WORK/host.log"
 }
 
 # One byte of airootfs.sfs changed in a copy of the ISO. The squashfs ends
@@ -171,6 +168,15 @@ for scenario in "${SCENARIOS[@]}"; do
     esac
     log=$WORK/$scenario.log
     grep -a 'REFUSE-E2E' "$log" || true
+    # The ISO's own script= fetcher (iso/profile/airootfs/root/
+    # .automated_script.sh) logs to the serial console: proof it is the
+    # one on the ISO, and any failed try is in the log above.
+    if grep -aq 'simurvan script=: running http://10.0.2.2:8000/live.sh' "$log"; then
+        echo "E2E: PASS $scenario: the ISO fetched and ran script= with its own logged fetcher ($(grep -ac 'simurvan script=: try ' "$log") failed tries)" | tee -a "$WORK/host.log"
+    else
+        echo "E2E: FAIL $scenario: no 'simurvan script=: running' line: $(grep -a 'simurvan script=' "$log" | tr -d '\r' | tail -n 5 | tr '\n' ' ')" | tee -a "$WORK/host.log"
+        result=1
+    fi
     after=$(sha256sum <"$disk" | cut -d' ' -f1)
     if [[ $before == "$after" ]]; then
         echo "E2E: PASS $scenario: the target disk is byte-identical ($after)" | tee -a "$WORK/host.log"

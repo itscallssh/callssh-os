@@ -45,3 +45,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0034](0034-boot-screen-holds-the-prompt.md) | The boot screen holds the passphrase prompt | accepted |
 | [0035](0035-small-live-initramfs-and-own-gpu-fallback.md) | A small, fast live initramfs; a fallback image with this machine's GPU only | accepted |
 | [0036](0036-client-software-rendering-and-draw-watchdogs.md) | Clients draw in software where the GPU cannot be shown; watchdogs for a screen that shows nothing | accepted |
+| [0037](0037-fast-pull-request-builds-release-compression.md) | Pull request checks build a fast ISO; releases keep the small one | accepted |

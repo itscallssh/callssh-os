@@ -5,6 +5,18 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0037)
+- Pull request checks build the ISO with fast compression (zstd for the live root and the system image) and every other build, releases included, with the small one (xz and `zstd -19`). Measured: building the ISO 18:24 → 8:21, a whole pull request about 37 → 24 minutes; the fast ISO is 2131 MB against 1942 MB. The ISO records which in `simurvan/build-profile` under its signed manifest; `iso/build.sh` refuses a fast build with a signing key or on a tag, and `packaging/release-iso.sh` signs and publishes only a release build. ISO E2E now also runs on every merge to main, with the release compression.
+- The ISO E2E install job boots the installed system as two chains side by side on copy-on-write layers over one install (the canary updates, the real kernel update), each VM with its own time limit; the four live-ISO tests share one job and one download of the ISO; cargo and a Quickshell built in the job are cached by their lock file, PKGBUILD and snapshot.
+- ISO E2E and the aarch64 E2E run for a change to any crate, `themes/` or `config/` (they skipped some before). A new push to a pull request cancels its older CI and key-expiry runs too; runs on main are never cancelled.
+
+### Added (ADR 0037)
+- A speed summary on every ISO E2E run (job wall times, install and boot seconds, the ISO's size and compression, every workflow on the commit), in the run's summary, not as a comment.
+- `tests/ci/net-retry.sh`: a CI step runs again only after a known network flake (a mirror's 404, a timeout, a refused connection), a bounded number of times, each logged; never after a signature error.
+
+### Fixed
+- The drawing E2E waits for the shell watchdog's verdict before judging it, instead of reading the journal too early and passing with "()".
+
 ### Fixed (ADR 0036)
 - VMware (vmwgfx): the login screen, the shell, mako and the apps Simurvan's keys open draw in software (`LIBGL_ALWAYS_SOFTWARE`, `QT_QUICK_BACKEND`, `GSK_RENDERER`), and Hyprland itself no longer gets those variables (it had `QT_QUICK_BACKEND` and `GSK_RENDERER`; with `LIBGL_ALWAYS_SOFTWARE` it would have no renderer). `simurvan machine detect` writes them to the new `/etc/simurvan/client.env`; `/usr/share/simurvan/bin/client-env` puts them in front of each client, and the session hands them to systemd's user manager and D-Bus activation, so Nautilus and the portals started that way draw in software too.
 - A login screen that runs but shows nothing no longer keeps you out: after 20 s Hyprland is stopped, the journal names the GPU and the text login takes tty1. The next start tries once more in software rendering, and when that draws it is kept for that GPU until the GPU changes.

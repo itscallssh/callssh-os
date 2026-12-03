@@ -44,6 +44,14 @@
 #           (they load, the network comes up)
 #   boot 12 the normal entry again, the new kernel; doctor clean
 #
+# Two chains (ADR 0037), each on its own copy-on-write layer over the same
+# installed disk, booted side by side by iso-x86_64.sh; the chain comes as
+# the credential simurvan.e2e.chain (an SMBIOS OEM string):
+#   canary  boots 1 to 8 above; boot 8 ends with the trial of the fix and
+#           doctor clean after that whole history
+#   kernel  the fresh install's first boot is boot 8's setup (the previous
+#           release of linux), then boots 9 to 12 above
+#
 # Never run this on a real machine.
 
 set -uo pipefail
@@ -879,8 +887,17 @@ stage8() {
     d=$(simurvan doctor 2>&1)
     printf '%s\n' "$d" >>"$STATE/log"
     grep -q '^\[ ok \] boot' <<<"$d" && pass "T doctor: the boot check is ok again" || fail "T doctor" "$(grep -A1 boot <<<"$d")"
-    # Setup, not under test: the previous release of Arch's linux package,
-    # so that the snapshot's own release is a real kernel update.
+    ! grep -q '^\[FAIL\]' <<<"$d" && pass "X doctor: no failures after every canary update, undo, rollback, power cut and failed trial" ||
+        fail "X doctor after the canary chain" "$(grep -v '^\[ ok' <<<"$d" | tr '\n' ';')"
+    finish
+}
+
+# The kernel chain's first boot, on the fresh install (its own layer).
+# Setup, not under test: the previous release of Arch's linux package, so
+# that the snapshot's own release is a real kernel update.
+kernel_setup() {
+    say "boot 8 (kernel chain): the fresh install, set up for a real kernel update"
+    local o
     kernels
     real_repos
     [[ $(uname -r) == "$NEW_REL" ]] || fail "U setup" "running $(uname -r), the snapshot's linux is $NEW_REL"
@@ -1027,7 +1044,31 @@ apps_online_settled() {
 apps_online_settled || fail "apps-online still running after 900 s" \
     "$(journalctl -b -u simurvan-apps-online.service --no-pager 2>&1 | tail -n 40)"
 
-case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
+# Which chain this disk runs (ADR 0037): fixed at its first boot, the same
+# at every boot after it.
+chain=$(cat "${CREDENTIALS_DIRECTORY:-/nonexistent}/simurvan.e2e.chain" 2>/dev/null)
+if [[ $chain != canary && $chain != kernel ]]; then
+    fail "chain" "'$chain': iso-x86_64.sh passes simurvan.e2e.chain (canary or kernel)"
+    finish
+fi
+[[ -s $STATE/chain ]] || echo "$chain" >"$STATE/chain"
+if [[ $(cat "$STATE/chain") != "$chain" ]]; then
+    fail "chain" "this disk runs the $(cat "$STATE/chain") chain, this boot was given $chain"
+    finish
+fi
+stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
+if [[ $chain == kernel ]]; then
+    case $stage in
+        1) kernel_setup ;;
+        9) stage9 ;;
+        10) stage10 ;;
+        11) stage11 ;;
+        12) stage12 ;;
+        *) fail "kernel chain" "no stage $stage"; finish ;;
+    esac
+    exit 0
+fi
+case $stage in
     1) stage1 ;;
     2) stage2 ;;
     3) stage3 ;;
@@ -1035,9 +1076,5 @@ case $(cat "$STATE/stage" 2>/dev/null || echo 1) in
     5) stage5 ;;
     6) stage6 ;;
     8) stage8 ;;
-    9) stage9 ;;
-    10) stage10 ;;
-    11) stage11 ;;
-    12) stage12 ;;
-    *) say "nothing to do" ;;
+    *) fail "canary chain" "no stage $stage"; finish ;;
 esac

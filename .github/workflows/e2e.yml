@@ -7,8 +7,14 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - crates/simurvan-system/**
-      - crates/simurvan-cli/**
+      # Every crate, and what is built into simurvan (ADR 0037): the VM
+      # runs the simurvan built from all of them.
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - themes/**
+      - config/**
       - tests/e2e/**
       - system/**
       - packaging/**

@@ -13,6 +13,17 @@
 # the build makes a throwaway key that only this ISO trusts (development
 # and CI); the live system's check says which key signed.
 #
+# SIMURVAN_ISO_COMPRESSION picks how the live root and the system image are
+# compressed (iso/compression.sh, ADR 0037): release (the default) or fast,
+# for pull request checks only. A fast build is never signed: with
+# SIMURVAN_MEDIUM_KEY, or on a tag, it stops. The ISO says which in
+# simurvan/build-profile, covered by the medium's manifest, and
+# packaging/release-iso.sh refuses anything but release.
+#
+# SIMURVAN_QUICKSHELL_CACHE=DIR (CI only): a Quickshell built here is kept
+# in DIR and taken from there next time, for the same PKGBUILD and
+# snapshot only (the caller keys DIR on both). Unset, nothing is kept.
+#
 # Needs: archiso (with squashfs-tools), base-devel (makepkg), git, gnupg,
 # libarchive (bsdtar), and either cargo or --bin.
 # Uses ~6 GB in the work dir.
@@ -35,6 +46,17 @@ done
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# shellcheck source=compression.sh disable=SC1091
+source "$ROOT/iso/compression.sh"
+iso_compression "${SIMURVAN_ISO_COMPRESSION:-release}" || exit 2
+if [[ $ISO_COMPRESSION != release ]]; then
+    [[ -z ${SIMURVAN_MEDIUM_KEY:-} ]] ||
+        die "a $ISO_COMPRESSION build is never signed: SIMURVAN_MEDIUM_KEY is for release builds (ADR 0037)"
+    [[ ${GITHUB_REF:-} != refs/tags/* ]] ||
+        die "a $ISO_COMPRESSION build on $GITHUB_REF: a tag builds a release (ADR 0037)"
+fi
+say "compression: $ISO_COMPRESSION (live root $SFS_COMP, system image zstd -$IMAGE_ZSTD_LEVEL)"
 
 ((EUID == 0)) || die "run as root (mkarchiso needs it)"
 command -v mkarchiso >/dev/null || die "install archiso first: pacman -S archiso"
@@ -73,6 +95,10 @@ cp -rT "$ROOT/iso/profile/airootfs" "$P/airootfs"
 mkdir -p "$P/airootfs/etc/systemd/system"
 ln -sf /dev/null "$P/airootfs/etc/systemd/system/systemd-loop@.service"
 cp "$ROOT/iso/profile/profiledef.sh" "$P/profiledef.sh"
+# The live root's compression (iso/compression.sh): profiledef.sh holds the
+# release options; a fast build replaces that one line.
+iso_profile_sfs "$P/profiledef.sh" ||
+    die "the profile's squashfs options are not the $ISO_COMPRESSION ones: $(grep '^airootfs_image_tool_options=' "$P/profiledef.sh")"
 # Simurvan's own boot entries (ADR 0026): releng's menus (Arch's names,
 # memtest, a 15 s wait) are dropped for iso/profile/efiboot and syslinux,
 # which start the default at once with Simurvan's boot screen.
@@ -183,8 +209,11 @@ qs_file=quickshell-$qs_ver-x86_64.pkg.tar.zst
 # shellcheck source=../packaging/repo.conf disable=SC1091
 source "$ROOT/packaging/repo.conf"
 mkdir -p "$S/pkgs"
-if curl -fsSL -o "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&
-    curl -fsSL -o "$WORK/qs.pkg.sig" "$REPO_URL/$REPO_CHANNEL/$qs_file.sig"; then
+# curl retries a timeout or a 5xx (bounded); a 404 means not published.
+qs_get() { curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$1" "$2"; }
+qs_cache=${SIMURVAN_QUICKSHELL_CACHE:-}
+if qs_get "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&
+    qs_get "$WORK/qs.pkg.sig" "$REPO_URL/$REPO_CHANNEL/$qs_file.sig"; then
     gnupg=$(mktemp -d)
     gpg --homedir "$gnupg" --batch --quiet --import "$ROOT/packaging/simurvan-keyring/simurvan.asc" 2>/dev/null
     if gpg --homedir "$gnupg" --batch --verify "$WORK/qs.pkg.sig" "$WORK/qs.pkg" 2>/dev/null; then
@@ -195,11 +224,20 @@ if curl -fsSL -o "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&
         die "the published $qs_file does not match its signature"
     fi
     rm -rf -- "$gnupg"
+elif [[ -n $qs_cache && -s $qs_cache/$qs_file ]]; then
+    # Built by an earlier run from this PKGBUILD on this snapshot.
+    install -m644 "$qs_cache/$qs_file" "$S/pkgs/$qs_file"
+    qs_extra=
+    say "using $qs_file built by an earlier run (cache $qs_cache)"
 fi
 
 say "building the simurvan packages"
 # shellcheck disable=SC2086  # empty or one word
 "$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN" $qs_extra
+if [[ -n $qs_extra && -n $qs_cache ]]; then
+    install -d "$qs_cache"
+    install -m644 "$S/pkgs/$qs_file" "$qs_cache/$qs_file" || die "no $qs_file was built"
+fi
 compgen -G "$S/pkgs/simurvan-[0-9]*.pkg.tar.*" >/dev/null || die "no simurvan package was built"
 compgen -G "$S/pkgs/simurvan-keyring-*.pkg.tar.*" >/dev/null || die "no simurvan-keyring package was built"
 compgen -G "$S/pkgs/quickshell-*.pkg.tar.*" >/dev/null || die "no quickshell package was built"
@@ -307,9 +345,15 @@ mapfile -t lim < <(find "$A/var/lib/pacman/local" -maxdepth 1 -type d -name 'lim
 # SIMURVAN_ISO_IMAGE=0 builds an ISO without it (installs then download).
 if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
     say "building the system image"
-    "$ROOT/iso/make-image.sh" "$A" "$T" "$INSTALLER" "$ROOT/installer/packages/base.txt" \
-        "$P/pacman.conf" "$WORK" "$S/pkgs"
+    SIMURVAN_ISO_COMPRESSION=$ISO_COMPRESSION "$ROOT/iso/make-image.sh" "$A" "$T" "$INSTALLER" \
+        "$ROOT/installer/packages/base.txt" "$P/pacman.conf" "$WORK" "$S/pkgs"
 fi
+
+# What this build is (ADR 0037), on the medium where the signed manifest
+# covers it: packaging/release-iso.sh signs and publishes only release.
+install -d "$T/simurvan"
+printf 'compression=%s\nlive-root=%s\nimage=zstd-%s\n' "$ISO_COMPRESSION" "$SFS_COMP" "$IMAGE_ZSTD_LEVEL" \
+    >"$T/simurvan/build-profile"
 
 say "writing the medium's manifest"
 install -d "$T/simurvan"
@@ -471,16 +515,30 @@ unpacked=$((${early_bytes:-0} + ${main_bytes:-0}))
 ((unpacked <= LIVE_UNPACKED_BUDGET)) ||
     die "the live initramfs unpacks to $unpacked bytes, over its budget of $LIVE_UNPACKED_BUDGET (ADR 0035): it must fit in half the memory of a small machine"
 say "the live initramfs is $isize bytes ($((isize >> 20)) MiB of its $((LIVE_INITRAMFS_BUDGET >> 20)) MiB budget), $unpacked unpacked ($((unpacked >> 20)) MiB of $((LIVE_UNPACKED_BUDGET >> 20)) MiB): $(grep -c . <<<"$early") files unpacked as they are, $(grep -c . <<<"$ilist") compressed"
+# The build profile on the medium is the one this build used, and the live
+# root is compressed as it says (ADR 0037).
+[[ $(cat "$R/simurvan/build-profile" 2>/dev/null) == "$(printf 'compression=%s\nlive-root=%s\nimage=zstd-%s' "$ISO_COMPRESSION" "$SFS_COMP" "$IMAGE_ZSTD_LEVEL")" ]] ||
+    die "the ISO's simurvan/build-profile is not this $ISO_COMPRESSION build's: $(tr '\n' ' ' <"$R/simurvan/build-profile" 2>&1)"
+live_comp=$(unsquashfs -s "$sfs" 2>/dev/null | awk '$1 == "Compression" { print $2; exit }')
+[[ $live_comp == "$SFS_COMP" ]] ||
+    die "the live root is compressed with ${live_comp:-nothing unsquashfs names}, not the $SFS_COMP of a $ISO_COMPRESSION build"
 if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
     for f in root.tar.zst boot.tar.zst shared.list; do
         [[ -s $R/simurvan/image/$f ]] || die "the ISO lacks simurvan/image/$f"
     done
 fi
 rm -rf -- "$WORK/readback"
-# GitHub refuses a release file of 2 GiB or more (ADR 0027).
+# GitHub refuses a release file of 2 GiB or more (ADR 0027): a release
+# build must stay under it. A fast build is larger and never released
+# (ADR 0037); it must still fit the 3 GiB stick of the file-copy medium
+# test (tests/e2e/medium-x86_64.sh).
 size=$(stat -c %s -- "$iso")
-((size < 2147483648)) || die "the ISO is $size bytes: over GitHub's 2 GiB limit for a release file"
-say "the ISO is $((size >> 20)) MiB"
+if [[ $ISO_COMPRESSION == release ]]; then
+    ((size < 2147483648)) || die "the ISO is $size bytes: over GitHub's 2 GiB limit for a release file"
+else
+    ((size < 2900 << 20)) || die "the $ISO_COMPRESSION ISO is $size bytes: over the 2900 MiB its medium test's 3 GiB stick holds"
+fi
+say "the ISO is $((size >> 20)) MiB ($ISO_COMPRESSION compression)"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"
 cat "$iso.sha256"

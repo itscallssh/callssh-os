@@ -5,11 +5,30 @@
   `stable` (after ≥ 7 days in testing with no open critical bugs).
 
 ## Checklist
-1. CI green on `main`.
+1. CI and ISO E2E (release compression) green on `main`.
 2. Move *Unreleased* in `CHANGELOG.md` to the new version with the date.
 3. Bump `version` in the root `Cargo.toml` and `VERSION` in `installer/install.sh`.
 4. Tag `vX.Y.Z`, signed: `git tag -s vX.Y.Z -m "vX.Y.Z"`.
 5. Publish packages to `testing`; promote to `stable` after the soak period.
+
+## The release ISO (ADR 0025, 0037)
+
+Pushing the tag builds, signs and attaches the ISO (Actions → ISO). It is
+always built with the release compression: the live root in xz, the system
+image in `zstd -19`, under GitHub's 2 GiB limit for a release file.
+
+- Pull request checks build a *fast* ISO (zstd throughout): larger, built
+  in seconds, never released. `iso/build.sh` refuses fast with a signing
+  key or on a tag, and `packaging/release-iso.sh` signs and publishes only
+  an ISO whose `simurvan/build-profile` (covered by its signed manifest)
+  says `compression=release`. To see what an ISO is:
+  `bsdtar -xOf simurvan-*.iso simurvan/build-profile`.
+- Before tagging, the ISO E2E run on the commit to release must be green:
+  it runs on every merge to main with the release compression (or run it by
+  hand: Actions → ISO E2E → Run workflow). Its summary gives the ISO's size
+  against the 2 GiB limit.
+- A local build is release unless you ask: `SIMURVAN_ISO_COMPRESSION=fast
+  sudo iso/build.sh` for a quick one you will not publish.
 
 ## Moving the Arch snapshot (ADR 0012)
 

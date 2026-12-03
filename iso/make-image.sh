@@ -16,6 +16,10 @@
 #           quickshell): installed into the image with what they need, so
 #           the install's step 9 finds them there and downloads nothing
 #
+# SIMURVAN_ISO_COMPRESSION (iso/compression.sh, ADR 0037) sets the zstd
+# level: 19 for release (the default), lower for a fast pull request build.
+# The window (--long=27) is the same in both: the installer reads it.
+#
 # Writes root.tar.zst (the root without /boot and without the files LIVE
 # holds byte for byte), boot.tar.zst, shared.list (those files, by
 # SHA-256, copied from the live system at install) and packages.txt.
@@ -28,6 +32,9 @@ readonly HERE
 live=$1 tree=$2 installer=$3 base=$4 conf=$5 work=$6 own=$7
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'make-image: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=compression.sh disable=SC1091
+source "$HERE/compression.sh"
+iso_compression "${SIMURVAN_ISO_COMPRESSION:-release}" || exit 2
 
 [[ -d $live/usr && -d $tree ]] || die "no live root at $live or no ISO tree at $tree"
 out=$tree/simurvan/image tgt=$work/image-root
@@ -75,11 +82,13 @@ say "image: finding the files the live root already has"
 "$installer" --image-shared "$tgt" "$live" "$work"
 install -m644 "$work/shared.list" "$out/shared.list"
 
-say "image: packing (zstd -19, long window)"
+say "image: packing (zstd -$IMAGE_ZSTD_LEVEL, long window; $ISO_COMPRESSION)"
+t0=$SECONDS
 tar --xattrs --xattrs-include='*' --acls --numeric-owner \
     --anchored --no-wildcards -X "$work/shared.exclude" --exclude=./boot \
-    -C "$tgt" -cf - . | zstd -19 -T0 --long=27 -q -o "$out/root.tar.zst"
-tar --numeric-owner -C "$tgt/boot" -cf - . | zstd -19 -T0 --long=27 -q -o "$out/boot.tar.zst"
+    -C "$tgt" -cf - . | zstd "-$IMAGE_ZSTD_LEVEL" -T0 --long=27 -q -o "$out/root.tar.zst"
+tar --numeric-owner -C "$tgt/boot" -cf - . | zstd "-$IMAGE_ZSTD_LEVEL" -T0 --long=27 -q -o "$out/boot.tar.zst"
+say "image: packed in $((SECONDS - t0)) s"
 
 # The tar must not carry what the live system gives, nor /boot.
 listed=$work/image-members

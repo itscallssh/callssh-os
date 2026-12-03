@@ -1,0 +1,89 @@
+# 0037. Pull request checks build a fast ISO; releases keep the small one
+
+- Status: accepted
+- Date: 2026-12-03
+
+## Context
+
+A pull request that touched the system took about 37 minutes of checks
+(PR #104, run 47072889356): 18 minutes to build the ISO, then 19 minutes
+for the job that installs it and boots the installed system twelve times.
+Most of the build was compression for size: the system image packed with
+`zstd -19` took 543 s and the live root's squashfs in xz about 4 minutes.
+That size matters for one thing, GitHub's 2 GiB limit on a release file
+(ADR 0027); nothing a pull request checks depends on it. The twelve boots
+ran one after another, although the real kernel update (boots 8 to 12)
+needs only a fresh install, not the canary updates before it.
+
+## Decision
+
+1. **Two compression profiles, chosen explicitly** (`iso/compression.sh`).
+   *release*: the live root in xz with the x86 filter, the system image in
+   `zstd -19`; the default of `iso/build.sh`. *fast*: both in zstd at level
+   6, with the image's long window (`--long=27`) unchanged, since the
+   installer reads it. The files on the ISO, its initramfs, its manifest
+   and every check `iso/build.sh` makes are the same in both.
+2. **Only a pull request builds fast.** ISO E2E sets
+   `SIMURVAN_ISO_COMPRESSION` to fast for `pull_request` and release for
+   everything else; the release workflow (`iso.yml`) names release itself.
+3. **A fast ISO can never be released.** `iso/build.sh` refuses fast with a
+   signing key or on a tag; it writes `simurvan/build-profile` onto the
+   medium, under the signed manifest, and checks after the build that the
+   live root is compressed as that file says. `packaging/release-iso.sh`
+   signs and publishes only an ISO whose build profile, as named by its
+   signed manifest, says release; `iso.yml` checks it again after the
+   build. A fast ISO is checked against 2900 MiB (the medium test's 3 GiB
+   stick) instead of 2 GiB.
+4. **Release compression is still tested end to end.** ISO E2E also runs
+   on every merge to main, building release, and by hand.
+5. **The installed system's boots run as two chains side by side**, each on
+   its own qcow2 copy-on-write layer over one install: canary (boots 1 to
+   8, ending with doctor clean after the whole canary history) and kernel
+   (the fresh install's first boot sets up the previous linux, then boots
+   9 to 12). The chain reaches the guest as a systemd credential. Every VM
+   has a time limit: 1200 s for the install, 900 s for a first boot, 480 s
+   for any other.
+6. **The four tests that only boot the live ISO share one job**, one runner
+   and one download of the ISO; each is its own step and runs even when
+   one before it failed.
+7. **Caches only where a key pins the input:** cargo's downloads and
+   dependency builds by `Cargo.lock` and the Arch snapshot; a Quickshell
+   built in the job by its PKGBUILD and the snapshot; pacman's cache as
+   before (every package's signature is still checked).
+8. **Retries only for network flakes** (`tests/ci/net-retry.sh`): a
+   mirror's 404, a timeout, a refused or reset connection; at most a few
+   attempts, each a warning; never for a signature or integrity error.
+9. **Every ISO E2E run writes its speed to its job summary**: each job's
+   wall time, every VM's seconds, the ISO's size and compression, and every
+   workflow on the commit. No comment is posted.
+
+## Measured
+
+PR #104 (run 47072889356) before, this change's first run (47084226429,
+every cache cold) after:
+
+| | before | after |
+|---|---|---|
+| Build the ISO (job) | 18:24 | 8:21 |
+| `iso/build.sh` | 1013 s | 289 s |
+| system image packing | 543 s (`zstd -19`) | 12 s (`zstd -6`) |
+| live root (squashfs) | about 4 min, 1073 MB (xz) | under 1 min, 1148 MB (zstd) |
+| system image | 605 MB | 710 MB |
+| ISO | 1942 MB | 2131 MB (2032 MiB) |
+| install VM / the installer's own count | 498 s / 128 s | 419 s / 88 s |
+| boots after the install | 12 in a row, about 560 s | canary 377 s and kernel 157 s side by side |
+| Install job | 18:57 | 15:09 |
+| live-ISO tests | 4 jobs, 4 downloads | 1 job, 10:38 |
+| whole pull request | about 37 min | 23:43 |
+
+The live initramfs is unchanged: 50,177,215 bytes.
+
+## Consequences
+
+- The fast ISO is larger than a release one and is never published.
+- A pull request no longer proves the release ISO's exact bytes; main does,
+  after the merge, and a red run there is fixed before a release.
+- The kernel update is proven on a fresh install, not after the canary
+  history; that history still ends in a full doctor check (boot 8).
+- The ISO E2E path filter now names every crate, `themes/` and `config/`,
+  which simurvan is built from; before, a change there skipped it.

@@ -47,9 +47,12 @@ build_deps() {
     local b
     for b in "$HERE"/*/PKGBUILD; do
         (
-            depends=() depends_aarch64=() makedepends=() makedepends_aarch64=() pkgname=()
+            arch=() depends=() depends_aarch64=() makedepends=() makedepends_aarch64=() pkgname=()
             # shellcheck disable=SC1090
             source "$b" >/dev/null 2>&1 || exit 1
+            # Built for x86_64 only (hyprland, ADR 0038): Arch Linux ARM's
+            # package serves aarch64, nothing here builds it.
+            [[ " ${arch[*]} " == *" aarch64 "* || " ${arch[*]} " == *" any "* ]] || exit 0
             printf 'D %s\n' "${depends[@]}" "${depends_aarch64[@]}" "${makedepends[@]}" "${makedepends_aarch64[@]}"
             printf 'O %s\n' "${pkgname[@]}"
         ) || die "cannot read $b"

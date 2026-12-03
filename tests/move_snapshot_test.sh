@@ -16,14 +16,17 @@ fails() { ! "$@"; }
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-# day DAY QT [LIMINE]: an archive day whose extra.db carries qt6-base QT
-# and limine LIMINE (12.11.1-1 by default; "none" for a day without it).
+# day DAY QT [LIMINE] [HYPRLAND]: an archive day whose extra.db carries
+# qt6-base QT, limine LIMINE (12.11.1-1 by default; "none" for a day
+# without it) and hyprland HYPRLAND (0.57.2-2 by default; "none" likewise),
+# next to the hyprland-* packages that are not Hyprland.
 day() {
-    local d=$work/archive/$1 t=$work/t lim=${3:-12.11.1-1}
+    local d=$work/archive/$1 t=$work/t lim=${3:-12.11.1-1} hy=${4:-0.57.2-2}
     for r in core extra; do
         rm -rf "$t" && mkdir -p "$t/$r-pkg-1-1" "$d/$r/os/x86_64"
-        [[ $r == extra ]] && mkdir -p "$t/qt6-base-$2"
+        [[ $r == extra ]] && mkdir -p "$t/qt6-base-$2" "$t/hyprland-guiutils-0.2.2-7" "$t/hyprland-protocols-0.8.0-1"
         [[ $r == extra && $lim != none ]] && mkdir -p "$t/limine-$lim"
+        [[ $r == extra && $hy != none ]] && mkdir -p "$t/hyprland-$hy"
         tar -czf "$d/$r/os/x86_64/$r.db" -C "$t" .
     done
 }
@@ -33,6 +36,7 @@ fresh() {
     sed -i 's|^SNAPSHOT=.*|SNAPSHOT=2026/11/28|' "$work/p/snapshot.conf"
     sed -i -e 's|^pkgver=.*|pkgver=2026.11.28|' -e 's|^pkgrel=.*|pkgrel=2|' "$work/p/simurvan-snapshot/PKGBUILD"
     sed -i 's|^pkgrel=.*|pkgrel=1.2|' "$work/p/quickshell/PKGBUILD"
+    sed -i -e 's|^pkgver=.*|pkgver=0.57.2|' -e 's|^pkgrel=.*|pkgrel=2.1|' "$work/p/hyprland/PKGBUILD"
 }
 move() { MOVE_TODAY=20261130 MOVE_ARCHIVE_URL=file://$work/archive bash "$work/p/move-snapshot.sh" "$@"; }
 day 2026/11/28 6.12.1-1
@@ -40,6 +44,9 @@ day 2026/11/29 6.12.1-1
 day 2026/11/30 6.12.2-1 12.12.0-1
 day 2026/11/26 6.12.1-1 none
 day 2026/11/20 6.12.1-1
+day 2026/12/01 6.12.1-1 12.11.1-1 0.57.2-3
+day 2026/12/02 6.12.1-1 12.11.1-1 0.58.0-1
+day 2026/12/03 6.12.1-1 12.11.1-1 none
 
 fresh
 check "moves to a newer day in the archive" move 2026/11/29
@@ -47,6 +54,7 @@ check "snapshot.conf has the day" grep -qx 'SNAPSHOT=2026/11/29' "$work/p/snapsh
 check "snapshot.conf has the day's limine" grep -qx 'LIMINE=12.11.1-1' "$work/p/snapshot.conf"
 check "simurvan-snapshot is the day, pkgrel 1" bash -c "grep -qx 'pkgver=2026.11.29' '$work/p/simurvan-snapshot/PKGBUILD' && grep -qx 'pkgrel=1' '$work/p/simurvan-snapshot/PKGBUILD'"
 check "same Qt: quickshell unchanged" grep -qx 'pkgrel=1.2' "$work/p/quickshell/PKGBUILD"
+check "same Hyprland build: hyprland unchanged" grep -qx 'pkgrel=2.1' "$work/p/hyprland/PKGBUILD"
 check "the rest of snapshot.conf is untouched" bash -c "diff <(grep -Ev '^(SNAPSHOT|LIMINE)=' '$ROOT/packaging/snapshot.conf') <(grep -Ev '^(SNAPSHOT|LIMINE)=' '$work/p/snapshot.conf')"
 
 fresh
@@ -66,6 +74,28 @@ fresh
 sed -i 's|^SNAPSHOT=.*|SNAPSHOT=2026/11/20|' "$work/p/snapshot.conf"
 check "a day without limine is refused" fails move 2026/11/26
 check "nothing was written for it" grep -qx 'SNAPSHOT=2026/11/20' "$work/p/snapshot.conf"
+
+# Simurvan's Hyprland (ADR 0038) follows Arch's rebuilds and stops at a new
+# Hyprland.
+move_to() { MOVE_TODAY=20261231 MOVE_ARCHIVE_URL=file://$work/archive bash "$work/p/move-snapshot.sh" "$@"; }
+fresh
+check "Arch rebuilt Hyprland: the move goes on" move_to 2026/12/01
+check "and follows Arch's pkgrel (2.1 -> 3.1)" grep -qx 'pkgrel=3.1' "$work/p/hyprland/PKGBUILD"
+check "the pkgver stays" grep -qx 'pkgver=0.57.2' "$work/p/hyprland/PKGBUILD"
+
+fresh
+check "a new Hyprland stops the move" fails move_to 2026/12/02
+check "it says what to do" bash -c "MOVE_TODAY=20261231 MOVE_ARCHIVE_URL=file://$work/archive bash '$work/p/move-snapshot.sh' 2026/12/02 2>&1 | grep -q 'move packaging/hyprland to it first'"
+check "and nothing was written" grep -qx 'SNAPSHOT=2026/11/28' "$work/p/snapshot.conf"
+check "hyprland untouched" grep -qx 'pkgrel=2.1' "$work/p/hyprland/PKGBUILD"
+
+fresh
+check "a day without hyprland is refused" fails move_to 2026/12/03
+check "nothing was written for it" grep -qx 'SNAPSHOT=2026/11/28' "$work/p/snapshot.conf"
+
+fresh
+sed -i 's|^pkgrel=.*|pkgrel=2|' "$work/p/hyprland/PKGBUILD"
+check "a hyprland pkgrel without Simurvan's number is refused" fails move_to 2026/12/01
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

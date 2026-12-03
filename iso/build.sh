@@ -20,9 +20,10 @@
 # simurvan/build-profile, covered by the medium's manifest, and
 # packaging/release-iso.sh refuses anything but release.
 #
-# SIMURVAN_QUICKSHELL_CACHE=DIR (CI only): a Quickshell built here is kept
-# in DIR and taken from there next time, for the same PKGBUILD and
-# snapshot only (the caller keys DIR on both). Unset, nothing is kept.
+# SIMURVAN_QUICKSHELL_CACHE=DIR and SIMURVAN_HYPRLAND_CACHE=DIR (CI only): a
+# Quickshell (Hyprland) built here is kept in DIR and taken from there next
+# time, for the same PKGBUILD and snapshot only (the caller keys DIR on
+# both). Unset, nothing is kept.
 #
 # Needs: archiso (with squashfs-tools), base-devel (makepkg), git, gnupg,
 # libarchive (bsdtar), and either cargo or --bin.
@@ -200,47 +201,54 @@ install -Dm644 "$ROOT/packaging/repo.conf" "$S/packaging/repo.conf"
 
 # simurvan itself goes into the new system as its package, built here from
 # the same binary (packaging/build-packages.sh; files: packaging/stage.sh).
-# Simurvan's Quickshell (ADR 0015): the published file when its version is
-# in the repository (one set of bytes everywhere, signature checked against
-# the repository key), otherwise built here against the snapshot's Qt.
-qs_extra=--quickshell
-qs_ver=$(bash -c '. "$1"; echo "$pkgver-$pkgrel"' _ "$ROOT/packaging/quickshell/PKGBUILD")
-qs_file=quickshell-$qs_ver-x86_64.pkg.tar.zst
+# Simurvan's Quickshell (ADR 0015) and Hyprland (ADR 0038): the published
+# file when its version is in the repository (one set of bytes everywhere,
+# signature checked against the repository key), otherwise built here
+# against the snapshot's libraries.
 # shellcheck source=../packaging/repo.conf disable=SC1091
 source "$ROOT/packaging/repo.conf"
 mkdir -p "$S/pkgs"
 # curl retries a timeout or a 5xx (bounded); a 404 means not published.
-qs_get() { curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$1" "$2"; }
-qs_cache=${SIMURVAN_QUICKSHELL_CACHE:-}
-if qs_get "$WORK/qs.pkg" "$REPO_URL/$REPO_CHANNEL/$qs_file" &&
-    qs_get "$WORK/qs.pkg.sig" "$REPO_URL/$REPO_CHANNEL/$qs_file.sig"; then
-    gnupg=$(mktemp -d)
-    gpg --homedir "$gnupg" --batch --quiet --import "$ROOT/packaging/simurvan-keyring/simurvan.asc" 2>/dev/null
-    if gpg --homedir "$gnupg" --batch --verify "$WORK/qs.pkg.sig" "$WORK/qs.pkg" 2>/dev/null; then
-        install -m644 "$WORK/qs.pkg" "$S/pkgs/$qs_file"
-        qs_extra=
-        say "using the published $qs_file"
+own_get() { curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 -o "$1" "$2"; }
+own_extra=()
+own_cached=()
+own_pkg() { # own_pkg NAME CACHE_DIR: published, cached, or to be built (own_extra)
+    local name=$1 cache=$2 ver file gnupg
+    ver=$(bash -c '. "$1"; echo "$pkgver-$pkgrel"' _ "$ROOT/packaging/$name/PKGBUILD")
+    file=$name-$ver-x86_64.pkg.tar.zst
+    if own_get "$WORK/$name.pkg" "$REPO_URL/$REPO_CHANNEL/$file" &&
+        own_get "$WORK/$name.pkg.sig" "$REPO_URL/$REPO_CHANNEL/$file.sig"; then
+        gnupg=$(mktemp -d)
+        gpg --homedir "$gnupg" --batch --quiet --import "$ROOT/packaging/simurvan-keyring/simurvan.asc" 2>/dev/null
+        if gpg --homedir "$gnupg" --batch --verify "$WORK/$name.pkg.sig" "$WORK/$name.pkg" 2>/dev/null; then
+            install -m644 "$WORK/$name.pkg" "$S/pkgs/$file"
+            say "using the published $file"
+        else
+            die "the published $file does not match its signature"
+        fi
+        rm -rf -- "$gnupg"
+    elif [[ -n $cache && -s $cache/$file ]]; then
+        # Built by an earlier run from this PKGBUILD on this snapshot.
+        install -m644 "$cache/$file" "$S/pkgs/$file"
+        say "using $file built by an earlier run (cache $cache)"
     else
-        die "the published $qs_file does not match its signature"
+        own_extra+=("--$name")
+        [[ -z $cache ]] || own_cached+=("$cache/$file")
     fi
-    rm -rf -- "$gnupg"
-elif [[ -n $qs_cache && -s $qs_cache/$qs_file ]]; then
-    # Built by an earlier run from this PKGBUILD on this snapshot.
-    install -m644 "$qs_cache/$qs_file" "$S/pkgs/$qs_file"
-    qs_extra=
-    say "using $qs_file built by an earlier run (cache $qs_cache)"
-fi
+}
+own_pkg quickshell "${SIMURVAN_QUICKSHELL_CACHE:-}"
+own_pkg hyprland "${SIMURVAN_HYPRLAND_CACHE:-}"
 
-say "building the simurvan packages"
-# shellcheck disable=SC2086  # empty or one word
-"$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN" $qs_extra
-if [[ -n $qs_extra && -n $qs_cache ]]; then
-    install -d "$qs_cache"
-    install -m644 "$S/pkgs/$qs_file" "$qs_cache/$qs_file" || die "no $qs_file was built"
-fi
+say "building the simurvan packages${own_extra[*]:+ (and ${own_extra[*]#--})}"
+"$ROOT/packaging/build-packages.sh" "$S/pkgs" --bin "$BIN" "${own_extra[@]}"
+for f in "${own_cached[@]}"; do
+    install -d "${f%/*}"
+    install -m644 "$S/pkgs/${f##*/}" "$f" || die "no ${f##*/} was built"
+done
 compgen -G "$S/pkgs/simurvan-[0-9]*.pkg.tar.*" >/dev/null || die "no simurvan package was built"
 compgen -G "$S/pkgs/simurvan-keyring-*.pkg.tar.*" >/dev/null || die "no simurvan-keyring package was built"
 compgen -G "$S/pkgs/quickshell-*.pkg.tar.*" >/dev/null || die "no quickshell package was built"
+compgen -G "$S/pkgs/hyprland-*.pkg.tar.*" >/dev/null || die "no hyprland package was built"
 
 say "fetching Vazirmatn and Libron (OFL-1.1)"
 "$ROOT/iso/fetch-fonts.sh" "$S/rootfs/usr/local/share/fonts"

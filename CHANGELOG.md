@@ -5,12 +5,22 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0038)
+- Simurvan builds Hyprland (`packaging/hyprland`, x86_64): the snapshot's Hyprland 0.57.2 with one patch of Simurvan's, signed and served from `[simurvan]`, in the ISO's image and installed by the installer over Arch's. On VMware's vmwgfx, Hyprland refused every buffer a GPU client drew because the import test's handle is a TTM surface handle that GEM_CLOSE cannot close (Hyprland discussion 12966, issue 16175; aquamarine issue 360); the patched linux-dmabuf releases such a handle with `DRM_VMW_UNREF_SURFACE`, only on vmwgfx and only after GEM_CLOSE's EINVAL. Every other driver keeps Hyprland's behaviour. **Not yet run on VMware** (QEMU cannot run vmwgfx), so the software drawing of ADR 0036 stays the default on vmwgfx and both watchdogs stay; `docs/ISO.md` says how to try GPU drawing.
+- `tests/hyprland_patch_test.sh` (CI): the handle release against stand-ins for libdrm, built with the real libdrm headers; the patch applies exactly to the source the PKGBUILD builds. The ISO E2E checks that the installed and running Hyprland is this build.
+- The aarch64 copy and build skip PKGBUILDs not built for aarch64: Simurvan's x86_64-only Hyprland is not counted as an own aarch64 package (Arch Linux ARM's stays in the copy) and its build dependencies are not copy roots.
+- `packaging/move-snapshot.sh` follows Arch's rebuilds of Hyprland (`pkgrel=<Arch's>.1`) and stops a move to a day with another Hyprland version until `packaging/hyprland` is moved to it.
+
+### Changed (ADR 0038)
+- The Packages workflow and the ISO build build Hyprland only when its version is neither published nor cached (ISO E2E keeps its own Hyprland cache); the ISO E2E build job and the Packages job have 90 minutes instead of 60 for that build.
+
 ### Fixed (ADR 0035, amendment of 2026-12-03)
 - `simurvan machine gpu-modules` names `virtio_gpu` on a virtio GPU (QEMU's virtio-vga, virtio-gpu-pci): it read only the driver of the GPU's PCI function, which there is the bus driver `virtio-pci`, and now also reads the virtio devices under it, and each DRM card's driver for GPUs that are not PCI display controllers (USB displays, ARM platform GPUs). The fallback image already held `virtio-gpu` through mkinitcpio's `block` hook (shown by the GPU E2E), so virtio machines did boot it; it no longer depends on that hook. The GPU E2E builds the fallback on both virtio cases and checks both.
 
 ### Fixed
 - The live ISO's `script=` (Simurvan's own `/root/.automated_script.sh` instead of releng's): it starts `network-online.target` itself (nothing else pulls it in) within a bound, every failed download try is logged on the console and the serial consoles named on the command line, with curl's message and the network's addresses and route; a server or network not up yet is retried a bounded number of times, an HTTP error is reported at once, and a script that never arrives says so instead of leaving a silent prompt (an E2E boot sat at its prompt from 138 s with no request in the server's log).
 - E2E: every live-ISO test (dual boot, GPU, install, low memory, migration, refusals) ends through one helper, `tests/e2e/live-lib.sh`, that lets tee write the last lines to the serial log before the power-off and stops the script there (a bare `poweroff` returned and the script went on); its test files are fetched with logged, bounded retries. The runners share `tests/e2e/host-lib.sh`: the guest's files are served only once the server answers, and a VM stopped by its time limit is named with the variable that sets it; the low-memory boots now have 240 s each, so all three fit in their step.
+- The live ISO's `script=` log line on a serial console is no longer lost when `serial-getty@ttyS0` starts at the same moment: systemd hangs the tty up for agetty (`TTYVHangup=`), which cut an open write mid-line (seen in the E2E refusal `corrupt-medium`: "simurvan script=" and then the next line). A failed serial write is made again on a fresh open, on its own line, at most 5 times 0.2 s apart; `tests/live_script_test.sh` covers a console that fails and then takes writes, and one that never does.
 - E2E install job: the one systemd error line that is a known upstream race (pam_systemd's `ReleaseSession … NoSuchSession` when logind stops the greeter's user manager 10 s after the login; systemd pull request 36848) is no longer a failure, but only when it is that exact line from the greeter's `(sd-pam)` and logind holds no session of the greeter afterwards.
 
 ### Changed (ADR 0037)

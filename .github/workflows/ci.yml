@@ -88,6 +88,10 @@ jobs:
       - run: bash tests/iso_limine_test.sh
       # The CI package cache keeps the newest version of each package.
       - run: bash tests/prune_pkg_cache_test.sh
+      # Simurvan's Hyprland (ADR 0038): the vmwgfx handle release against
+      # stand-ins for libdrm, and the patch on the exact source it builds.
+      # The build itself runs in the ISO build; the ISO E2E runs it.
+      - run: pacman -S --noconfirm --needed libdrm pkgconf && bash tests/hyprland_patch_test.sh
       # The Hyprland config against the 0.57.2 Lua API stubs, with every
       # theme rendered by the binary just built.
       - run: python3 tests/hypr_lua_check.py target/debug/simurvan

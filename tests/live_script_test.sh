@@ -91,6 +91,34 @@ check "…which says it runs it" has "$work/dev/ttyS0" "running $U"
 run "script=$U console=ttyS0,115200" 0
 check "once per boot: a second login runs nothing again" asked 0
 
+# A serial write cut off (systemd hangs the tty up when serial-getty
+# starts): /dev/full stands in for a tty whose writes fail, then it
+# becomes writable again.
+serial_run() { # serial_run RETRIES: one boot, ttyS0 failing at first
+    new_boot
+    printf 'script=%s console=ttyS0,115200\n' "$U" >"$work/cmdline"
+    printf '0\n' >"$work/curl-plan"
+    rm -f -- "$work/asked" "$work/dev/ttyS0"
+    ln -s /dev/full "$work/dev/ttyS0"
+    WORK=$work PATH=$work/bin:$PATH SIMURVAN_CMDLINE=$work/cmdline SIMURVAN_DEV=$work/dev \
+        SIMURVAN_SCRIPT_DEST=$work/startup SIMURVAN_SCRIPT_TRIES=5 SIMURVAN_SCRIPT_PAUSE=0 \
+        SIMURVAN_ONLINE_WAIT=2 SIMURVAN_SERIAL_RETRIES=$1 SIMURVAN_SERIAL_PAUSE=0.1 \
+        bash "$AS" >"$work/out" 2>&1
+}
+if [[ -w /dev/full ]]; then
+    (sleep 0.5; rm -f -- "$work/dev/ttyS0"; : >"$work/dev/ttyS0") &
+    swap=$!
+    serial_run 40
+    wait "$swap"
+    check "a serial write that fails is made again: the running line reaches it whole" has "$work/dev/ttyS0" "simurvan script=: running $U"
+    check "…and the script ran" has "$work/out" "RAN"
+    start=$SECONDS
+    serial_run 2
+    check "a serial console that never takes a write: bounded, the script still runs" has "$work/out" "RAN"
+    check "…within the bound" test $((SECONDS - start)) -lt 10
+    rm -f -- "$work/dev/ttyS0"
+fi
+
 rm -f -- "$work/startup"
 run "script=$U console=ttyS0,115200" 22
 check "an HTTP error is not retried" asked 1

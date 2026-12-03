@@ -4,15 +4,17 @@
 # user `builder`, created if missing.
 #
 #   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--quickshell]
-#                                       [--only PACKAGE]...
+#                                       [--hyprland] [--only PACKAGE]...
 #
 # --only builds just the named packages (simurvan, simurvan-keyring,
-# simurvan-snapshot, quickshell): installer/install.sh needs only the
-# keyring to trust the repository, with no Rust build.
+# simurvan-snapshot, quickshell, hyprland): installer/install.sh needs only
+# the keyring to trust the repository, with no Rust build.
 #
 # --quickshell also builds Simurvan's Quickshell (ADR 0015) against the Qt
-# installed here: run it on a system that follows the Arch snapshot
-# (packaging/use-snapshot.sh), or it links whatever Qt this machine has.
+# installed here, and --hyprland Simurvan's patched Hyprland (ADR 0038)
+# against the libraries installed here: run them on a system that follows
+# the Arch snapshot (packaging/use-snapshot.sh), or they link whatever this
+# machine has.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -23,13 +25,15 @@ OUT=${1:?OUT_DIR}
 shift
 BIN=''
 QUICKSHELL=0
+HYPRLAND=0
 ONLY=()
 while (($#)); do
     case $1 in
         --bin) BIN=$(realpath -- "$2"); shift ;;
         --quickshell) QUICKSHELL=1 ;;
+        --hyprland) HYPRLAND=1 ;;
         --only)
-            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell)$ ]] ||
+            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell|hyprland)$ ]] ||
                 { echo "--only: not a package here: ${2:-}" >&2; exit 2; }
             ONLY+=("$2")
             shift ;;
@@ -58,20 +62,27 @@ if [[ -n $BIN ]]; then
 fi
 pkgs=(simurvan simurvan-keyring simurvan-snapshot)
 if ((${#ONLY[@]})); then
-    pkgs=("${ONLY[@]}")
+    pkgs=()
     for p in "${ONLY[@]}"; do
-        if [[ $p == quickshell ]]; then QUICKSHELL=1; fi
+        case $p in
+            quickshell) QUICKSHELL=1 ;;
+            hyprland) HYPRLAND=1 ;;
+            *) pkgs+=("$p") ;;
+        esac
     done
-    pkgs=("${pkgs[@]/quickshell/}")
-    mapfile -t pkgs < <(printf '%s\n' "${pkgs[@]}" | grep -v '^$')
 fi
-if ((QUICKSHELL)); then
-    # makepkg runs with --nodeps as builder: install what it needs first.
+# The packages built from someone else's source against the snapshot's
+# libraries: makepkg runs with --nodeps as builder, so install what each
+# needs first (sonames are provided by the packages also named).
+own_build() { # own_build NAME
+    local deps
     # shellcheck disable=SC2016
-    mapfile -t qdeps < <(bash -c 'source "$1"; printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$ROOT/packaging/quickshell/PKGBUILD" | grep -v '\.so$' | sed 's/[<>=].*//')
-    pacman -S --needed --noconfirm "${qdeps[@]}" >/dev/null || die "cannot install Quickshell's build dependencies"
-    pkgs+=(quickshell)
-fi
+    mapfile -t deps < <(bash -c 'source "$1"; printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$ROOT/packaging/$1/PKGBUILD" | grep -v '\.so$' | sed 's/[<>=].*//')
+    pacman -S --needed --noconfirm "${deps[@]}" >/dev/null || die "cannot install $1's build dependencies"
+    pkgs+=("$1")
+}
+if ((QUICKSHELL)); then own_build quickshell; fi
+if ((HYPRLAND)); then own_build hyprland; fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash
 for pkg in "${pkgs[@]}"; do
     runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \

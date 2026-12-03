@@ -1,0 +1,135 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan's build of Hyprland (ADR 0038): Hyprland's own release, built
+# on Simurvan's Arch snapshot with one patch of Simurvan's, and served from
+# the [simurvan] repository, which pacman reads before Arch's.
+#
+# The patch (vmwgfx-dmabuf-handles.patch, with simurvan-drm-handles.hpp):
+# on VMware's vmwgfx, the handle Hyprland gets when it test-imports a
+# client's dmabuf can be a TTM surface handle that GEM_CLOSE refuses, and
+# Hyprland then refused every buffer a GPU client drew (Hyprland issue
+# 16175, aquamarine issue 360). It is released with DRM_VMW_UNREF_SURFACE
+# instead, on vmwgfx only. Every other driver runs Hyprland's code as is.
+#
+# The version is the snapshot's Hyprland with Arch's pkgrel and one more
+# number: 0.57.2-2.1 is Arch's 0.57.2-2 with this patch. When the snapshot
+# moves to another Hyprland (or Arch rebuilds it), packaging/move-snapshot.sh
+# follows Arch's pkgrel or stops for a new pkgver here (the patch is then
+# checked against the new source by tests/hyprland_patch_test.sh).
+#
+# The libraries Hyprland links are named as sonames (libaquamarine.so,
+# ...): makepkg writes their version into the package, so pacman never
+# installs this build next to a library it was not built against.
+
+pkgname=hyprland
+pkgver=0.57.2
+pkgrel=2.1
+pkgdesc='Dynamic tiling Wayland compositor (Simurvan build: vmwgfx dmabuf handles)'
+# x86_64 only: aarch64 keeps Arch Linux ARM's Hyprland for now (ADR 0038).
+arch=(x86_64)
+url='https://github.com/hyprwm/Hyprland'
+license=(BSD-3-Clause)
+# No debug split: nobody installs it.
+options=(!debug)
+depends=(aquamarine libaquamarine.so
+         cairo
+         glib2 libgio-2.0.so libgobject-2.0.so
+         glibc
+         glslang
+         hyprcursor libhyprcursor.so
+         hyprgraphics libhyprgraphics.so
+         hyprland-guiutils
+         hyprlang libhyprlang.so
+         hyprutils libhyprutils.so
+         hyprwire libhyprwire.so
+         lcms2 liblcms2.so
+         libcanberra libcanberra.so
+         libdrm
+         libei libeis.so
+         libgcc
+         libglvnd libEGL.so libGLESv2.so
+         libinput
+         libstdc++
+         libx11
+         libxcb
+         libxcomposite
+         libxcursor
+         libxfixes
+         libxkbcommon libxkbcommon.so
+         libxrender
+         lua
+         mesa
+         muparser
+         opengl-driver
+         pango libpango-1.0.so libpangocairo-1.0.so
+         pixman libpixman-1.so
+         re2 libre2.so
+         readline libreadline.so
+         sdbus-cpp libsdbus-c++.so
+         tomlplusplus libtomlplusplus.so
+         util-linux-libs libuuid.so
+         wayland libwayland-server.so
+         wayland-protocols
+         xcb-proto
+         xcb-util
+         xcb-util-errors
+         xcb-util-image
+         xcb-util-keysyms
+         xcb-util-renderutil
+         xcb-util-wm
+         xorg-xwayland)
+makedepends=(cmake
+             glaze
+             hyprland-protocols
+             hyprwayland-scanner
+             ninja
+             xorgproto)
+provides=(wayland-compositor)
+optdepends=('xdg-desktop-portal-hyprland: xdg-desktop-portal backend for hyprland')
+_src="Hyprland-$pkgver"
+source=("$_src.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.gz"
+        vmwgfx-dmabuf-handles.patch
+        simurvan-drm-handles.hpp)
+sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
+            'f72dcb2d10a759947a7058190797a695c42b97f86ce2af8bb47540862fbeea1f'
+            'd6a33308ea57df86c7ef6c0f717f791515504c731e84c713dff320e53e191104')
+
+prepare() {
+	cd hyprland-source || return 1
+	install -m0644 "$srcdir/simurvan-drm-handles.hpp" src/protocols/SimurvanDrmHandles.hpp
+	patch -Np1 -i "$srcdir/vmwgfx-dmabuf-handles.patch"
+	# start-hyprland asks for glaze 7; the snapshot has a newer glaze, and
+	# without one CMake would download glaze 7 while building. Take the
+	# installed one (FETCHCONTENT_FULLY_DISCONNECTED below keeps the build
+	# off the network either way).
+	sed -i 's/find_package(glaze 7\.\.\.<8 QUIET)/find_package(glaze QUIET)/' start/CMakeLists.txt
+	grep -q 'find_package(glaze QUIET)' start/CMakeLists.txt || { echo "start/CMakeLists.txt: the glaze line moved" >&2; return 1; }
+}
+
+build() {
+	cd hyprland-source || return 1
+	local cmake_options=(
+		-D CMAKE_BUILD_TYPE=Release
+		-D CMAKE_INSTALL_PREFIX=/usr
+		-D CMAKE_SKIP_RPATH=ON
+		-D NO_HYPRPM=ON
+		-D FETCHCONTENT_FULLY_DISCONNECTED=ON
+		# The source tree sits inside Simurvan's checkout while it builds: do
+		# not let CMake read that repository's git state.
+		-D CMAKE_DISABLE_FIND_PACKAGE_Git=ON
+	)
+	cmake -G Ninja -B build -W no-dev "${cmake_options[@]}"
+	cmake --build build
+}
+
+check() {
+	# The patched code is in the binary that is packaged.
+	grep -aq '\[simurvan\] linux-dmabuf' hyprland-source/build/Hyprland
+}
+
+package() {
+	cd hyprland-source || return 1
+	DESTDIR="$pkgdir" cmake --install build
+	# A build-time template, not a header anyone includes.
+	rm -f -- "$pkgdir/usr/include/hyprland/src/version.h.in"
+	install -Dm0644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
+}

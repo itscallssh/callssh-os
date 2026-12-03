@@ -103,6 +103,14 @@ the installer printed (its last screen names the step that stopped).
   desktop is slower than with GPU drawing; give the VM 2 or more CPUs. An
   app you start from your own key needs `simurvan.client` in front of it
   (see `keys.lua`) to draw the same way.
+  Simurvan's own build of Hyprland (ADR 0038) carries a fix for the cause:
+  it releases the TTM surface handles vmwgfx hands out, which Arch's
+  Hyprland cannot. It is built and tested on every other GPU, but nobody
+  has run it on VMware yet (QEMU cannot run vmwgfx), so software drawing
+  stays the default there. To try GPU drawing, delete the first line of
+  `/etc/simurvan/client.env` and the variables below it, and log in again;
+  if the screen stays black, the watchdog above brings back the text
+  login and software rendering. Reports of how it went are welcome.
 - **Any VM or GPU:** if the login screen stays black, Simurvan gives you the
   text login on the same screen after 20 s, and the next start tries
   software rendering. `simurvan doctor` (check `graphics`) and

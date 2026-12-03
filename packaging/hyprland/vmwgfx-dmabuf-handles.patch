@@ -1,0 +1,80 @@
+Simurvan's patch to Hyprland 0.57.2 (packaging/hyprland, ADR 0038).
+
+linux-dmabuf: let go of a vmwgfx TTM surface handle after the import test.
+
+CLinuxDMABUFParamsResource::commence() imports each plane of a client's
+dmabuf on the main DRM device and drops the handle again. On VMware's
+vmwgfx the handle of a surface buffer is a TTM handle, which GEM_CLOSE
+refuses with EINVAL, so every GPU client's buffer was refused (Hyprland
+issue 16175, aquamarine issue 360). The release now goes through
+SimurvanDrm::releaseImportedHandle (SimurvanDrmHandles.hpp, copied in by
+the PKGBUILD): GEM_CLOSE first, DRM_VMW_UNREF_SURFACE only on vmwgfx after
+an EINVAL. The failure log names the handle, the plane and each errno.
+
+--- a/src/protocols/LinuxDMABUF.cpp
++++ b/src/protocols/LinuxDMABUF.cpp
+@@ -5,7 +5,9 @@
+ #include "../helpers/MiscFunctions.hpp"
+ #include "../helpers/Format.hpp"
+ #include <sys/mman.h>
++#include <cstring>
+ #include <xf86drm.h>
++#include "SimurvanDrmHandles.hpp"
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include "core/Compositor.hpp"
+@@ -275,16 +277,32 @@
+     if (!PROTO::linuxDma->m_mainDeviceFD.isValid())
+         return true;
+ 
++    const int fd = PROTO::linuxDma->m_mainDeviceFD.get();
++
++    // Simurvan (ADR 0038): vmwgfx hands out TTM surface handles that
++    // GEM_CLOSE cannot close; see SimurvanDrmHandles.hpp.
++    auto& vmwgfx = PROTO::linuxDma->m_mainDeviceIsVmwgfx;
++    if (!vmwgfx.has_value()) {
++        vmwgfx = SimurvanDrm::driverIsVmwgfx(fd);
++        if (*vmwgfx)
++            LOG(Log::INFO, "[simurvan] linux-dmabuf: the main device is vmwgfx; a handle GEM_CLOSE refuses is released with DRM_VMW_UNREF_SURFACE");
++    }
++
+     for (int i = 0; i < m_attrs.planes; i++) {
+         uint32_t handle = 0;
+ 
+-        if (drmPrimeFDToHandle(PROTO::linuxDma->m_mainDeviceFD.get(), m_attrs.fds.at(i), &handle)) {
++        if (drmPrimeFDToHandle(fd, m_attrs.fds.at(i), &handle)) {
+             LOG(Log::ERR, "Failed to import dmabuf fd {} on plane {}", m_attrs.fds.at(i), i);
+             return false;
+         }
+ 
+-        if (drmCloseBufferHandle(PROTO::linuxDma->m_mainDeviceFD.get(), handle)) {
+-            LOG(Log::ERR, "Failed to close dmabuf handle");
++        const auto released = SimurvanDrm::releaseImportedHandle(fd, handle, *vmwgfx);
++        if (released.how == SimurvanDrm::eRelease::FAILED) {
++            if (released.vmwTried)
++                LOG(Log::ERR, "Failed to close dmabuf handle {} on plane {}: GEM_CLOSE: {}, DRM_VMW_UNREF_SURFACE: {}", handle, i, strerror(released.gemErrno),
++                    strerror(released.vmwErrno));
++            else
++                LOG(Log::ERR, "Failed to close dmabuf handle {} on plane {}: GEM_CLOSE: {}", handle, i, strerror(released.gemErrno));
+             return false;
+         }
+     }
+--- a/src/protocols/LinuxDMABUF.hpp
++++ b/src/protocols/LinuxDMABUF.hpp
+@@ -3,6 +3,7 @@
+ #include <vector>
+ #include <array>
+ #include <cstdint>
++#include <optional>
+ #include "WaylandProtocol.hpp"
+ #include "wayland.hpp"
+ #include "linux-dmabuf-v1.hpp"
+@@ -137,6 +138,8 @@
+     UP<CDMABUFFormatTable>                        m_formatTable;
+     dev_t                                         m_mainDevice;
+     Hyprutils::OS::CFileDescriptor                m_mainDeviceFD;
++    // Simurvan (ADR 0038): is m_mainDeviceFD's driver vmwgfx? Asked on first use.
++    std::optional<bool>                           m_mainDeviceIsVmwgfx;
+     CHyprSignalListener                           m_configRefreshed;
+ 
+     friend class CLinuxDMABUFResource;

@@ -14,6 +14,11 @@
 #   pull request's Limine probe then proves its behaviour, ADR 0021);
 # - when the new day's qt6-base differs from the old day's, quickshell's
 #   pkgrel goes up by 0.1 (ADR 0015: it is built against one exact Qt).
+# - Simurvan's Hyprland (ADR 0038) follows the new day's Arch hyprland: the
+#   same pkgver and a new Arch pkgrel (a rebuild, often for a library's new
+#   soname) gives pkgrel=<Arch's>.1; another pkgver stops the move, since the
+#   patch must be checked against the new source by hand
+#   (packaging/hyprland, tests/hyprland_patch_test.sh).
 #
 # Prints what it changed. ARCHIVE_URL from snapshot.conf, or MOVE_ARCHIVE_URL
 # (and MOVE_TODAY, YYYYMMDD) for tests (tests/move_snapshot_test.sh).
@@ -25,6 +30,7 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 CONF=$HERE/snapshot.conf
 SNAP_PKGBUILD=$HERE/simurvan-snapshot/PKGBUILD
 QS_PKGBUILD=$HERE/quickshell/PKGBUILD
+HY_PKGBUILD=$HERE/hyprland/PKGBUILD
 die() { printf 'move-snapshot: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
@@ -51,6 +57,17 @@ lim=$(tar -tzf "$work/extra.db" | sed -n 's|^\(\./\)\{0,1\}limine-\([0-9][^/]*-[
 qt_old=$(qt "$work/old-extra.db")
 qt_new=$(qt "$work/extra.db")
 [[ -n $qt_old && -n $qt_new ]] || die "qt6-base not found in extra.db"
+# Hyprland: decided before anything is written, so a stop leaves no half move.
+hy_arch=$(tar -tzf "$work/extra.db" | sed -n 's|^\(\./\)\{0,1\}hyprland-\([0-9][^/]*-[^/-]*\)/$|\2|p' | head -n1)
+[[ -n $hy_arch ]] || die "hyprland not found in $new's extra.db"
+hy_ver=$(sed -n 's/^pkgver=//p' "$HY_PKGBUILD")
+hy_rel=$(sed -n 's/^pkgrel=//p' "$HY_PKGBUILD")
+[[ $hy_rel =~ ^([0-9]+)\.([0-9]+)$ ]] || die "hyprland pkgrel is not <Arch's>.<Simurvan's>: $hy_rel"
+hy_base=${BASH_REMATCH[1]}
+[[ ${hy_arch%-*} == "$hy_ver" ]] ||
+    die "$new has Hyprland $hy_arch and Simurvan builds $hy_ver: move packaging/hyprland to it first (source, checksum, the patch checked by tests/hyprland_patch_test.sh; ADR 0038)"
+hy_arch_rel=${hy_arch##*-}
+[[ $hy_arch_rel =~ ^[0-9]+$ ]] || die "Arch's hyprland pkgrel is not a number: $hy_arch"
 
 sed -i -e "s|^SNAPSHOT=.*|SNAPSHOT=$new|" -e "s|^LIMINE=.*|LIMINE=$lim|" "$CONF"
 sed -i -e "s|^pkgver=.*|pkgver=${new//\//.}|" -e "s|^pkgrel=.*|pkgrel=1|" "$SNAP_PKGBUILD"
@@ -73,4 +90,12 @@ if [[ $qt_old != "$qt_new" ]]; then
     say "qt6-base: $qt_old -> $qt_new; quickshell pkgrel $rel -> $next"
 else
     say "qt6-base: $qt_new on both days; quickshell unchanged"
+fi
+
+if [[ $hy_arch_rel != "$hy_base" ]]; then
+    sed -i "s|^pkgrel=.*|pkgrel=$hy_arch_rel.1|" "$HY_PKGBUILD"
+    grep -qx "pkgrel=$hy_arch_rel.1" "$HY_PKGBUILD" || die "could not follow Arch's hyprland pkgrel"
+    say "hyprland: Arch rebuilt it ($hy_ver-$hy_base -> $hy_arch); Simurvan's pkgrel $hy_rel -> $hy_arch_rel.1"
+else
+    say "hyprland: $hy_arch, as Simurvan's $hy_ver-$hy_rel is built on; unchanged"
 fi

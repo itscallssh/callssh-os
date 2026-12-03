@@ -174,12 +174,13 @@ stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 echo "$stage" >"$STATE/stage.now"
 say "$mode, stage $stage; GPU: $(gpu_line)"
 
-# ADR 0035 (amendment of 2026-12-03): the fallback image built on a virtio
-# GPU has virtio_gpu. The GPU's PCI function is bound by virtio-pci, which
-# is all the fallback took before (no virtio_gpu: no KMS driver, the
-# fallback boot on the firmware's framebuffer or none); the DRM card's
-# own driver is virtio_gpu. Built here as the preset's fallback entry
-# builds it (state.rs FALLBACK_BUILD), into /tmp, after the screens.
+# ADR 0035 (amendment of 2026-12-03): on a virtio GPU, simurvan machine
+# gpu-modules names virtio_gpu (the GPU's PCI function is bound by
+# virtio-pci, and so is its DRM card's device; virtio_gpu drives the
+# virtio device under it), and the fallback image built here, as the
+# preset's fallback entry builds it (state.rs FALLBACK_BUILD), holds it.
+# The image had it before too, through mkinitcpio's block hook; the
+# FALLBACK lines say which hook added it.
 fallback_has_virtio_gpu() {
     local fb=/tmp/e2e-fallback.img pci='' d mods drm t0=$SECONDS
     for d in /sys/bus/pci/devices/*; do

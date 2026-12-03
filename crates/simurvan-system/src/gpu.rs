@@ -9,18 +9,18 @@
 //! reaches the disk and types on any machine (every storage and input
 //! driver stays) while carrying firmware only for GPUs that are here.
 //!
-//! The modules come from two places, both read from sysfs as bound now
-//! (the drivers this machine really uses: Simurvan's own builds run on this
-//! machine, the installer's on the live system of the same hardware):
+//! The modules come from sysfs, as bound now (the drivers this machine
+//! really uses: Simurvan's own builds run on this machine, the installer's
+//! on the live system of the same hardware):
 //!
-//! - every DRM device (`/sys/class/drm/cardN`): the driver of the device
-//!   behind it. That is the GPU driver itself even when the GPU sits
-//!   behind a bus driver: a virtio GPU's PCI function is bound by
-//!   `virtio_pci`, and `virtio_gpu` drives the virtio device under it.
-//!   Without this, a virtio GPU's fallback had no `virtio_gpu`.
 //! - every PCI device of class `0x03` (VGA, XGA, 3D or other display
-//!   controller): its PCI driver (for a virtio GPU `virtio_pci`, which
-//!   `virtio_gpu` needs to be reached at all).
+//!   controller): its driver, and the drivers of the virtio devices under
+//!   it. A virtio GPU's PCI function is bound by the bus driver
+//!   `virtio_pci`; `virtio_gpu` drives the virtio device under it.
+//! - every DRM card (`/sys/class/drm/cardN`): the driver of its device,
+//!   for a GPU that is not a PCI display controller (a USB display, a
+//!   platform GPU on an ARM machine). For a PCI GPU it is the same PCI
+//!   function, so nothing new.
 //!
 //! A driver built into the kernel has no module and needs nothing (the
 //! firmware framebuffer's simpledrm is one); a device no driver took has
@@ -54,22 +54,24 @@ fn bound_module(dev: &Path) -> Option<String> {
     Some(crate::input::norm(&link.file_name()?.to_string_lossy()))
 }
 
-/// The module of the driver bound to a DRM card's device: its driver's
-/// `module` link, or else the driver's own name when the kernel has a
-/// module of that name (`sys/module/NAME`; a driver registers under its
-/// module's name). The second is for a driver whose sysfs entry has no
-/// `module` link. On QEMU's virtio GPUs (run 47127891064) the card gave
-/// nothing and only `virtio_pci` was named, with `virtio_gpu` loaded and
-/// bound: a missing link is the one way left for that (inferred; the GPU
-/// E2E's `FALLBACK` line now prints both links).
-/// A name that is built in rather than a module is harmless: the hook
-/// adds each one as optional.
-fn card_module(root: &Path, dev: &Path) -> Option<String> {
-    bound_module(dev).or_else(|| {
-        let driver = std::fs::read_link(dev.join("driver")).ok()?;
-        let name = crate::input::norm(&driver.file_name()?.to_string_lossy());
-        root.join("sys/module").join(&name).is_dir().then_some(name)
-    })
+/// The modules of the virtio devices under a PCI function (`virtioN`): a
+/// virtio GPU's PCI function is bound by `virtio_pci`, and `virtio_gpu`
+/// drives the virtio device under it. Its DRM card's device is the PCI
+/// function itself (run 47133617356: card1's device is 0000:00:02.0,
+/// driver virtio-pci), so only this names `virtio_gpu`.
+fn virtio_children(dev: &Path) -> Vec<String> {
+    let Ok(list) = std::fs::read_dir(dev) else {
+        return Vec::new();
+    };
+    list.flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_prefix("virtio")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|e| bound_module(&e.path()))
+        .collect()
 }
 
 /// Whether a `/sys/class/drm` entry is a card (`card0`), not one of its
@@ -91,7 +93,10 @@ pub fn display_modules(root: &Path) -> BTreeSet<String> {
             cards
                 .flatten()
                 .filter(|e| is_card(&e.file_name().to_string_lossy()))
-                .filter_map(|e| card_module(root, &e.path().join("device"))),
+                .flat_map(|e| {
+                    let dev = e.path().join("device");
+                    bound_module(&dev).into_iter().chain(virtio_children(&dev))
+                }),
         );
     }
     if let Ok(list) = std::fs::read_dir(root.join("sys/bus/pci/devices")) {
@@ -101,7 +106,7 @@ pub fn display_modules(root: &Path) -> BTreeSet<String> {
                 .filter(|dev| {
                     is_display(&std::fs::read_to_string(dev.join("class")).unwrap_or_default())
                 })
-                .filter_map(|dev| bound_module(&dev)),
+                .flat_map(|dev| bound_module(&dev).into_iter().chain(virtio_children(&dev))),
         );
     }
     found
@@ -212,26 +217,39 @@ mod tests {
         symlink(&conn, class.join(format!("{card}-Virtual-1"))).ok()
     }
 
+    /// A virtio device `name` under the PCI function `slot`, bound to
+    /// `driver` (a module).
+    fn virtio_child(root: &Path, slot: &str, name: &str, driver: &str) -> Option<()> {
+        let dev = root.join("sys/devices/pci0000:00").join(slot).join(name);
+        std::fs::create_dir_all(&dev).ok()?;
+        let drv = root.join("sys/bus/virtio/drivers").join(driver);
+        std::fs::create_dir_all(&drv).ok()?;
+        let module = root.join("sys/module").join(driver);
+        std::fs::create_dir_all(&module).ok()?;
+        symlink(&module, drv.join("module")).ok()?;
+        symlink(&drv, dev.join("driver")).ok()
+    }
+
     #[test]
-    fn a_virtio_gpu_is_named_by_its_drm_driver_not_only_its_pci_one() {
-        // QEMU's virtio-vga: the PCI function (class 0x030000) is bound by
-        // virtio-pci; virtio_gpu drives the virtio device under it, and
-        // that is the DRM card's device. The fallback needs both.
+    fn a_virtio_gpu_is_named_by_the_driver_of_its_virtio_device() {
+        // QEMU's virtio-vga as run 47133617356 saw it: the PCI function
+        // (class 0x030000) is bound by virtio-pci and is the DRM card's
+        // device too; virtio_gpu drives the virtio device under it. The
+        // fallback needs both.
         let t = tempfile::tempdir();
         assert!(t.is_ok(), "temp dir");
         let Ok(t) = t else { return };
         let r = t.path();
-        assert!(device(r, "0000:00:01.0", "0x030000", Some("virtio-pci")).is_some());
-        assert!(
-            drm_card(
-                r,
-                "card1",
-                "pci0000:00/0000:00:01.0/virtio0",
-                "virtio",
-                "virtio_gpu"
-            )
-            .is_some()
-        );
+        assert!(device(r, "0000:00:02.0", "0x030000", Some("virtio-pci")).is_some());
+        assert!(virtio_child(r, "0000:00:02.0", "virtio1", "virtio_gpu").is_some());
+        let pci = r.join("sys/devices/pci0000:00/0000:00:02.0");
+        let card = pci.join("drm/card1");
+        assert!(std::fs::create_dir_all(&card).is_ok());
+        assert!(symlink(&pci, card.join("device")).is_ok());
+        assert!(std::fs::create_dir_all(r.join("sys/class/drm")).is_ok());
+        assert!(symlink(&card, r.join("sys/class/drm/card1")).is_ok());
+        // Not a virtio device: a name that only starts like one.
+        assert!(std::fs::create_dir_all(pci.join("virtio_extra")).is_ok());
         // The firmware framebuffer's card: simpledrm is built in.
         assert!(
             drm_card(
@@ -245,43 +263,6 @@ mod tests {
         );
         let got: Vec<String> = display_modules(r).into_iter().collect();
         assert_eq!(got, vec!["virtio_gpu".to_owned(), "virtio_pci".to_owned()]);
-    }
-
-    #[test]
-    fn a_card_driver_with_no_module_link_is_named_by_its_loaded_module() {
-        // A driver whose sysfs entry has no `module` link (what run
-        // 47127891064 points to on virtio-vga); the module is loaded under
-        // the driver's name. A dashed driver name is the module's name.
-        let t = tempfile::tempdir();
-        assert!(t.is_ok(), "temp dir");
-        let Ok(t) = t else { return };
-        let r = t.path();
-        assert!(device(r, "0000:00:01.0", "0x030000", Some("virtio-pci")).is_some());
-        assert!(
-            drm_card(
-                r,
-                "card1",
-                "pci0000:00/0000:00:01.0/virtio1",
-                "virtio",
-                "virtio-gpu"
-            )
-            .is_some()
-        );
-        let link = r.join("sys/bus/virtio/drivers/virtio-gpu/module");
-        assert!(std::fs::remove_file(&link).is_ok(), "no module link");
-        assert!(
-            std::fs::rename(
-                r.join("sys/module/virtio-gpu"),
-                r.join("sys/module/virtio_gpu")
-            )
-            .is_ok()
-        );
-        let got: Vec<String> = display_modules(r).into_iter().collect();
-        assert_eq!(got, vec!["virtio_gpu".to_owned(), "virtio_pci".to_owned()]);
-        // A driver with neither a module link nor a module: nothing.
-        assert!(std::fs::remove_dir(r.join("sys/module/virtio_gpu")).is_ok());
-        let got: Vec<String> = display_modules(r).into_iter().collect();
-        assert_eq!(got, vec!["virtio_pci".to_owned()]);
     }
 
     #[test]

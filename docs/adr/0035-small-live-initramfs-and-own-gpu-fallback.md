@@ -175,45 +175,39 @@ on the EFI partition, so it stays close to what the image takes.
   too little memory, with Simurvan's boot screen on screen; it prints the
   initramfs size and the kernel's unpack times.
 
-## Amendment (2026-12-03): a GPU's driver is its DRM card's, not only its PCI function's
+## Amendment (2026-12-03): a virtio GPU's driver, and GPUs that are not PCI display controllers
 
 Decision 4 read the modules bound to PCI devices of class `0x03`. For most
 GPUs that is the GPU driver (amdgpu, i915, nouveau, qxl, bochs, vmwgfx).
 A virtio GPU is different: its PCI function (QEMU's virtio-vga, class
 `0x030000`, or virtio-gpu-pci, `0x038000`) is bound by the bus driver
-`virtio-pci`, and `virtio_gpu` drives the virtio device under it (the GPU
-E2E saw `gpu card1 virtio-pci 0x1af4` in machine.txt, run 47098594508). So
-on a virtio GPU `simurvan machine gpu-modules` said only `virtio_pci`, and
-the fallback image had no KMS driver for the screen: its boot drew on the
-firmware's framebuffer at best.
+`virtio-pci`, and `virtio_gpu` drives the virtio device under it. Its DRM
+card's device is the PCI function itself (run 47133617356: card1's device
+`0000:00:02.0`, driver virtio-pci), so on a virtio GPU
+`simurvan machine gpu-modules` said only `virtio_pci`.
 
-`simurvan machine gpu-modules` now also reads every DRM card
-(`/sys/class/drm/cardN`, not its connectors or render nodes): the module
-of the driver bound to the card's device. That is the GPU driver whatever
-bus it sits on (`virtio_gpu` on virtio, `udl` on USB), and a built-in one
-(the firmware framebuffer's `simpledrm`) adds nothing, as before. When the
-driver's sysfs entry has no `module` link, the driver's own name is taken
-if the kernel has a module of that name (`/sys/module/NAME`): the first
-E2E of this change (run 47127891064) still named only `virtio_pci` with
-`virtio_gpu` loaded and bound. That run's fallback image held
-`virtio-gpu.ko` all the same, brought by another build hook, so the boot
-bug was not there in practice; `gpu-modules` naming it keeps it from
-depending on that hook. The PCI
-display controllers' drivers stay in the list: `virtio_gpu` is reached
-only through `virtio_pci`. A device's modalias is not needed: a GPU with
-no driver bound has no card and still has nothing to add, as decision 4
-says.
+The suspected boot bug was not there: the GPU E2E built the fallback on
+both virtio GPUs and it held `virtio-gpu.ko` all the same, added by
+mkinitcpio's `block` hook, which takes the virtio drivers (runs
+47127891064 and 47133617356, `mkinitcpio -v`). The fallback did not
+depend on `gpu-modules` for it, only on that hook.
 
-Machines installed on a virtio GPU get the driver in their fallback at the
-next build of the image (a kernel upgrade builds every image of the
-preset); the fallback fact still rebuilds only an image with other GPUs'
-drivers.
+`simurvan machine gpu-modules` now names what this machine's GPU really
+needs, whatever another hook does:
 
-Test: Rust, a fake sysfs with virtio-vga (PCI function bound by
-virtio-pci, its DRM card by virtio_gpu, and simpledrm built in) gives
+- for each PCI display controller, also the drivers of the virtio devices
+  under it (`virtioN`): `virtio_gpu` beside `virtio_pci`;
+- every DRM card (`/sys/class/drm/cardN`, not its connectors or render
+  nodes): the module of its device's driver, for a GPU that is no PCI
+  display controller (a USB display's `udl`, an ARM machine's platform
+  GPU). A built-in one (the firmware framebuffer's `simpledrm`) adds
+  nothing, as before.
+
+Test: Rust, a fake sysfs laid out as run 47133617356 saw virtio-vga gives
 `virtio_gpu` and `virtio_pci`; a USB display with no PCI display device
 is found by its card; connectors and render nodes are not cards. GPU E2E:
 on the virtio-vga and virtio-gpu-pci cases the guest builds the fallback
-image as the preset does (`-S autodetect,kms -A simurvan-kms`), lists its
-DRM modules (`FALLBACK` line: the PCI driver, what `gpu-modules` says,
-the image's DRM modules) and fails unless `virtio_gpu` is in both.
+image as the preset does (`-S autodetect,kms -A simurvan-kms`), prints
+each card's driver, the hook that added `virtio-gpu` and the image's DRM
+modules (`FALLBACK` lines), and fails unless `gpu-modules` names
+`virtio_gpu` and the image holds it.

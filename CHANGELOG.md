@@ -6,7 +6,7 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Fixed (ADR 0035, amendment of 2026-12-03)
-- The fallback initramfs of a machine with a virtio GPU (QEMU's virtio-vga, virtio-gpu-pci) has `virtio_gpu`: `simurvan machine gpu-modules` read only the driver of the GPU's PCI function, which there is the bus driver `virtio-pci`, and now also reads the driver of each DRM card. The GPU E2E builds the fallback image on both virtio cases and fails without `virtio_gpu` in it.
+- `simurvan machine gpu-modules` names `virtio_gpu` on a virtio GPU (QEMU's virtio-vga, virtio-gpu-pci): it read only the driver of the GPU's PCI function, which there is the bus driver `virtio-pci`, and now also reads the virtio devices under it, and each DRM card's driver for GPUs that are not PCI display controllers (USB displays, ARM platform GPUs). The fallback image already held `virtio-gpu` through mkinitcpio's `block` hook (shown by the GPU E2E), so virtio machines did boot it; it no longer depends on that hook. The GPU E2E builds the fallback on both virtio cases and checks both.
 
 ### Fixed
 - The live ISO's `script=` (Simurvan's own `/root/.automated_script.sh` instead of releng's): it starts `network-online.target` itself (nothing else pulls it in) within a bound, every failed download try is logged on the console and the serial consoles named on the command line, with curl's message and the network's addresses and route; a server or network not up yet is retried a bounded number of times, an HTTP error is reported at once, and a script that never arrives says so instead of leaving a silent prompt (an E2E boot sat at its prompt from 138 s with no request in the server's log).

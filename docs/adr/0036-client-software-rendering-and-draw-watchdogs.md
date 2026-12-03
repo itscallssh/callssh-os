@@ -155,3 +155,36 @@ never in CI:
 - Apps a person starts outside Simurvan's keys and launcher (their own
   binds without `simurvan.client`) get Hyprland's environment, without the
   set; D-Bus-started apps get it anyway.
+
+## Amendment (2026-12-03): the desktop used by its keys, and the time to the shell
+
+The install job proved that the greeter and the shell draw, and that two
+apps open. It did not prove the rest of what a person does in the first
+minute, nor how long the shell takes after the password.
+
+- **The desktop by its keys.** On boot 1, after the boot is judged clean,
+  every step is a key the host types through QMP and every result is read
+  back from saman's Hyprland, never from a process list: Super+Enter and
+  Super+E map foot and Nautilus on workspace 1; Super+T floats the focused
+  window and Super+T tiles it again (`activewindow`); Super+Shift+2 moves
+  it to workspace 2, Super+1 and Super+2 show each workspace with its own
+  window focused, Super+Shift+1 brings it back and workspace 2 is gone
+  (`workspaces`, `activeworkspace`, `clients`); Super+Space opens the
+  launcher, found as fuzzel's layer by its pid (`layers`), and Escape closes
+  it; the portal's file chooser maps floating, as `rules.lua` asks, and
+  answers; Super+Q closes the focused window and then the other. The
+  steps hold whether or not the view follows a moved window.
+- **A failed step keeps its evidence.** It takes the screen as it was
+  (`desktop-fail-N.png`, through the same QMP screendump the pixel checks
+  use) and writes `hyprctl -j` of the workspace, window, workspaces,
+  clients and layers to the guest's log, which the job publishes with the
+  screens as an artifact and on its `e2e/iso-<run>` branch.
+- **Login to the shell, measured.** From logind's session-start entry for
+  saman (matched by its message id, its `USER_ID` and class `user`, not by
+  the wording, which systemd changed) to the first moment `hyprctl layers`
+  lists both the island and the rail, asked every 0.2 s. The guest prints
+  it (`E2E-TIME login-to-shell-layers`), the runner keeps it, and the run's
+  speed summary (ADR 0037) shows it. It is measured, not yet held to a
+  budget: a budget comes once a few runs show its spread on the runners.
+- Not covered: a person's own keys in `~/.config/simurvan/keys.lua`, and
+  the panels' keys (Super+P, Super+comma); the shell's own tests own those.

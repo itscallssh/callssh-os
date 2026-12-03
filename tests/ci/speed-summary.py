@@ -8,11 +8,13 @@ comment, no file.
   speed-summary.py --jobs JOBS.json --runs RUNS.json [--run-id ID]
                    [--timings TIMINGS.tsv] [--iso-bytes N]
                    [--compression NAME] [--installed-seconds N]
-                   [--now ISO8601]
+                   [--login-shell-ms N] [--now ISO8601]
 
 JOBS.json   GET /repos/O/R/actions/runs/ID/jobs (this run)
 RUNS.json   GET /repos/O/R/actions/runs?head_sha=SHA (every workflow run)
 TIMINGS.tsv tests/e2e/iso-x86_64.sh's VM seconds: NAME, SECONDS, ended|timeout
+N (login)   milliseconds from the login to the shell's layers on boot 1
+            (tests/e2e/iso-guest.sh, E2E-TIME login-to-shell-layers)
 """
 
 import argparse
@@ -84,7 +86,7 @@ def runs_part(runs, run_id, now):
     return out
 
 
-def timings_part(path, installed):
+def timings_part(path, installed, login_ms=""):
     rows, chains = [], {"canary": 0, "kernel": 0}
     with open(path) as f:
         for line in f:
@@ -104,6 +106,9 @@ def timings_part(path, installed):
     out += ["", f"Canary chain {chains['canary']} s, kernel chain {chains['kernel']} s, side by side."]
     if installed:
         out.append(f"The installer itself: {installed} s (its own count, after the cut-off install).")
+    if str(login_ms).isdigit():
+        out.append(f"Login to the shell's layers on boot 1: {int(login_ms)} ms "
+                   "(logind's session of the user to the island and the rail in hyprctl layers).")
     return out
 
 
@@ -116,6 +121,7 @@ def main(argv=None):
     p.add_argument("--iso-bytes", type=int)
     p.add_argument("--compression", default="")
     p.add_argument("--installed-seconds", default="")
+    p.add_argument("--login-shell-ms", default="")
     p.add_argument("--now")
     a = p.parse_args(argv)
     now = when(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
@@ -130,7 +136,7 @@ def main(argv=None):
                 f"{a.compression or 'unknown'} compression (ADR 0037).", ""]
     if a.timings:
         try:
-            part = timings_part(a.timings, a.installed_seconds)
+            part = timings_part(a.timings, a.installed_seconds, a.login_shell_ms)
         except OSError:
             part = ["The install job left no timings."]
         out += part + [""]

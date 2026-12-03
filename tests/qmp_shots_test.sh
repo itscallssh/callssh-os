@@ -100,6 +100,8 @@ check "and types nothing else" test "$(keys 'a{super-1}' de)" = "[['a'], ['meta_
 check "an unknown name types nothing" test "$(keys '{super-?}{hyper-e}' us)" = "[]"
 # The terminal (Super+Enter) and a window to workspace 2 and back
 # (Super+Shift+digit), as keys.lua binds them.
+check "{super-space} is Super with Space (the launcher)" test "$(keys '{super-space}{space}' de)" = "[['meta_l', 'spc'], ['spc']]"
+check "{super-t} and {super-q} are Super with T and Q on either keyboard" test "$(keys '{super-t}{super-q}' de)" = "[['meta_l', 't'], ['meta_l', 'q']]"
 check "{super-ret} is Super with Enter" test "$(keys '{super-ret}' de)" = "[['meta_l', 'ret']]"
 check "{super-shift-2} is Super and Shift with 2" test "$(keys '{super-shift-2}{super-shift-1}' de)" = "[['meta_l', 'shift', '2'], ['meta_l', 'shift', '1']]"
 check "Super with two keys or an unknown key types nothing" test "$(keys '{super-ab}{super-shift-}{super-shift-?}{super--}' us)" = "[]"

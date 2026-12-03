@@ -72,16 +72,27 @@ boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 On boot 1 the screens are judged by their pixels on the host (QEMU's
 screendump when the guest asks): `greeter` before the password
 (`check_greeter.py`), `desktop` once the shell's layers are up and
-`desktop-apps` with two windows open (`check_desktop.py`). After the boot
-is judged clean, the desktop is used as a person would, on the German
-keyboard chosen at install: Super+Enter opens foot and Super+E Nautilus,
-both mapped in `hyprctl -j clients`; Super+Shift+2 moves the focused
-window to workspace 2 and Super+Shift+1 back; an app (`portal_chooser.py`,
-which stays on the bus) asks the portal for a file chooser, its dialog
-(`xdg-desktop-portal-gtk`) maps, Escape closes it and the app gets the
-portal's answer that nothing was chosen (Response 2 from the GTK back end,
-1 from one that cancels). A screen that fails is in the artifact
-`iso-e2e-screens`.
+`desktop-apps` with two windows open (`check_desktop.py`). The time from
+the login (logind's session of saman) to the shell's island and rail in
+`hyprctl layers`, asked every 0.2 s, is logged (`E2E-TIME
+login-to-shell-layers`) and shown in the run's speed summary. After the
+boot is judged clean, the desktop is used as a person would, by its keys
+on the German keyboard chosen at install, each result read back from
+Hyprland (`hyprctl -j clients`, `activewindow`, `activeworkspace`,
+`workspaces`, `layers`): Super+Enter opens foot and Super+E Nautilus, both
+mapped on workspace 1; Super+T floats the focused window and tiles it
+again; Super+Shift+2 moves it to workspace 2, Super+1 and Super+2 show
+each workspace with its own window focused, Super+Shift+1 brings it back
+and workspace 2 is gone; Super+Space opens the launcher (fuzzel's layer)
+and Escape closes it; an app (`portal_chooser.py`, which stays on the bus)
+asks the portal for a file chooser, its dialog (`xdg-desktop-portal-gtk`)
+maps floating, Escape closes it and the app gets the portal's answer that
+nothing was chosen (Response 2 from the GTK back end, 1 from one that
+cancels); Super+Q closes the focused window, then the other. A screen that
+fails is in the artifact `iso-e2e-screens`; a desktop step that fails
+also takes the screen as it was then (`shots/desktop-fail-N.png`) and
+writes Hyprland's view of it to the guest's log. Logs and screens go to
+the branch `e2e/iso-<run id>` too, readable with plain git.
 
 ```sh
 # Ubuntu/Debian x86_64 host with KVM:

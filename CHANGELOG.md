@@ -5,6 +5,11 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0036, amendment of 2026-12-03)
+- The ISO E2E install job uses the desktop by its keys on boot 1, each result read back from Hyprland (`hyprctl -j clients`, `activewindow`, `activeworkspace`, `workspaces`, `layers`): foot and Nautilus map on workspace 1; Super+T floats the focused window and tiles it again; Super+Shift+2, Super+1, Super+2 and Super+Shift+1 move it and show each workspace with the right window focused; Super+Space opens the launcher and Escape closes it; the portal's file chooser maps floating and answers; Super+Q closes both windows. A failed step takes the screen as it was (`shots/desktop-fail-N.png`) and logs Hyprland's view of it, published with the run's logs and on its `e2e/iso-<run>` branch.
+- The time from the login to the shell's layers on boot 1 is measured (logind's session start to the island and the rail in `hyprctl layers`, every 0.2 s) and shown in the run's speed summary.
+- `qmp_shots.py` types `{space}` and `{super-space}`.
+
 ### Added (ADR 0038)
 - Simurvan builds Hyprland (`packaging/hyprland`, x86_64): the snapshot's Hyprland 0.57.2 with one patch of Simurvan's, signed and served from `[simurvan]`, in the ISO's image and installed by the installer over Arch's. On VMware's vmwgfx, Hyprland refused every buffer a GPU client drew because the import test's handle is a TTM surface handle that GEM_CLOSE cannot close (Hyprland discussion 12966, issue 16175; aquamarine issue 360); the patched linux-dmabuf releases such a handle with `DRM_VMW_UNREF_SURFACE`, only on vmwgfx and only after GEM_CLOSE's EINVAL. Every other driver keeps Hyprland's behaviour. **Not yet run on VMware** (QEMU cannot run vmwgfx), so the software drawing of ADR 0036 stays the default on vmwgfx and both watchdogs stay; `docs/ISO.md` says how to try GPU drawing.
 - `tests/hyprland_patch_test.sh` (CI): the handle release against stand-ins for libdrm, built with the real libdrm headers; the patch applies exactly to the source the PKGBUILD builds. The ISO E2E checks that the installed and running Hyprland is this build.

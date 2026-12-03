@@ -9,8 +9,9 @@
 # on its own qcow2 copy-on-write layer over the installed disk, so neither
 # reinstalls and neither sees the other's changes: canary (boots 1 to 8,
 # the updates, undo, rollback, power cut and failed trial; boot 1 also
-# the desktop at work, and its login screen and desktop screens are
-# judged by their pixels here) and kernel (a
+# the desktop at work by its keys, the time from the login to the shell,
+# and its login screen and desktop screens judged by their pixels here)
+# and kernel (a
 # real kernel update from the fresh install, boots 8 to 12). Each VM has a
 # time limit: ISO_E2E_INSTALL_TIMEOUT (1200 s; an install takes about 500),
 # ISO_E2E_FIRST_BOOT_TIMEOUT (900 s; a first boot about 220, Chromium
@@ -283,6 +284,19 @@ for s in greeter:check_greeter.py desktop:check_desktop.py desktop-apps:check_de
     else
         say "FAIL the screen ${s%%:*} is not what it should be (its pixels): shots/${s%%:*}.png in iso-e2e-screens"
         ok=0
+    fi
+done
+# Boot 1's login to the shell's layers (iso-guest.sh, E2E-TIME), for the
+# run's speed summary; a missing measure is a failure there.
+login_ms=$(grep -aoE 'E2E-TIME login-to-shell-layers [0-9]+' "$WORK/boot1.log" 2>/dev/null | grep -oE '[0-9]+$' | head -n1)
+if [[ -n $login_ms ]]; then
+    printf '%s\n' "$login_ms" >"$WORK/login-shell-ms"
+    say "boot 1: the shell's layers were up $login_ms ms after the login"
+fi
+# A step of the desktop stage that failed left the screen as it was then.
+for f in "$WORK"/shots/desktop-fail-*.png; do
+    if [[ -e $f ]]; then
+        say "FAIL the desktop stage: its screen at the failure is shots/$(basename "$f") (iso-e2e-screens, and the e2e/ branch of this run)"
     fi
 done
 for c in canary:boot kernel:kernel-boot; do

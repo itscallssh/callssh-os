@@ -6,7 +6,9 @@
 # "E2E: PASS|FAIL <name>" lines to the serial console, then
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL".
 #
-#   boot 1  the fresh install: the login screen and the desktop; no failed
+#   boot 1  the fresh install: the login screen and the desktop, the time
+#           from the login to the shell, the desktop used by its keys
+#           (windows, floating, workspaces, launcher, file chooser); no failed
 #           unit, no error in the kernel's or any service's log, the
 #           network up by itself; layout, boot, doctor, services, desktop
 #           programs; install.sh --dry-run as the user; the signed simurvan
@@ -321,14 +323,38 @@ login_screen() {
     # every check above (ADR 0036).
     shot greeter
     say "E2E-GREETER-READY"
-    for i in $(seq 1 120); do
-        pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null && break
-        sleep 1
+    # From the login to the shell on the screen: the moment logind opened
+    # saman's session (greetd opens it once the password is accepted) to
+    # the first time saman's Hyprland lists both of the shell's layers,
+    # asked every 0.2 s. Logged for the run's speed summary (E2E-TIME).
+    local shown='' opened ms lay
+    for i in $(seq 1 600); do
+        if pgrep -u saman -x Hyprland >/dev/null; then
+            lay=$(as_saman hyprctl layers 2>/dev/null)
+            if grep -q 'namespace: simurvan-island' <<<"$lay" && grep -q 'namespace: simurvan-rail' <<<"$lay"; then
+                shown=$(date +%s.%N)
+                break
+            fi
+        fi
+        sleep 0.2
     done
     if pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null; then
         pass "the password from the install logs in: saman's desktop and shell are running"
     else
         fail "login" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; pgrep -a -f 'Hyprland|quickshell|agreety')"
+    fi
+    # logind's "session started" entry (its message id), saman's by its
+    # USER_ID field, class user (not the manager session of his user
+    # manager): no dependence on the wording, which systemd changed.
+    opened=$(journalctl -b -q --no-pager -o short-unix MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 USER_ID=saman CLASS=user 2>/dev/null | head -n1 | cut -d' ' -f1)
+    [[ -n $opened ]] || opened=$(journalctl -b -q --no-pager -o short-unix MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 USER_ID=saman 2>/dev/null | head -n1 | cut -d' ' -f1)
+    ms=''
+    [[ -n $shown && $opened =~ ^[0-9]+\.[0-9]+$ ]] && ms=$(awk -v a="$opened" -v b="$shown" 'BEGIN { printf "%d", (b - a) * 1000 }')
+    if [[ $ms =~ ^[0-9]+$ ]] && ((ms < 120000)); then
+        say "E2E-TIME login-to-shell-layers $ms"
+        pass "the shell's layers were up ${ms} ms after the login (logind's session of saman to island and rail in hyprctl layers)"
+    else
+        fail "login to shell time" "session opened at '${opened:-never}', layers seen at '${shown:-never}'; $(journalctl -b -q --no-pager -u systemd-logind 2>&1 | tail -n 8)"
     fi
     # Running is not enough: the desktop must own the screen. Ask saman's
     # Hyprland for its monitors and take a picture of what it shows.
@@ -456,14 +482,50 @@ login_screen() {
 }
 
 # The desktop at work, as a person uses it, after the first boot is judged
-# clean (so what the apps log is theirs, not the boot's): the keys open
-# the terminal and the file manager, both windows are mapped; a window
-# goes to another workspace and back by its keys; an app's file chooser
-# through the portal opens and answers. The keys are typed by the host
-# (qmp_shots.py, E2E-KEYS) on the German keyboard chosen at install.
+# clean (so what the apps log is theirs, not the boot's). Every step is a
+# key the host types (qmp_shots.py, E2E-KEYS) on the German keyboard chosen
+# at install, and every result is read back from saman's Hyprland
+# (hyprctl -j clients, activewindow, activeworkspace, workspaces, layers):
+# the keys open the terminal and the file manager, both mapped on
+# workspace 1; the focused window floats and tiles again; it goes to
+# workspace 2, the view follows the workspace keys, and it comes back; the
+# launcher opens and closes; an app's file chooser through the portal
+# opens floating and answers; the close key closes both windows. A step
+# that fails leaves the screen as it was (shots/desktop-fail-N.png, in the
+# screens the run publishes) and Hyprland's view of it in the guest's log.
+DESK_FAILS=0
+desk_fail() { # desk_fail STEP DETAIL
+    local name q
+    DESK_FAILS=$((DESK_FAILS + 1))
+    name=desktop-fail-$DESK_FAILS
+    {
+        echo "--- desktop: $1 failed; the screen is shots/$name.png; Hyprland then:"
+        for q in activeworkspace activewindow workspaces clients layers; do
+            echo "-- hyprctl -j $q"
+            as_saman hyprctl -j "$q" 2>&1 | jq -c . 2>&1 | head -c 6000
+            echo
+        done
+    } >>"$STATE/log"
+    shot "$name"
+    fail "$1" "$2 (screen: shots/$name.png)"
+}
+ws_windows() { # ws_windows N: how many windows workspace N holds (0 when it does not exist)
+    as_saman hyprctl -j workspaces 2>/dev/null | jq -r --argjson n "$1" 'first(.[] | select(.id == $n) | .windows) // 0' 2>/dev/null
+}
+active_ws() { as_saman hyprctl -j activeworkspace 2>/dev/null | jq -r '.id // empty' 2>/dev/null; }
+active_addr() { as_saman hyprctl -j activewindow 2>/dev/null | jq -r '.address // empty' 2>/dev/null; }
+ws_of() { # ws_of ADDRESS: the workspace of that window, empty when it has none
+    as_saman hyprctl -j clients 2>/dev/null | jq -r --arg a "$1" 'first(.[] | select(.address == $a) | .workspace.id) // empty' 2>/dev/null
+}
+class_of() { as_saman hyprctl -j clients 2>/dev/null | jq -r --arg a "$1" 'first(.[] | select(.address == $a) | .class) // empty' 2>/dev/null; }
+layout_now() { # what the steps below assert on, for a failure's detail
+    printf 'active workspace %s, active window %s; workspaces %s; clients %s' "$(active_ws)" "$(active_addr)" \
+        "$(as_saman hyprctl -j workspaces 2>&1 | jq -c '[.[] | {id, windows}]' 2>&1)" \
+        "$(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, address, workspace: .workspace.id, floating}]' 2>&1)"
+}
 # shellcheck disable=SC2329  # the checks are called through wait_until
 desktop_actions() {
-    local foot naut addr out code c asker
+    local foot naut fa na addr other ws1 out code c asker ns
     as_saman hyprctl -j clients >/dev/null 2>&1 || { fail "desktop actions" "no hyprctl in saman's session"; return; }
     has_foot() { [[ -n $(window foot) ]]; }
     has_nautilus() { [[ -n $(window org.gnome.Nautilus) ]]; }
@@ -472,39 +534,117 @@ desktop_actions() {
         foot=$(window foot)
         pass "Super+Enter opened the terminal: foot is mapped (pid $(jq -r .pid <<<"$foot"), workspace $(jq -r .workspace.id <<<"$foot"))"
     else
-        fail "Super+Enter opens foot" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500)"
+        desk_fail "Super+Enter opens foot" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500)"
     fi
     say "E2E-KEYS {super-e}"
     if wait_until 45 has_nautilus; then
         naut=$(window org.gnome.Nautilus)
         pass "Super+E opened the file manager: Nautilus is mapped (pid $(jq -r .pid <<<"$naut"), workspace $(jq -r .workspace.id <<<"$naut"))"
     else
-        fail "Super+E opens Nautilus" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i nautilus | tail -n 10)"
+        desk_fail "Super+E opens Nautilus" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i nautilus | tail -n 10)"
     fi
     sleep 1   # both drawn
     shot desktop-apps
-    # The focused window (Nautilus, opened last) to workspace 2 and back.
-    addr=$(as_saman hyprctl -j activewindow 2>/dev/null | jq -r '.address // empty')
-    on_ws() { # on_ws N: the window at $addr is on workspace N
-        [[ $(as_saman hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" '.[] | select(.address == $a) | .workspace.id') == "$1" ]]
-    }
-    if [[ -n $addr ]] && on_ws 1; then
-        say "E2E-KEYS {super-shift-2}"
-        if wait_until 10 on_ws 2; then
-            say "E2E-KEYS {super-shift-1}"
-            wait_until 10 on_ws 1 &&
-                pass "Super+Shift+2 moved the focused window ($(as_saman hyprctl -j clients | jq -r --arg a "$addr" '.[] | select(.address == $a) | .class')) to workspace 2, Super+Shift+1 back to 1" ||
-                fail "Super+Shift+1 moves the window back" "$(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, workspace: .workspace.id}]')"
+    fa=$(jq -r '.address // empty' <<<"${foot:-}")
+    na=$(jq -r '.address // empty' <<<"${naut:-}")
+    if [[ -z $fa || -z $na ]]; then
+        fail "desktop keys" "not run: the terminal and the file manager did not both open"
+        return
+    fi
+
+    # Both on workspace 1, one of them focused: the one the keys below act on.
+    addr=$(active_addr)
+    other=$fa
+    [[ $addr == "$fa" ]] && other=$na
+    ws1=$(ws_windows 1)
+    if [[ $(ws_of "$fa") == 1 && $(ws_of "$na") == 1 && ($addr == "$fa" || $addr == "$na") ]] && ((ws1 >= 2)); then
+        pass "both windows are on workspace 1 ($ws1 windows there, hyprctl -j workspaces), $(class_of "$addr") focused"
+    else
+        desk_fail "both windows on workspace 1, one focused" "$(layout_now)"
+        return
+    fi
+
+    # Super+T floats the focused window and Super+T again tiles it.
+    floating() { [[ $(active_addr) == "$addr" && $(as_saman hyprctl -j activewindow 2>/dev/null | jq -r '.floating') == "$1" ]]; }
+    if floating false; then
+        say "E2E-KEYS {super-t}"
+        if wait_until 10 floating true; then
+            say "E2E-KEYS {super-t}"
+            if wait_until 10 floating false; then
+                pass "Super+T floated the focused window ($(class_of "$addr")), Super+T again tiled it (hyprctl -j activewindow)"
+            else
+                desk_fail "Super+T tiles the floating window again" "$(layout_now)"
+            fi
         else
-            fail "Super+Shift+2 moves the window" "$(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, workspace: .workspace.id}]')"
+            desk_fail "Super+T floats the focused window" "$(layout_now)"
         fi
     else
-        fail "a focused window on workspace 1" "active '$addr': $(as_saman hyprctl -j activewindow 2>&1 | head -c 600)"
+        desk_fail "the focused window starts tiled" "$(layout_now)"
     fi
+
+    # Super+Shift+2 sends it to workspace 2; Super+1 and Super+2 show each
+    # workspace with its own window focused; Super+Shift+1 brings it back.
+    moved() { [[ $(ws_of "$addr") == "$1" ]] && (($(ws_windows 1) == ws1 - $2)) && (($(ws_windows 2) == $2)); }
+    showing() { [[ $(active_ws) == "$1" && $(active_addr) == "$2" ]]; }
+    say "E2E-KEYS {super-shift-2}"
+    if ! wait_until 10 moved 2 1; then
+        desk_fail "Super+Shift+2 moves the focused window to workspace 2" "$(layout_now)"
+    else
+        pass "Super+Shift+2 moved $(class_of "$addr") to workspace 2 (workspace 1: $((ws1 - 1)) windows, workspace 2: 1)"
+        say "E2E-KEYS {super-1}"
+        if ! wait_until 10 showing 1 "$other"; then
+            desk_fail "Super+1 shows workspace 1 with $(class_of "$other") focused" "$(layout_now)"
+        else
+            say "E2E-KEYS {super-2}"
+            if ! wait_until 10 showing 2 "$addr"; then
+                desk_fail "Super+2 shows workspace 2 with $(class_of "$addr") focused" "$(layout_now)"
+            else
+                pass "Super+1 showed workspace 1 ($(class_of "$other") focused), Super+2 workspace 2 ($(class_of "$addr") focused) (hyprctl -j activeworkspace, activewindow)"
+                say "E2E-KEYS {super-shift-1}"
+                if wait_until 10 moved 1 0; then
+                    # Whether the view followed the window depends on
+                    # the move; Super+1 shows workspace 1 either way.
+                    on_one() { [[ $(active_ws) == 1 ]] && [[ $(active_addr) == "$addr" || $(active_addr) == "$other" ]]; }
+                    say "E2E-KEYS {super-1}"
+                    wait_until 10 on_one &&
+                        pass "Super+Shift+1 brought it back: workspace 1 holds $ws1 windows again, workspace 2 is gone" ||
+                        desk_fail "Super+1 shows workspace 1 again" "$(layout_now)"
+                else
+                    desk_fail "Super+Shift+1 brings the window back to workspace 1" "$(layout_now)"
+                fi
+            fi
+        fi
+    fi
+
+    # Super+Space opens the launcher (fuzzel, a layer on the screen);
+    # Escape closes it.
+    launcher() { # launcher up|gone
+        local p
+        p=$(pgrep -u saman -x fuzzel | head -n1)
+        if [[ $1 == gone ]]; then
+            [[ -z $p ]]
+            return
+        fi
+        [[ -n $p ]] || return 1
+        ns=$(as_saman hyprctl -j layers 2>/dev/null | jq -r --argjson p "$p" 'first(.. | objects | select(.pid? == $p) | .namespace) // empty' 2>/dev/null)
+        [[ -n $ns ]]
+    }
+    ns=''
+    say "E2E-KEYS {super-space}"
+    if wait_until 20 launcher up; then
+        sleep 1   # it takes the keyboard
+        say "E2E-KEYS {esc}"
+        wait_until 10 launcher gone &&
+            pass "Super+Space opened the launcher (fuzzel, layer '$ns' on the screen), Escape closed it" ||
+            desk_fail "Escape closes the launcher" "fuzzel: $(pgrep -a -u saman -x fuzzel)"
+    else
+        desk_fail "Super+Space opens the launcher" "fuzzel: $(pgrep -a -u saman -x fuzzel); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i fuzzel | tail -n 5)"
+    fi
+
     # An app's file chooser through the portal (xdg-desktop-portal and its
-    # GTK back end): the dialog maps, Escape closes it, the portal answers
-    # the app that no file was chosen. The asking app stays on the bus
-    # meanwhile.
+    # GTK back end): the dialog maps floating (rules.lua), Escape closes it,
+    # the portal answers the app that no file was chosen. The asking app
+    # stays on the bus meanwhile.
     install -m755 /root/e2e/portal_chooser.py /tmp/e2e-portal_chooser.py
     rm -f /tmp/e2e-portal.out
     as_saman python3 /tmp/e2e-portal_chooser.py 60 >/tmp/e2e-portal.out 2>&1 &
@@ -512,6 +652,8 @@ desktop_actions() {
     asked() { grep -q '^request ' /tmp/e2e-portal.out 2>/dev/null; }
     has_chooser() { [[ -n $(window xdg-desktop-portal-gtk) ]]; }
     if wait_until 30 asked && wait_until 30 has_chooser; then
+        local afloat
+        afloat=$(window xdg-desktop-portal-gtk | jq -r '.floating')
         sleep 1   # the dialog takes the keyboard
         say "E2E-KEYS {esc}"
         answered() { grep -q '^response \|^no response' /tmp/e2e-portal.out 2>/dev/null; }
@@ -521,14 +663,34 @@ desktop_actions() {
         # xdg-desktop-portal-gtk (its dialog's delete event; run
         # 47098594508), 1 from a back end that cancels; 0 would mean a
         # file was chosen.
-        [[ $code == 1 || $code == 2 ]] && ! has_chooser &&
-            pass "a portal file chooser answered: its dialog was mapped (xdg-desktop-portal-gtk), Escape closed it, the app got Response $code (no file chosen)" ||
-            fail "portal file chooser answers" "$(cat /tmp/e2e-portal.out); dialog still mapped: $(window xdg-desktop-portal-gtk)"
+        [[ $code == 1 || $code == 2 ]] && [[ $afloat == true ]] && ! has_chooser &&
+            pass "a portal file chooser answered: its dialog was mapped floating (xdg-desktop-portal-gtk), Escape closed it, the app got Response $code (no file chosen)" ||
+            desk_fail "portal file chooser answers" "$(cat /tmp/e2e-portal.out); floating: $afloat; dialog still mapped: $(window xdg-desktop-portal-gtk)"
     else
-        fail "portal file chooser" "$(cat /tmp/e2e-portal.out 2>&1); $(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, mapped}]' 2>&1); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i portal | tail -n 15)"
+        desk_fail "portal file chooser" "$(cat /tmp/e2e-portal.out 2>&1); $(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, mapped}]' 2>&1); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i portal | tail -n 15)"
     fi
     kill "$asker" 2>/dev/null
     wait "$asker" 2>/dev/null
+
+    # Super+Q closes the focused window, twice: both are gone.
+    gone() { [[ -z $(ws_of "$1") ]]; }
+    local first
+    first=$(active_addr)
+    if [[ $first == "$fa" || $first == "$na" ]]; then
+        local second=$fa
+        [[ $first == "$fa" ]] && second=$na
+        say "E2E-KEYS {super-q}"
+        if wait_until 10 gone "$first" && wait_until 5 showing 1 "$second"; then
+            say "E2E-KEYS {super-q}"
+            wait_until 10 gone "$second" &&
+                pass "Super+Q closed the focused window, then the other (both gone from hyprctl -j clients)" ||
+                desk_fail "Super+Q closes the second window" "$(layout_now)"
+        else
+            desk_fail "Super+Q closes the focused window and focuses the other" "$(layout_now)"
+        fi
+    else
+        desk_fail "a window of the two focused before Super+Q" "$(layout_now)"
+    fi
     # Leave the session as it was for the rest of this boot.
     for c in foot org.gnome.Nautilus; do
         out=$(window "$c" | jq -r '.pid // empty')

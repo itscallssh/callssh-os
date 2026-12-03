@@ -7,6 +7,7 @@ versioning: [SemVer](https://semver.org).
 
 ### Fixed (ADR 0036, amendment of 2026-12-04)
 - The desktop shell no longer waits 25 s after the login before its island and rail show (25 to 29 s from the login in every run; the rest of that time measured 2.5 s). Its first use of Quickshell's PowerProfiles asked power-profiles-daemon for its interface synchronously, while loading the whole shell, and a daemon not up yet (its unit starts after `multi-user.target`) held that call for D-Bus's 25 s timeout with no island and no rail on the screen. Shown by the ISO E2E (run 47198054034): 25.4 s in one `Introspect` to `org.freedesktop.UPower.PowerProfiles`, no CPU used. The shell now follows the profile live only once the daemon has answered the status process, and takes it from the status process until then.
+- The E2E's test-only switches that make the shell or the greeter show nothing (`/etc/simurvan/e2e/*-draws-nothing`) are read before their windows are created, not by a read on another thread that could answer after the windows were on the screen (seen once the 25 s wait was gone, run 47205294391).
 
 ### Added (ADR 0037, amendment of 2026-12-04)
 - Budgets in the ISO E2E speed summary, like `LIVE_INITRAMFS_BUDGET`: the installer's own count of an install (150 s; 65 to 134 s measured) and boot 1's login to the shell's layers (6000 ms). Over a budget, the Speed summary job fails naming the measure; `tests/speed_summary_test.sh` covers on, over and not measured.

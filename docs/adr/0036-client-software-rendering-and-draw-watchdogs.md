@@ -238,3 +238,17 @@ slow run says where its time went.
 
 **Budget.** The time is held to a budget in the run's speed summary (ADR
 0037, amendment of 2026-12-04).
+
+**The test-only switches, read before the first window.** With the wait
+gone, the GPU E2E's watchdog case failed on this PR (run 47205294391): the
+shell with `/etc/simurvan/e2e/shell-draws-nothing` was on the screen 1 s
+after the desktop started, so its watchdog never fired. The switch was read
+by a `FileView` whose `loaded` comes from a read on Quickshell's thread pool
+(`blockLoading` only blocks `text()` and `data()`), delivered on a later turn
+of the event loop. The 25 s wait used to hold the island and the rail back
+until that answer had arrived; without it the windows were shown first. Both
+switches (shell and greeter) are now read with `text()` in the root's
+`Component.onCompleted`, which blocks on the read and runs `onLoaded` before
+Quickshell gives the windows their surfaces, so a switched-off shell or
+greeter never creates them, as point 9 says. Nothing changes without the
+files.

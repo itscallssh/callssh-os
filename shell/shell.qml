@@ -24,9 +24,13 @@ ShellRoot {
     // Tests only (ADR 0036): with this file the shell runs and shows no
     // island and no rail, as on a GPU whose buffers Hyprland cannot show;
     // /usr/share/simurvan/bin/shell-watch must then say so and restart it.
-    // Nothing creates it outside the ISO E2E test.
+    // Nothing creates it outside the ISO E2E test. Read before any window
+    // exists (Component.onCompleted below): FileView's own read is on a
+    // thread, and its answer can come after the island and the rail are on
+    // the screen.
     property bool drawNothing: false
     FileView {
+        id: drawNothingFile
         path: "/etc/simurvan/e2e/shell-draws-nothing"
         blockLoading: true
         printErrors: false
@@ -59,6 +63,9 @@ ShellRoot {
 
     // Keep the theme and status singletons alive from the start.
     Component.onCompleted: {
+        // Blocks on the read (blockLoading) and so runs onLoaded now, before
+        // Quickshell gives the island and the rail their windows.
+        drawNothingFile.text();
         Theme.ready;
         Status.online;
         Layers.bar;

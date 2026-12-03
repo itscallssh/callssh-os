@@ -10,7 +10,8 @@ LOG, TEXT and Enter are sent as key presses (the login screen test).
 
 With LOG it also follows two kinds of lines in it, each once, in order:
 "E2E-KEYS <keys>" types <keys> ({ret} {esc} {up} {down} {tab} {bksp} for
-those keys, {super-e} for Super held with a letter or digit, the desktop's
+those keys, {super-e} for Super held with a letter, a digit or one of
+those keys ({super-ret}), {super-shift-2} with Shift too: the desktop's
 keys; any other character as itself, capitals with Shift), and
 "E2E-SHOT <name>" saves the
 screen as <name>.png (the installer's screens, iso-live.sh); "E2E-LAYOUT
@@ -67,6 +68,21 @@ DE = {
 LAYOUTS = ("us", "de")
 
 
+def desktop_chord(rest: str) -> list:
+    """The desktop's keys: "e" -> Super+E, "ret" -> Super+Enter,
+    "shift-2" -> Super+Shift+2. A letter, a digit or a named key, the
+    way the guest's keys.lua binds them; [] for anything else."""
+    mods = ["meta_l"]
+    if rest.startswith("shift-"):
+        mods.append("shift")
+        rest = rest[len("shift-") :]
+    if len(rest) == 1 and QCODES.get(rest) and rest.isalnum():
+        return mods + [QCODES[rest]]
+    if rest in NAMED:
+        return mods + [NAMED[rest]]
+    return []
+
+
 def keys_of(spec: str, layout: str = "us") -> list:
     """{ret}Saman{tab} -> key chords (lists of qcodes, Shift for capitals)
     that type it on a guest reading keys with `layout`; unknown characters
@@ -77,8 +93,10 @@ def keys_of(spec: str, layout: str = "us") -> list:
             name = spec[i + 1 : spec.index("}", i)]
             if name in NAMED:
                 out.append([NAMED[name]])
-            elif name.startswith("super-") and len(name) == 7 and QCODES.get(name[6]):
-                out.append(["meta_l", QCODES[name[6]]])
+            elif name.startswith("super-"):
+                chord = desktop_chord(name[len("super-") :])
+                if chord:
+                    out.append(chord)
             i = spec.index("}", i) + 1
             continue
         c = spec[i]

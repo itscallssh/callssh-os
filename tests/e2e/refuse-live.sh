@@ -6,13 +6,28 @@
 # install that must be refused. The host then checks the disk is unchanged.
 set -uo pipefail
 exec > >(tee -a /dev/ttyS0) 2>&1
+tee_pid=$!
 
 say() { printf 'REFUSE-E2E: %s\n' "$*"; }
+# Power off only once tee has written everything to the serial port: a
+# bare poweroff can stop tee with the last lines still in its pipe, and
+# the host then misses REFUSE-DONE (ISO E2E run 47109237264, attempt 2).
+# Closing our end lets tee drain and exit; at most 10 s, in case a child
+# still holds the pipe.
+finish() {
+    sync
+    exec >/dev/null 2>&1
+    for _ in $(seq 1 100); do
+        kill -0 "$tee_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    poweroff
+}
 B=http://10.0.2.2:8000
-scenario=$(curl -fsS --retry 5 "$B/scenario") || { say "FAIL fetch the scenario"; poweroff; }
+scenario=$(curl -fsS --retry 5 "$B/scenario") || { say "FAIL fetch the scenario"; finish; }
 if ! curl -fsS --retry 5 -o /root/answers "$B/answers"; then
     say "FAIL fetch the answers"
-    poweroff
+    finish
 fi
 chmod 600 /root/answers
 say "scenario $scenario"
@@ -40,7 +55,7 @@ secure-boot-on)
         say "FAIL the medium is not good: $medium"
     fi
     ;;
-*) say "FAIL unknown scenario $scenario"; poweroff ;;
+*) say "FAIL unknown scenario $scenario"; finish ;;
 esac
 
 # The guided installer on the screen: its first screen (the medium's
@@ -93,4 +108,4 @@ if grep -q 'Simurvan is installed' <<<"$out"; then
 fi
 sync
 say "REFUSE-DONE"
-poweroff
+finish

@@ -3,13 +3,19 @@
 # End-to-end test of how the login screen and the desktop draw (ADR 0036),
 # started at every boot by gpu-e2e.service; `gpu-guest.sh --prep` runs
 # before greetd (gpu-e2e-prep.service) and lays down what the case needs
-# there. State lives in /var/log/e2e (@log); the case (vmware or watchdog)
-# in /var/log/e2e/mode. Prints "E2E: PASS|FAIL <name>", then
+# there. State lives in /var/log/e2e (@log); the case (vmware, watchdog,
+# or one of the GPU matrix: std, virtio-vga, virtio-gpu-pci, qxl-vga,
+# bochs-display) in /var/log/e2e/mode. Prints "E2E: PASS|FAIL <name>", then
 # "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL". The runner
 # (gpu-x86_64.sh) takes the screens asked for with "E2E-SHOT <name>" and
 # judges their pixels; it types the password after "E2E-GREETER-READY" and
 # keys after "E2E-KEYS".
 #
+#   matrix      one boot on that display device: the machine layer names
+#               its driver, no quirk; the greeter draws with the GPU path,
+#               its watchdog quiet; the password logs in; the shell's
+#               layers are up, its watchdog quiet; doctor says drawn with
+#               the GPU; Mesa's renderer on the card is reported (RENDERER)
 #   vmware 1    on QEMU's VMware SVGA: the device is there and Linux's
 #               vmwgfx refuses it (QEMU's device has no pitchlock), leaving
 #               no DRM device; the machine layer claims no vmwgfx quirk
@@ -49,7 +55,7 @@ if [[ ${1:-} == --prep ]]; then
     # SMBIOS OEM strings, else those strings as the firmware gave them.
     if [[ ! -s $STATE/mode ]]; then
         c=$(cat "${CREDENTIALS_DIRECTORY:-/nonexistent}/simurvan.e2e.case" 2>/dev/null)
-        [[ -n $c ]] || c=$(grep -aoE 'simurvan\.e2e\.case=[a-z]+' /sys/firmware/dmi/tables/DMI 2>/dev/null | head -n1 | cut -d= -f2)
+        [[ -n $c ]] || c=$(grep -aoE 'simurvan\.e2e\.case=[a-z-]+' /sys/firmware/dmi/tables/DMI 2>/dev/null | head -n1 | cut -d= -f2)
         printf '%s\n' "$c" >"$STATE/mode"
         echo "E2E: case '$c' (credential: $([[ -s ${CREDENTIALS_DIRECTORY:-/nonexistent}/simurvan.e2e.case ]] && echo yes || echo no))"
     fi
@@ -154,11 +160,73 @@ jline() { # jline TAG REGEX: the journal's line of this boot
 gpu_line() { /usr/share/simurvan/bin/client-env --gpu; }
 doctor_graphics() { "$@" simurvan doctor 2>&1 | grep -A1 -E '^\[(.ok.|warn|FAIL)\] graphics '; }
 
+# The GPU matrix (gpu-x86_64.sh): each of QEMU's display devices and the
+# driver the machine layer names for it: the driver of the card's PCI
+# function. A virtio GPU's function is bound by virtio-pci; virtio_gpu
+# drives the virtio device under it (checked apart below). Run
+# 47098594508: machine.txt "gpu card1 virtio-pci 0x1af4".
+declare -A DRIVER=([std]=bochs-drm [bochs-display]=bochs-drm [virtio-vga]=virtio-pci
+    [virtio-gpu-pci]=virtio-pci [qxl-vga]=qxl)
 mode=$(cat "$STATE/mode" 2>/dev/null)
-[[ $mode == vmware || $mode == watchdog ]] || { fail "case" "'$mode': gpu-e2e-prep found no simurvan.e2e.case"; finish; }
+[[ $mode == vmware || $mode == watchdog || -n ${DRIVER[$mode]:-} ]] ||
+    { fail "case" "'$mode': gpu-e2e-prep found no simurvan.e2e.case"; finish; }
 stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 echo "$stage" >"$STATE/stage.now"
 say "$mode, stage $stage; GPU: $(gpu_line)"
+
+# ------------------------------------------------------------- matrix
+# One boot on the device: the machine layer names its driver and claims no
+# quirk; the login screen draws with the GPU path (no software set) and
+# its watchdog stays quiet; the password logs in; the shell's layers are
+# up and its watchdog quiet; doctor says drawn with the GPU. The runner
+# judges both screens by their pixels. QEMU's devices have no 3D here, so
+# Mesa draws with llvmpipe: also the machine without a GPU.
+if [[ -n ${DRIVER[$mode]:-} ]]; then
+    want=${DRIVER[$mode]}
+    m=$(cat /etc/simurvan/machine.txt 2>&1)
+    grep -qP "^gpu\tcard[0-9]+\t$want\t" <<<"$m" && ! grep -q '^quirk' <<<"$m" &&
+        grep -q '^# Nothing needed' /etc/simurvan/client.env && ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
+        pass "the machine layer: $(grep -E '^(gpu|screen)' <<<"$m" | cut -f1-4 | tr '\t\n' '  ')(driver $want); no quirk, client.env needs nothing" ||
+        fail "machine layer ($want)" "$m; $(cat /etc/simurvan/client.env /etc/simurvan/env.lua 2>&1)"
+    if [[ $want == virtio-pci ]]; then
+        v=$(find /sys/bus/virtio/drivers/virtio_gpu -maxdepth 1 -name 'virtio*' -printf '%f ' 2>/dev/null)
+        [[ -n $v ]] && pass "virtio_gpu drives the GPU's virtio device ($v)" ||
+            fail "virtio_gpu bound" "$(find /sys/bus/virtio/drivers -maxdepth 2 -printf '%P ' 2>&1)"
+    fi
+    if wait_for 90 greeter_seen; then
+        pass "the greeter's layer is on the screen ($(jline simurvan-greeter 'is on the screen'))"
+    else
+        fail "greeter drawn" "$(greeter_layers); $(journalctl -b --no-pager -t simurvan-greeter -t simurvan-greeter-qs -t simurvan-greeter-hyprland 2>&1 | tail -n 40)"
+    fi
+    [[ -z $(jline simurvan-greeter 'drew nothing|could not start') ]] && ! pgrep -x agreety >/dev/null &&
+        pass "the greeter's watchdog stayed quiet" || fail "greeter watchdog" "$(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
+    qp=$(greeter_qs)
+    [[ -n $qp ]] && not_in_software "$qp" && pass "the greeter (qs) draws with the GPU path: no software set" ||
+        fail "greeter not in software" "pid $qp: $(environ "$qp" | grep -E 'LIBGL|QT_|GSK|SIMURVAN')"
+    sleep 3   # the lights fade in
+    shot "greeter-$mode"
+    say "E2E-GREETER-READY"
+    if wait_for 120 logged_in && wait_for 60 shell_drawn; then
+        pass "the password logs in; the island and the rail are on the screen"
+    else
+        fail "login" "$(pgrep -a -u saman -f 'Hyprland|qs'); $(journalctl -b --no-pager -t simurvan-session 2>&1 | tail -n 30)"
+    fi
+    shell_verdict() { [[ -n $(jline simurvan-shell-watch 'the shell is on the screen|drew nothing') ]]; }
+    wait_for 45 shell_verdict
+    sw=$(jline simurvan-shell-watch 'the shell is on the screen')
+    [[ -n $sw && -z $(jline simurvan-shell-watch 'drew nothing') ]] && pass "the shell's watchdog stayed quiet (${sw#the })" ||
+        fail "shell watchdog" "$(journalctl -b --no-pager -t simurvan-shell-watch 2>&1)"
+    sleep 2
+    shot "desktop-$mode"
+    d=$(doctor_graphics)
+    grep -q '^\[ ok \] graphics  *drawn with the GPU' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
+    # Mesa's renderer on the card, opened as Hyprland opens it (GBM, EGL,
+    # OpenGL ES): Hyprland's own log does not name it.
+    card=$(grep -m1 -oP '^gpu\t\Kcard[0-9]+' <<<"$m")
+    r=$(python3 /root/e2e/gl_renderer.py "/dev/dri/${card:-card0}" 2>/dev/null)
+    say "RENDERER $mode: $r on /dev/dri/${card:-card0}; GPU: $(gpu_line)"
+    finish
+fi
 
 # ------------------------------------------------------------- vmware 1
 agreety_up() { pgrep -x agreety >/dev/null; }
@@ -279,6 +347,8 @@ if [[ $mode == vmware ]]; then
     shot desktop-client-env
     d=$(doctor_graphics)
     grep -q '^\[ ok \] graphics .*apps draw in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
+    r=$(LIBGL_ALWAYS_SOFTWARE=1 python3 /root/e2e/gl_renderer.py /dev/dri/card0 2>/dev/null)
+    say "RENDERER vmware: the apps in software: Mesa with LIBGL_ALWAYS_SOFTWARE gives $r; Qt Quick's software backend; GTK's cairo"
     finish
 fi
 

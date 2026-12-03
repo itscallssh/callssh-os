@@ -9,7 +9,7 @@ exec > >(tee -a /dev/ttyS0) 2>&1
 
 say() { printf 'GPU-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
-for f in answers gpu-guest.sh gpu-e2e.service gpu-e2e-prep.service; do
+for f in answers gpu-guest.sh gl_renderer.py gpu-e2e.service gpu-e2e-prep.service; do
     curl -fsS --retry 5 -o "/root/$f" "$B/$f" || { say "FAIL fetch $f"; poweroff; }
 done
 chmod 600 /root/answers
@@ -34,6 +34,7 @@ mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 rm -f /mnt/etc/systemd/system/multi-user.target.wants/simurvan-apps-online.service
 ln -sf /dev/null /mnt/etc/systemd/system/simurvan-apps-online.service
 install -m755 /root/gpu-guest.sh /mnt/root/e2e/gpu-guest.sh
+install -m755 /root/gl_renderer.py /mnt/root/e2e/gl_renderer.py
 for u in gpu-e2e gpu-e2e-prep; do
     install -m644 "/root/$u.service" "/mnt/etc/systemd/system/$u.service"
     ln -sf "../$u.service" "/mnt/etc/systemd/system/multi-user.target.wants/$u.service"

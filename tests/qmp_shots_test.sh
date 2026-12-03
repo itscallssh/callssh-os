@@ -98,6 +98,11 @@ keys() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import qmp_sho
 check "{super-e} is Super with E" test "$(keys '{super-e}' us)" = "[['meta_l', 'e']]"
 check "and types nothing else" test "$(keys 'a{super-1}' de)" = "[['a'], ['meta_l', '1']]"
 check "an unknown name types nothing" test "$(keys '{super-?}{hyper-e}' us)" = "[]"
+# The terminal (Super+Enter) and a window to workspace 2 and back
+# (Super+Shift+digit), as keys.lua binds them.
+check "{super-ret} is Super with Enter" test "$(keys '{super-ret}' de)" = "[['meta_l', 'ret']]"
+check "{super-shift-2} is Super and Shift with 2" test "$(keys '{super-shift-2}{super-shift-1}' de)" = "[['meta_l', 'shift', '2'], ['meta_l', 'shift', '1']]"
+check "Super with two keys or an unknown key types nothing" test "$(keys '{super-ab}{super-shift-}{super-shift-?}{super--}' us)" = "[]"
 
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

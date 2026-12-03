@@ -28,9 +28,23 @@
 #             are judged, doctor says so. That vmwgfx yields this file is
 #             proven by the Rust tests on a vmwgfx sysfs.
 #
-#   tests/e2e/gpu-x86_64.sh ISO WORK_DIR [CASE...]   (default: watchdog vmware)
+#   std, virtio-vga, virtio-gpu-pci, qxl-vga, bochs-display
+#             the GPU matrix: one boot on that QEMU display device. The
+#             machine layer names the driver Linux bound and claims no
+#             quirk; the greeter draws with the GPU path, the password logs
+#             in, the shell is up, both watchdogs stay quiet, doctor says
+#             drawn with the GPU. QEMU gives these devices no 3D, so Mesa
+#             draws with llvmpipe: the machine without a GPU too.
 #
-# Needs qemu-system-x86 ovmf libarchive-tools util-linux python3, and
+# Every screen named is QEMU's screendump, judged here by its pixels
+# (check_greeter.py, check_desktop.py). The cases run side by side,
+# GPU_E2E_JOBS (2) at a time; WORK_DIR/summary.md (and the job's summary
+# on GitHub) says per case how it drew, with which renderer, how long.
+#
+#   tests/e2e/gpu-x86_64.sh ISO WORK_DIR [CASE...]   (default: every case)
+#
+# Needs qemu-system-x86 ovmf libarchive-tools util-linux python3 (and, on
+# Debian and Ubuntu, qemu-system-modules-spice for qxl-vga), and
 # /dev/kvm. The disks are files in WORK_DIR.
 
 set -Eeuo pipefail
@@ -40,13 +54,28 @@ ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
 CASES=("$@")
-((${#CASES[@]})) || CASES=(watchdog vmware)
+MATRIX=(std virtio-vga virtio-gpu-pci qxl-vga bochs-display)
+((${#CASES[@]})) || CASES=(watchdog vmware "${MATRIX[@]}")
+# Each boot's display: QEMU's options, one boot per |.
+gpu_of() {
+    case $1 in
+        watchdog) echo "-vga std|-vga std" ;;
+        vmware) echo "-vga none -device vmware-svga|-vga std" ;;
+        std) echo "-vga std" ;;
+        *) echo "-vga none -device $1" ;;
+    esac
+}
 for c in "${CASES[@]}"; do
-    [[ $c == vmware || $c == watchdog ]] || { echo "error: a case is vmware or watchdog, not '$c'" >&2; exit 2; }
+    [[ " watchdog vmware ${MATRIX[*]} " == *" $c "* ]] ||
+        { echo "error: a case is one of watchdog vmware ${MATRIX[*]}, not '$c'" >&2; exit 2; }
 done
 # A normal install takes about 100 s and a boot 30 to 80 s (run 47066123228).
 TIMEOUT=${GPU_E2E_TIMEOUT:-480}
 BOOT_TIMEOUT=${GPU_E2E_BOOT_TIMEOUT:-300}
+# A matrix case is one boot to the desktop: about 60 s.
+MATRIX_TIMEOUT=${GPU_E2E_MATRIX_TIMEOUT:-200}
+limit_of() { [[ $1 == vmware || $1 == watchdog ]] && echo "$BOOT_TIMEOUT" || echo "$MATRIX_TIMEOUT"; }
+JOBS=${GPU_E2E_JOBS:-2}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 
@@ -69,6 +98,7 @@ mkdir -p -- "$WORK/www/shots" "$WORK/iso" "$WORK/shots"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
 install -m755 "$HERE/gpu-live.sh" "$WORK/www/live.sh"
 install -m755 "$HERE/gpu-guest.sh" "$WORK/www/gpu-guest.sh"
+install -m755 "$HERE/gl_renderer.py" "$WORK/www/gl_renderer.py"
 install -m644 "$HERE/gpu-e2e.service" "$WORK/www/gpu-e2e.service"
 install -m644 "$HERE/gpu-e2e-prep.service" "$WORK/www/gpu-e2e-prep.service"
 cat >"$WORK/www/answers" <<ANS
@@ -121,15 +151,15 @@ grep -aq 'GPU-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not
 say "installed in $((SECONDS - t0)) s"
 
 # The screens are judged here, by their pixels.
-judge() { # judge NAME [--text-login]: 0 when the screen is what it should be
+judge() { # judge NAME CHECKER [ARGS]: 0 when the screen is what it should be
     local f=$WORK/shots/$1.png
     if [[ ! -s $f ]]; then
         echo "E2E: FAIL screen $1: not taken" | tee -a "$WORK/host.log"
         return 1
-    elif python3 "$HERE/check_greeter.py" "$f" "${@:2}" | tee -a "$WORK/host.log"; then
+    elif python3 "$HERE/$2" "$f" "${@:3}" | tee -a "$WORK/host.log"; then
         echo "E2E: PASS screen $1 is what it should be (its pixels)" | tee -a "$WORK/host.log"
     else
-        echo "E2E: FAIL screen $1 is not what it should be (its pixels)" | tee -a "$WORK/host.log"
+        echo "E2E: FAIL screen $1 is not what it should be (its pixels): shots/$1.png in the artifact gpu-e2e" | tee -a "$WORK/host.log"
         return 1
     fi
 }
@@ -139,24 +169,19 @@ describe() { # describe NAME: what the screen shows, judged by nothing
     echo "E2E: NOTE screen $1: $(python3 "$HERE/check_greeter.py" "$f" --text-login 2>&1 | head -n1)" | tee -a "$WORK/host.log"
 }
 
-failed=()
-for case in "${CASES[@]}"; do
-    c0=$SECONDS
-    disk=$WORK/case-$case.qcow2
+run_case() { # run_case CASE: its boots on its own layer; $WORK/result-CASE
+    local case=$1 c0=$SECONDS disk=$WORK/case-$1.qcow2 ok=0 n log b0 gpus gpu
     qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$disk"
     cp -- "$WORK/base-vars.fd" "$WORK/vars-$case.fd"
-    rm -f -- "$WORK"/www/shots/*
     # Read in the guest as the credential simurvan.e2e.case (gpu-e2e-prep).
-    oem=(-smbios "type=11,value=io.systemd.credential:simurvan.e2e.case=$case")
-    gpus=("-vga std" "-vga std")
-    [[ $case == vmware ]] && gpus=("-vga none -device vmware-svga" "-vga std")
-    ok=0
-    for n in 1 2; do
+    local oem=(-smbios "type=11,value=io.systemd.credential:simurvan.e2e.case=$case")
+    IFS='|' read -r -a gpus <<<"$(gpu_of "$case")"
+    for n in $(seq 1 "${#gpus[@]}"); do
         read -r -a gpu <<<"${gpus[n - 1]}"
         log=$case-boot$n
         say "$case: boot $n from the disk, ${gpu[*]} (serial log: $WORK/$log.log)"
         b0=$SECONDS
-        vm "$log" "$disk" "$WORK/vars-$case.fd" "$BOOT_TIMEOUT" "${oem[@]}" "${gpu[@]}"
+        vm "$log" "$disk" "$WORK/vars-$case.fd" "$(limit_of "$case")" "${oem[@]}" "${gpu[@]}"
         say "$case: boot $n took $((SECONDS - b0)) s"
         if grep -aq 'E2E-RESULT' "$WORK/$log.log"; then
             grep -aq 'E2E-RESULT PASS' "$WORK/$log.log" && ok=1
@@ -165,20 +190,68 @@ for case in "${CASES[@]}"; do
         grep -aq "E2E-STAGE-DONE $n" "$WORK/$log.log" || { say "$case: boot $n did not finish its stage"; break; }
     done
     grep -ah 'E2E: ' "$WORK/$case"-boot*.log 2>/dev/null | sed 's/^.*E2E: /E2E: /' || true
-    if [[ $case == vmware ]]; then
-        describe vmware-svga
-        judge greeter-client-env || ok=0
-    else
-        judge text-login --text-login || ok=0
-        judge greeter-software || ok=0
-    fi
+    local outcome renderer
+    case $case in
+        vmware)
+            describe vmware-svga
+            judge greeter-client-env check_greeter.py || ok=0
+            judge desktop-client-env check_desktop.py || ok=0
+            outcome="fallback: vmwgfx refuses QEMU's device, the text login; boot 2 (standard VGA, the software set) drew"
+            ;;
+        watchdog)
+            judge text-login check_greeter.py --text-login || ok=0
+            judge greeter-software check_greeter.py || ok=0
+            outcome="fallback by its test file: the text login, then the greeter in software drew"
+            ;;
+        *)
+            judge "greeter-$case" check_greeter.py || ok=0
+            judge "desktop-$case" check_desktop.py || ok=0
+            outcome=drew
+            ((ok)) || outcome="did not draw as it should"
+            ;;
+    esac
+    renderer=$(grep -ah -m1 'E2E: RENDERER ' "$WORK/$case"-boot*.log 2>/dev/null | tr -d '\r' | sed 's/^.*E2E: RENDERER [^:]*: //' || true)
     if ((ok)); then
         say "$case: PASS in $((SECONDS - c0)) s"
     else
         say "$case: FAIL after $((SECONDS - c0)) s"
-        failed+=("$case")
     fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$case" "$( ((ok)) && echo PASS || echo FAIL)" "$((SECONDS - c0))" "$outcome" "${renderer:--}" >"$WORK/result-$case"
+}
+
+# The cases run side by side, JOBS at a time (each VM 2 CPUs, 4 GiB: a
+# GitHub runner has 4 and 16), longest first.
+rm -f -- "$WORK"/result-*
+t1=$SECONDS
+pids=()
+for case in "${CASES[@]}"; do
+    while ((${#pids[@]} >= JOBS)); do
+        wait -n "${pids[@]}" || true
+        alive=()
+        for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive+=("$p"); done
+        pids=("${alive[@]}")
+    done
+    run_case "$case" > >(sed -u "s/^/[$case] /") 2>&1 &
+    pids+=("$!")
 done
+wait "${pids[@]}" 2>/dev/null || true
+say "the cases ran in $((SECONDS - t1)) s, $JOBS at a time"
+
+failed=()
+{
+    printf '| GPU case | result | outcome | renderer | seconds |\n|---|---|---|---|---|\n'
+    for case in "${CASES[@]}"; do
+        if [[ -s $WORK/result-$case ]]; then
+            IFS=$'\t' read -r _ r secs outcome renderer <"$WORK/result-$case"
+        else
+            r=FAIL secs=- outcome="no result" renderer=-
+        fi
+        [[ $r == PASS ]] || failed+=("$case")
+        printf '| %s | %s | %s | %s | %s |\n' "$case" "$r" "$outcome" "$renderer" "$secs"
+    done
+} >"$WORK/summary.md"
+cat "$WORK/summary.md"
+[[ -n ${GITHUB_STEP_SUMMARY:-} ]] && { echo "### How each GPU drew (gpu-x86_64.sh)"; cat "$WORK/summary.md"; } >>"$GITHUB_STEP_SUMMARY"
 
 if ((${#failed[@]})); then
     for f in "$WORK"/install.log "$WORK"/*-boot*.log; do

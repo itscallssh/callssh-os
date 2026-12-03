@@ -58,10 +58,15 @@ jobs:
       - run: bash tests/repo_hygiene_test.sh
       - run: bash tests/console_font_test.sh
       - run: bash tests/qmp_shots_test.sh
+      # The E2E's pixel judges (ADR 0036) against real screens of earlier
+      # runs: the login screen and the desktop drawn, and broken ones.
+      - run: bash tests/pixel_checks_test.sh
       # CI's own tools (ADR 0037): retries only on network flakes; the
       # speed summary of the ISO E2E run.
       - run: bash tests/net_retry_test.sh
       - run: bash tests/speed_summary_test.sh
+      # The key a run by hand reuses an earlier ISO by (ISO E2E, job "ISO inputs").
+      - run: bash tests/iso_inputs_test.sh
 
   arch:
     name: Build and test on Arch Linux

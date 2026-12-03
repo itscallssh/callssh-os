@@ -69,6 +69,20 @@ boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 | 3 | the machine came up from the fallback entry (`simurvan-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
 | 4 | the normal entry boots, with the restored initramfs |
 
+On boot 1 the screens are judged by their pixels on the host (QEMU's
+screendump when the guest asks): `greeter` before the password
+(`check_greeter.py`), `desktop` once the shell's layers are up and
+`desktop-apps` with two windows open (`check_desktop.py`). After the boot
+is judged clean, the desktop is used as a person would, on the German
+keyboard chosen at install: Super+Enter opens foot and Super+E Nautilus,
+both mapped in `hyprctl -j clients`; Super+Shift+2 moves the focused
+window to workspace 2 and Super+Shift+1 back; an app (`portal_chooser.py`,
+which stays on the bus) asks the portal for a file chooser, its dialog
+(`xdg-desktop-portal-gtk`) maps, Escape closes it and the app gets the
+portal's answer that nothing was chosen (Response 2 from the GTK back end,
+1 from one that cancels). A screen that fails is in the artifact
+`iso-e2e-screens`.
+
 ```sh
 # Ubuntu/Debian x86_64 host with KVM:
 apt install qemu-system-x86 qemu-utils ovmf libarchive-tools python3
@@ -82,13 +96,22 @@ Installs unattended from the ISO once (`gpu-live.sh`); each case then boots
 its own copy-on-write layer over that disk (a qcow2 backing file), so no
 case reinstalls. The case reaches the guest as an SMBIOS OEM string (the
 systemd credential `simurvan.e2e.case`), read before greetd by
-`gpu-e2e-prep.service`. CI runs both cases, one after the other, as the job
-`gpu`, next to the other jobs.
+`gpu-e2e-prep.service`. CI runs every case, two at a time (`GPU_E2E_JOBS`;
+each VM has 2 CPUs and 4 GiB, a runner 4 and 16), as the job `gpu`, next to
+the other jobs. Every screen named below is QEMU's own screendump, judged
+on the host by its pixels: `check_greeter.py` (the login screen's
+background fills the screen, its corner is the background colour, the name
+area has its ink; or `--text-login`) and `check_desktop.py` (the rail's
+track and the island's surface and accents at their known places, and not
+99 % one colour). `summary.md` (also the job's summary) says per case how
+it drew, with which renderer, in how many seconds.
 
 | case | What is proven |
 |---|---|
 | `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification naming the GPU, then says software drew nothing either; doctor |
-| `vmware` | boot 1 on `-device vmware-svga`: the device is on the PCI bus, vmwgfx refuses it (below) and no DRM device is left; the machine layer claims no vmwgfx quirk; the greeter's Hyprland cannot start and the text login takes tty1 with its journal line (the screen is taken and described, not judged: it is black). Boot 2 on the standard VGA with the software set in a `client.env` of the person's own: kept by `machine detect`; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it |
+| `vmware` | boot 1 on `-device vmware-svga`: the device is on the PCI bus, vmwgfx refuses it (below) and no DRM device is left; the machine layer claims no vmwgfx quirk; the greeter's Hyprland cannot start and the text login takes tty1 with its journal line (the screen is taken and described, not judged: it is black). Boot 2 on the standard VGA with the software set in a `client.env` of the person's own: kept by `machine detect`; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it; the desktop with Nautilus open passes `check_desktop.py` |
+
+| `std`, `virtio-vga`, `virtio-gpu-pci`, `qxl-vga`, `bochs-display` | the GPU matrix: one boot on that QEMU display device (`-vga std`, else `-vga none -device NAME`), 200 s at most. The machine layer names the driver of the card's PCI function (`bochs-drm`, `qxl`; `virtio-pci` for the virtio GPUs, whose virtio device `virtio_gpu` drives, checked apart) and claims no quirk, `client.env` needs nothing; the greeter's layer is up with no software set and its watchdog quiet; its screen passes `check_greeter.py`; the password logs in; the island and the rail are up, the shell's watchdog quiet, and the desktop's screen passes `check_desktop.py`; doctor says drawn with the GPU; Mesa's renderer on the card is reported (`gl_renderer.py`: GBM, EGL and OpenGL ES on the card, as Hyprland opens it). The job installs `qemu-system-modules-spice`: on Ubuntu QEMU's `qxl-vga` is in that module package. QEMU gives these devices no 3D, so Mesa draws with llvmpipe: this is also the machine without a GPU |
 
 QEMU's VMware SVGA cannot show vmwgfx at work: the device has no
 pitchlock, so Linux's vmwgfx refuses it ("Hardware has no pitchlock",
@@ -100,7 +123,27 @@ set in `client.env` (and only the cursor in `env.lua`) is proven by the
 Rust tests on a vmwgfx sysfs; boot 2 proves where the set goes from there.
 
 ```sh
-tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e            # both cases
-tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware     # one
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e                 # every case
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware qxl-vga  # some
 ```
 
+
+## One job alone, by hand
+
+`ISO E2E` can run one test job (and for `gpu`, some of its cases) on a
+branch, with the ISO of an earlier run when nothing that goes into it
+changed:
+
+```sh
+gh workflow run iso-e2e.yml --ref BRANCH -f only=gpu -f gpu_cases=qxl-vga
+```
+
+`only` is `all`, `install`, `gpu`, `live`, `dualboot` or `migrate`; the
+others are skipped. The job `ISO inputs` keys the ISO by
+`tests/ci/iso-inputs.sh`: a hash of every committed file but `tests/` and
+`.github/`, the main commit the tree is built on, and the compression. When
+a kept ISO (3 days) has the same key, the build is skipped and that ISO is
+downloaded from its run: first the fast one a pull request's run built,
+then a release one. A run by hand never builds fast (ADR 0037, guarded by
+`tests/iso_test.sh`): with nothing to reuse it builds the release ISO. A pull request's own run is always
+whole and builds its ISO, and it is the run that decides a merge.

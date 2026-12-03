@@ -30,7 +30,9 @@ WORK=${2:?work dir}
 shift 2
 SCENARIOS=("$@")
 ((${#SCENARIOS[@]})) || SCENARIOS=(corrupt-medium secure-boot-on)
-TIMEOUT=${REFUSE_E2E_TIMEOUT:-900}
+# Each boot's own limit, well under the CI step's 15 minutes for both: a
+# boot takes 1 to 2 minutes, so a hang fails here with its log's last lines.
+TIMEOUT=${REFUSE_E2E_TIMEOUT:-300}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 
@@ -80,7 +82,7 @@ new_disk() {
 }
 
 vm() { # vm NAME FIRMWARE_CODE VARS KERNEL MEDIUM [qemu args...]
-    local name=$1 fw=$2 fwvars=$3 kernel=$4 medium=$5 shooter
+    local name=$1 fw=$2 fwvars=$3 kernel=$4 medium=$5 shooter rc=0
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
     shift 5
     rm -f -- "$sock"
@@ -96,8 +98,11 @@ vm() { # vm NAME FIRMWARE_CODE VARS KERNEL MEDIUM [qemu args...]
         -initrd "$WORK/iso/arch/boot/x86_64/initramfs-linux.img" \
         -append "archisobasedir=arch archisolabel=$label script=http://10.0.2.2:8000/live.sh console=ttyS0,115200" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-        -display none -serial "file:$log" -no-reboot "$@" || true
+        -display none -serial "file:$log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
+    if ((${rc:-0} == 124)); then
+        echo "E2E: FAIL $name: the VM did not power off within $TIMEOUT s (REFUSE_E2E_TIMEOUT)" | tee -a "$WORK/host.log"
+    fi
 }
 
 # One byte of airootfs.sfs changed in a copy of the ISO. The squashfs ends

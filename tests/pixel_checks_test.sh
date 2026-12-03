@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# tests/e2e/check_greeter.py and check_desktop.py against real screens
+# QEMU took in earlier ISO E2E runs (tests/fixtures/shots, from the e2e/
+# branches of runs 47088517012 and 47102265032): the login screen and the
+# desktop as they drew, at 1280x800 and at 1024x768, and the screens a
+# broken one leaves (black, the text login, the background without the
+# shell, the boot screen). Each checker passes only its own screen.
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+E2E=$ROOT/tests/e2e
+SHOTS=$ROOT/tests/fixtures/shots
+PASS=0 FAIL=0
+expect() { # expect CODE NAME CMD...: CMD exits with CODE
+    local want=$1 name=$2 got out
+    shift 2
+    out=$("$@" 2>&1)
+    got=$?
+    if [[ $got == "$want" ]]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL %s: exit %s, wanted %s: %s\n' "$name" "$got" "$want" "$out"
+    fi
+}
+greeter() { python3 "$E2E/check_greeter.py" "$@"; }
+desktop() { python3 "$E2E/check_desktop.py" "$@"; }
+
+# The login screen, drawn with the GPU (the install job's boot 1) and in
+# software (the watchdog's retry).
+expect 0 "greeter drawn with the GPU" greeter "$SHOTS/greeter-gpu.png"
+expect 0 "greeter drawn in software" greeter "$SHOTS/greeter-software.png"
+expect 0 "greeter drawn on qxl-vga, 1024x768" greeter "$SHOTS/greeter-qxl-1024.png"
+for s in black text-login desktop-no-shell desktop-bare desktop-nautilus desktop-qxl-1024 boot-screen; do
+    expect 1 "greeter refuses $s" greeter "$SHOTS/$s.png"
+done
+# The name area is what tells the login screen from a light screen with
+# the background in its corner: the bare desktop has both and no name.
+no_name() { local o; o=$(greeter "$SHOTS/desktop-bare.png"); grep -q 'name area: 0 ink rows above the centre' <<<"$o"; }
+expect 0 "greeter: no name area on the bare desktop" no_name
+expect 0 "the text login is the text login" greeter --text-login "$SHOTS/text-login.png"
+expect 1 "a black screen is not the text login" greeter --text-login "$SHOTS/black.png"
+
+# The desktop: bare (97 % background), and with Nautilus open.
+expect 0 "desktop drawn, bare" desktop "$SHOTS/desktop-bare.png"
+expect 0 "desktop drawn, Nautilus open" desktop "$SHOTS/desktop-nautilus.png"
+# At 1024x768 (qxl-vga, run 47102265032) the shell is drawn larger: the
+# rail and the island are not where they are at 1280x800 and scale 1.
+expect 0 "desktop drawn on qxl-vga, 1024x768, larger" desktop "$SHOTS/desktop-qxl-1024.png"
+for s in black text-login desktop-no-shell greeter-gpu greeter-software greeter-qxl-1024 boot-screen; do
+    expect 1 "desktop refuses $s" desktop "$SHOTS/$s.png"
+done
+
+# Not a PNG the reader takes: 2, never a pass.
+printf 'not a png' >"${TMPDIR:-/tmp}/pixel-checks-not.png"
+expect 2 "greeter: not a PNG" greeter "${TMPDIR:-/tmp}/pixel-checks-not.png"
+expect 2 "desktop: not a PNG" desktop "${TMPDIR:-/tmp}/pixel-checks-not.png"
+expect 2 "desktop: no file" desktop "${TMPDIR:-/tmp}/pixel-checks-none.png"
+rm -f -- "${TMPDIR:-/tmp}/pixel-checks-not.png"
+
+echo "$PASS passed, $FAIL failed"
+((FAIL == 0))

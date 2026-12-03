@@ -14,6 +14,12 @@ versioning: [SemVer](https://semver.org).
 - A speed summary on every ISO E2E run (job wall times, install and boot seconds, the ISO's size and compression, every workflow on the commit), in the run's summary, not as a comment.
 - `tests/ci/net-retry.sh`: a CI step runs again only after a known network flake (a mirror's 404, a timeout, a refused connection), a bounded number of times, each logged; never after a signature error.
 
+### Added (ADR 0036)
+- The ISO E2E judges what reached the screen, not only which processes run: `tests/e2e/check_greeter.py` (the background fills the screen, the name area has its ink) and the new `check_desktop.py` (the rail's track, the island's surface and accents at their known places; not 99 % one colour) on QEMU's own screendumps of the install job's login screen and desktop, and of every GPU case. `tests/pixel_checks_test.sh` runs both against real screens of earlier runs, drawn and broken.
+- The install job uses the desktop: Super+Enter opens foot and Super+E Nautilus, both mapped; Super+Shift+2 moves a window to workspace 2 and Super+Shift+1 back; an app's file chooser through the portal opens and answers (no file chosen after Escape).
+- ISO E2E by hand runs one job (`only`) and, for `gpu`, chosen cases (`gpu_cases`), and reuses the ISO of an earlier run whose inputs hash the same (`tests/ci/iso-inputs.sh`: every committed file but `tests/` and `.github/`, the main commit, the compression), the fast one a pull request built first, instead of building it again; with nothing to reuse it builds the release ISO, never a fast one.
+- The `gpu` job boots its one install on five more of QEMU's display devices (std VGA, virtio-vga, virtio-gpu-pci, qxl-vga, bochs-display), two cases at a time: each checks the driver in the machine layer and judges the login screen's and the desktop's pixels, and the job's summary says per GPU how it drew and with which Mesa renderer (`gl_renderer.py`).
+
 ### Fixed
 - The drawing E2E waits for the shell watchdog's verdict before judging it, instead of reading the journal too early and passing with "()".
 

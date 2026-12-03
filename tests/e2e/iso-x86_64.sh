@@ -8,7 +8,9 @@
 # After the install, two chains of boots run side by side (ADR 0037), each
 # on its own qcow2 copy-on-write layer over the installed disk, so neither
 # reinstalls and neither sees the other's changes: canary (boots 1 to 8,
-# the updates, undo, rollback, power cut and failed trial) and kernel (a
+# the updates, undo, rollback, power cut and failed trial; boot 1 also
+# the desktop at work, and its login screen and desktop screens are
+# judged by their pixels here) and kernel (a
 # real kernel update from the fresh install, boots 8 to 12). Each VM has a
 # time limit: ISO_E2E_INSTALL_TIMEOUT (1200 s; an install takes about 500),
 # ISO_E2E_FIRST_BOOT_TIMEOUT (900 s; a first boot about 220, Chromium
@@ -59,6 +61,8 @@ bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64
 install -m755 "$HERE/iso-live.sh" "$WORK/www/live.sh"
 install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
+# The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
+install -m755 "$HERE/portal_chooser.py" "$WORK/www/guest/portal_chooser.py"
 # The installer, for its dry run on the installed system (iso-guest.sh).
 cp -r -- "$HERE/../../installer" "$WORK/www/guest/installer"
 # Which repository and key the installed system must use (iso-guest.sh).
@@ -256,6 +260,23 @@ guest_log canary
 guest_log kernel
 grep -ah 'E2E: ' "$WORK"/install.log "$WORK"/boot*.log "$WORK"/kernel-boot*.log | sed 's/^.*E2E: /E2E: /' || true
 ok=1
+# What reached the screen on boot 1, judged by its pixels (QEMU's
+# screendump, taken when the guest asked): the login screen before the
+# password, the desktop with its shell, then with the terminal and the
+# file manager open. A screen that fails stays in the artifact
+# iso-e2e-screens (shots/NAME.png).
+for s in greeter:check_greeter.py desktop:check_desktop.py desktop-apps:check_desktop.py; do
+    f=$WORK/shots/${s%%:*}.png
+    if [[ ! -s $f ]]; then
+        say "FAIL the screen ${s%%:*} was not taken"
+        ok=0
+    elif python3 "$HERE/${s#*:}" "$f"; then
+        say "PASS the screen ${s%%:*} is what it should be (its pixels)"
+    else
+        say "FAIL the screen ${s%%:*} is not what it should be (its pixels): shots/${s%%:*}.png in iso-e2e-screens"
+        ok=0
+    fi
+done
 for c in canary:boot kernel:kernel-boot; do
     if grep -aq 'E2E-RESULT PASS' "$WORK/${c#*:}"[0-9]*.log 2>/dev/null; then
         say "PASS the ${c%%:*} chain"

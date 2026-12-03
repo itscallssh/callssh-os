@@ -356,6 +356,21 @@ login_screen() {
     else
         fail "login to shell time" "session opened at '${opened:-never}', layers seen at '${shown:-never}'; $(journalctl -b -q --no-pager -u systemd-logind 2>&1 | tail -n 8)"
     fi
+    # What happened between the two, with times, for whoever reads a slow
+    # or failed run: every journal entry of the window (both the system's
+    # and saman's units, D-Bus activations included) and the start of
+    # saman's user manager.
+    if [[ $opened =~ ^[0-9]+\.[0-9]+$ ]]; then
+        local until=$((${opened%.*} + 120))
+        [[ $shown =~ ^[0-9]+\.[0-9]+$ ]] && until=$((${shown%.*} + 2))
+        {
+            echo "--- from the login to the shell's layers: the journal (session opened at ${opened}, layers seen at ${shown:-never})"
+            journalctl -b -q --no-pager -o short-precise --since "@${opened%.*}" --until "@$until" 2>&1 |
+                grep -vE 'simurvan-session\[[0-9]+\]: +[a-zA-Z ]*$' | head -n 600
+            echo "--- saman's user units by start time (systemd-analyze --user blame)"
+            as_saman systemd-analyze --user blame 2>&1 | head -n 30
+        } >>"$STATE/log"
+    fi
     # Running is not enough: the desktop must own the screen. Ask saman's
     # Hyprland for its monitors and take a picture of what it shows.
     local uid run sig mons
@@ -450,7 +465,7 @@ login_screen() {
     fi
     {
         echo "--- hyprctl layers"; printf '%s\n' "$layers"
-        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80
+        echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log --no-color --log-times -vv -p /usr/share/simurvan/shell 2>&1 | tail -n 120
         echo "--- saman's Hyprland log"; tail -n 80 "$run/hypr/$sig/hyprland.log" 2>&1
     } >>"$STATE/log"
     local wl

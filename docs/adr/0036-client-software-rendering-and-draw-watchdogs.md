@@ -188,3 +188,67 @@ minute, nor how long the shell takes after the password.
   budget: a budget comes once a few runs show its spread on the runners.
 - Not covered: a person's own keys in `~/.config/simurvan/keys.lua`, and
   the panels' keys (Super+P, Super+comma); the shell's own tests own those.
+
+## Amendment (2026-12-04): the shell no longer waits on power-profiles-daemon at its start
+
+The first measure (PR #109, run 47179946423) was 27,237 ms from the login
+to the shell's layers, and the shell's watchdog had said "on the screen"
+25 to 29 s after the desktop started in every run on every GPU since it
+came, software drawing on VMware's GPU included. The same Quickshell
+draws the login screen within 1 s of its Hyprland.
+
+**Where the time went** (run 47198054034, which kept the window's journal,
+the shell's log with times, the shell's threads every 0.25 s and both
+buses' messages):
+
+- Hyprland was up and started the shell 1.1 s after the login. The shell
+  loaded for 1.0 s.
+- Then its main thread sat in a futex wait for 25.4 s with no CPU used:
+  not drawing, not font scanning, not llvmpipe. Its only call in flight was
+  on the system bus: `Introspect` to `org.freedesktop.UPower.PowerProfiles`,
+  sent at the first use of Quickshell's `PowerProfiles` (`services/Status.qml`,
+  `Connections { target: PowerProfiles }`), whose constructor builds a
+  `QDBusInterface` and so introspects synchronously. No reply came; QtDBus
+  gave up at its 25 s default, Quickshell asked for the name's owner (none)
+  and the shell finished loading. The layers were up 0.4 s later.
+- The daemon did not answer because it was not running yet: its unit
+  (Arch's `power-profiles-daemon.service`, `After=multi-user.target
+  display-manager.target`) waits for `multi-user.target`, so a D-Bus start
+  joins that waiting job and the message waits with it, with nothing in the
+  journal. In the test, `multi-user.target` is held open by the test itself
+  (`iso-e2e.service` is a oneshot it wants). On a person's machine the same
+  happens whenever the login comes before `multi-user.target` is reached,
+  such as during a slow first boot, or while the daemon cannot start.
+
+Not the cause, by the same evidence: the portals (all started within 1 s of
+the login, the shell's portal call answered in 1.3 s), the accessibility
+bus, systemd user units waiting on `graphical-session.target` (reached at
++1.2 s in run 47190516802), font caches and software rendering (no CPU used during the wait),
+and the watchdog (it did not restart the shell).
+
+**Decision.** The shell makes its first `PowerProfiles` call only once the
+daemon answers, which `simurvan status --watch` shows by reading a profile
+from it (`power_profile` not null). Until then the profile comes from the
+status process, as it already did when the daemon is missing; once the
+daemon answers, the shell follows every change live, as before. Nothing in
+the shell's load waits on an optional daemon any more. The watchdog is
+unchanged (30 s, same restart). The test keeps the journal of the window
+from the login to the layers and the shell's log with times, so the next
+slow run says where its time went.
+
+**Budget.** The time is held to a budget in the run's speed summary (ADR
+0037, amendment of 2026-12-04).
+
+**The test-only switches, read before the first window.** With the wait
+gone, the GPU E2E's watchdog case failed on this PR (run 47205294391): the
+shell with `/etc/simurvan/e2e/shell-draws-nothing` was on the screen 1 s
+after the desktop started, so its watchdog never fired. The switch was read
+by a `FileView` whose `loaded` comes from a read on Quickshell's thread pool
+(`blockLoading` only blocks `text()` and `data()`), delivered on a later turn
+of the event loop. The 25 s wait used to hold the island and the rail back
+until that answer had arrived; without it the windows were shown first. Both
+switches (shell and greeter) are now read with `text()` in the root's
+`Component.onCompleted`, which blocks on the read and runs `onLoaded` before
+Quickshell gives the windows their surfaces, so a switched-off shell or
+greeter never creates them, as point 9 says. Nothing changes without the
+files.

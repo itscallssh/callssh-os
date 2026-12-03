@@ -87,3 +87,31 @@ The live initramfs is unchanged: 50,177,215 bytes.
   history; that history still ends in a full doctor check (boot 8).
 - The ISO E2E path filter now names every crate, `themes/` and `config/`,
   which simurvan is built from; before, a change there skipped it.
+
+## Amendment (2026-12-04): budgets for the install and the time to the shell
+
+The speed summary showed the install's and the login's times; nothing
+failed when they grew. Like `LIVE_INITRAMFS_BUDGET` in `iso/build.sh` (ADR
+0035), two measures now have budgets, in `tests/ci/speed-summary.py`:
+
+| Measure | Measured | Budget |
+|---|---|---|
+| The installer's own count of a whole install, install job | 65 to 134 s over the 30 runs before this (median 103 s) | `INSTALL_BUDGET_S` = 150 |
+| Login to the shell's layers, boot 1 | 25 to 29 s until ADR 0036's amendment of 2026-12-04, about 2.5 s without the 25 s wait | `LOGIN_SHELL_BUDGET_MS` = 6000 |
+
+- The summary shows each measure against its budget. A measure over it
+  makes the summary exit 3 after writing its tables, and the Speed summary
+  job fails with an error line naming the measure; a summary that cannot be
+  written stays a warning, as before. A measure that was not taken (its job
+  did not run or left no timings) is shown as not checked: the job that
+  should have taken it has failed already.
+- The install budget is set by the runners' spread, not by a goal: 150 s
+  sits 12 % over the slowest of those 30 runs. It does not bring the
+  install near the 90 s the ISO comparison proposed; that needs the
+  install itself to be faster, and the budget is lowered with it.
+- The login budget is more than twice the measure, which the runners'
+  spread needs, and far under one D-Bus timeout (25 s) or a restart by the
+  shell's watchdog (30 s), the faults it is there to catch.
+- Raising a budget needs the measure that made it necessary, written here.
+- `tests/speed_summary_test.sh` covers both measures on, over (exit 3 and
+  the error line, tables still written) and not taken.

@@ -3,7 +3,8 @@
 summary (ADR 0037). Reads what GitHub's API says about this run's jobs and
 about every workflow run on the same commit, plus what the ISO E2E jobs
 measured themselves; prints the tables. Writes nothing anywhere else: no
-comment, no file.
+comment, no file. Exits 3, after the tables, when a measure is over its
+budget (below); any other failure is the summary's own.
 
   speed-summary.py --jobs JOBS.json --runs RUNS.json [--run-id ID]
                    [--timings TIMINGS.tsv] [--iso-bytes N]
@@ -12,7 +13,9 @@ comment, no file.
 
 JOBS.json   GET /repos/O/R/actions/runs/ID/jobs (this run)
 RUNS.json   GET /repos/O/R/actions/runs?head_sha=SHA (every workflow run)
-TIMINGS.tsv tests/e2e/iso-x86_64.sh's VM seconds: NAME, SECONDS, ended|timeout
+TIMINGS.tsv tests/e2e/iso-x86_64.sh's VM seconds: NAME, SECONDS, ended|timeout;
+            with it, the install and login measures are checked against
+            their budgets
 N (login)   milliseconds from the login to the shell's layers on boot 1
             (tests/e2e/iso-guest.sh, E2E-TIME login-to-shell-layers)
 """
@@ -21,6 +24,44 @@ import argparse
 import datetime as dt
 import json
 import sys
+
+# Budgets, checked like LIVE_INITRAMFS_BUDGET in iso/build.sh (ADR 0037,
+# amendment of 2026-12-04): set from what CI measured, with headroom for
+# the runners' spread, and lowered when the measure is lowered for good.
+# Raising one needs the measure that made it necessary, in that ADR.
+#
+# The installer's own count of a whole install on the install job's VM
+# ("installed through the interface in N s"): 65 to 134 s over the 30 runs
+# before this budget (median 103 s).
+INSTALL_BUDGET_S = 150
+# Boot 1, from logind's session of the user to the island and the rail in
+# hyprctl layers (tests/e2e/iso-guest.sh): 25 to 29 s in every run until
+# the shell stopped waiting on power-profiles-daemon at its start, of which
+# 25.4 s was that wait (run 47198054034; ADR 0036, amendment of 2026-12-04).
+# The 2.5 s left (Hyprland up, the shell's load, its layers) is the measure
+# this budget holds, with room for the runners' spread; one D-Bus timeout
+# (25 s) or a restart by the shell's watchdog (30 s) is far over it.
+LOGIN_SHELL_BUDGET_MS = 6000
+
+
+def budgets_part(installed, login_ms):
+    """The budget lines, and the names of the measures over budget. A
+    measure that is missing is said, never counted as within or over: its
+    job has failed already."""
+    rows, over = [], []
+    for name, value, budget, unit in (
+        ("Install (the installer's own count)", installed, INSTALL_BUDGET_S, "s"),
+        ("Login to the shell's layers", login_ms, LOGIN_SHELL_BUDGET_MS, "ms"),
+    ):
+        if not str(value).isdigit():
+            rows.append([name, "not measured", f"{budget} {unit}", "not checked"])
+            continue
+        ok = int(value) <= budget
+        rows.append([name, f"{int(value)} {unit}", f"{budget} {unit}", "within" if ok else "**over**"])
+        if not ok:
+            over.append(f"{name}: {int(value)} {unit}, over its budget of {budget} {unit}")
+    out = ["### Budgets", ""] + table(["Measure", "This run", "Budget", "Result"], rows)
+    return out, over
 
 
 def when(s):
@@ -134,15 +175,21 @@ def main(argv=None):
     if a.iso_bytes:
         out += [f"ISO under test: **{a.iso_bytes / 2**20:.0f} MiB** ({a.iso_bytes} bytes), "
                 f"{a.compression or 'unknown'} compression (ADR 0037).", ""]
+    over = []
     if a.timings:
         try:
             part = timings_part(a.timings, a.installed_seconds, a.login_shell_ms)
         except OSError:
             part = ["The install job left no timings."]
+        else:
+            budgets, over = budgets_part(a.installed_seconds, a.login_shell_ms)
+            part += [""] + budgets
         out += part + [""]
     out += runs_part(runs, a.run_id, now)
     print("\n".join(out).rstrip() + "\n")
-    return 0
+    for line in over:
+        print(f"over budget: {line} (tests/ci/speed-summary.py)", file=sys.stderr)
+    return 3 if over else 0
 
 
 if __name__ == "__main__":

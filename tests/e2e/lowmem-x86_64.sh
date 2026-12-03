@@ -46,8 +46,7 @@ for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share
     [[ -f $c ]] && { code=$c; break; }
 done
 [[ -n $code ]] || die "no OVMF firmware found (install ovmf)"
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 
 rm -rf -- "$WORK/www" && mkdir -p -- "$WORK/www"
 e2e_live_script lowmem "$WORK/www/live.sh"

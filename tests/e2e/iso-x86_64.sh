@@ -106,8 +106,7 @@ rm -f -- "$WORK/disk.qcow2" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 30G
 cp -- "$vars" "$WORK/vars.fd"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 
 mkdir -p -- "$WORK/shots"
 rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv"

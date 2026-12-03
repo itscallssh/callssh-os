@@ -67,8 +67,7 @@ TIMEZONE=UTC
 ANS
 e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 
 # The target disk: random bytes where a partition table, a file system
 # or a wipe would land, zeros between.

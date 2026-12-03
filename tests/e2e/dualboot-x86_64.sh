@@ -138,8 +138,7 @@ ANS
 e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 cp -- "$vars" "$WORK/vars.fd"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 mkdir -p -- "$WORK/shots"
 vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     local name=$1 shooter limit=$TIMEOUT var=DUAL_E2E_TIMEOUT rc=0

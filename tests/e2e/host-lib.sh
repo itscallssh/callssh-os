@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Shared by the runners that boot the live ISO with script= (dualboot-,
+# Shared by the x86_64 E2E runners. Most boot the live ISO with script= (dualboot-,
 # gpu-, iso-, lowmem-, migrate- and refuse-x86_64.sh). Sourced; defines
 # functions only.
 #
@@ -14,9 +14,33 @@
 #                               when the limit stopped the VM, say so on the
 #                               runner's output (and LOG), naming the
 #                               variable that sets it
+#   e2e_accel                   sets the array accel: KVM with the host's
+#                               CPU, AMX left out (see below), or TCG
 
 E2E_LIB_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 E2E_HTTP_PID=''
+
+# Runs 47137406601: on a runner whose CPU has AMX, a guest given
+# `-cpu host` logged "XFEATURE_XTILE_DATA: calculated size is 0 bytes, cpu
+# state 8192 bytes" on every boot: the KVM/QEMU pair on the runner exposes
+# AMX in CPUID without the matching XSAVE size, so the kernel check (no
+# kernel error on boot) failed on a fault of the test machine, not of the
+# system. The guest gets the host's CPU without AMX instead, the same on
+# every runner; nothing Simurvan ships needs AMX.
+# shellcheck disable=SC2034 # accel is read by the runner that sources this
+e2e_accel() {
+    accel=(-accel tcg -cpu max)
+    if [[ -w /dev/kvm ]]; then
+        local cpu=host
+        if grep -qw amx_tile /proc/cpuinfo 2>/dev/null; then
+            cpu+=,-amx-tile,-amx-int8,-amx-bf16
+            printf '==> this runner'"'"'s CPU has AMX; the guest gets -cpu %s\n' "$cpu"
+        fi
+        accel=(-accel kvm -cpu "$cpu")
+    else
+        printf '==> no /dev/kvm: this will be slow\n'
+    fi
+}
 
 e2e_live_script() {
     local src=$E2E_LIB_DIR/$1-live.sh dest=$2

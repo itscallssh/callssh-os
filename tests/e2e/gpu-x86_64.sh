@@ -122,8 +122,7 @@ TIMEZONE=UTC
 ANS
 e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 vm() { # vm NAME DISK VARS LIMIT [qemu args...]: serial log $WORK/NAME.log, screens in $WORK/shots
     local name=$1 disk=$2 nvram=$3 limit=$4 shooter sock=$WORK/qmp-$1.sock rc=0
     shift 4

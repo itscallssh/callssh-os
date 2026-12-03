@@ -56,8 +56,7 @@ disk=$WORK/disk.qcow2
 rm -f -- "$disk"
 qemu-img create -q -f qcow2 "$disk" 30G
 cp -- "$vars" "$WORK/vars.fd"
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
+e2e_accel
 vm() { # vm <name> <limit> [qemu args...]: serial log $WORK/<name>.log
     local name=$1 limit=$2 rc=0 var=MIGRATE_E2E_BOOT_TIMEOUT
     shift 2

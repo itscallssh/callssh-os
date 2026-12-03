@@ -38,14 +38,19 @@ GPU's firmware: most of the image, for hardware the machine does not have.
 1. **The live initramfs has Simurvan's own hook list**
    (`iso/profile/airootfs/etc/mkinitcpio.conf.d/archiso.conf`, which
    replaces releng's file): `base udev plymouth simurvan-shell microcode
-   modconf memdisk archiso simurvan-medium archiso_loop_mnt block
-   keyboard`. Its one job is to find the medium, mount the live root image
+   modconf memdisk archiso simurvan-medium archiso_loop_mnt
+   simurvan-storage keyboard`. Its one job is to find the medium, mount the live root image
    and hand over; everything else loads from the live root.
    - No network boot: Simurvan is not booted over a network, and those
      hooks bring every network driver, its firmware, curl, NFS and NBD.
    - No `filesystems` hook: `simurvan-medium` adds the file systems a
      medium can be on (and squashfs, the live root image's), not every
      file system and mount helper.
+   - `simurvan-storage` instead of `block`: the same controllers, without
+     network storage adapters (iSCSI and FCoE offload, network block
+     devices). Their drivers depend on their cards' Ethernet drivers, so
+     `block` alone brought Ethernet drivers and NIC firmware back (run
+     46999167204: cnic, cxgb3).
    - No `kms` hook: the boot screen draws on the firmware's framebuffer
      through the kernel's built-in simpledrm; the GPU's own driver loads
      from the live root.
@@ -132,7 +137,7 @@ install E2E (`tests/e2e/iso-guest.sh` prints the fallback size):
   changing the config, and an undo that leaves no fallback image; doctor's
   forecast with fixture sizes.
 - `tests/iso_test.sh`: the hook list `iso/build.sh` checks, no network
-  boot, `filesystems`, `kms` or `autodetect` hook, zstd, squashfs from
+  boot, `filesystems`, `kms`, `autodetect` or `block` hook, zstd, squashfs from
   `simurvan-medium`, the size budget.
 - ISO build: every check of decision 2.
 - Install E2E: the fallback image has bochs and every storage and input

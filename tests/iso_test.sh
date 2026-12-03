@@ -186,10 +186,10 @@ lconf=iso/profile/airootfs/etc/mkinitcpio.conf.d/archiso.conf
 lhooks=$(grep '^HOOKS=' "$lconf" 2>/dev/null)
 expect 0 "the live initramfs's hooks are the ones iso/build.sh checks" \
     grep -qxF "live_hooks='$lhooks'" iso/build.sh
-for h in archiso_pxe_common archiso_pxe_nbd archiso_pxe_http archiso_pxe_nfs filesystems kms autodetect; do
+for h in archiso_pxe_common archiso_pxe_nbd archiso_pxe_http archiso_pxe_nfs filesystems kms autodetect block; do
     expect 1 "the live initramfs has no $h hook" grep -qE "^HOOKS=\(.*[( ]${h}[ )]" "$lconf"
 done
-for h in plymouth simurvan-shell archiso simurvan-medium block keyboard microcode; do
+for h in plymouth simurvan-shell archiso simurvan-medium simurvan-storage keyboard microcode; do
     expect 0 "the live initramfs has the $h hook" grep -qE "^HOOKS=\(.*[( ]${h}[ )]" "$lconf"
 done
 expect 0 "the live initramfs is zstd" grep -qx 'COMPRESSION="zstd"' "$lconf"

@@ -129,9 +129,11 @@ done
 # handler it takes over to find the medium however the ISO reached the
 # machine: a written image, a file copy, or the .iso as a file on a Ventoy
 # or other multiboot stick (hooks/simurvan-medium). No network boot and no
-# filesystems hook: what they add is not needed to reach the live root.
+# filesystems hook: what they add is not needed to reach the live root;
+# simurvan-storage instead of block, which adds network storage adapters
+# and, with them, Ethernet drivers and their firmware.
 hooks_conf=$P/airootfs/etc/mkinitcpio.conf.d/archiso.conf
-live_hooks='HOOKS=(base udev plymouth simurvan-shell microcode modconf memdisk archiso simurvan-medium archiso_loop_mnt block keyboard)'
+live_hooks='HOOKS=(base udev plymouth simurvan-shell microcode modconf memdisk archiso simurvan-medium archiso_loop_mnt simurvan-storage keyboard)'
 [[ $(grep '^HOOKS=' "$hooks_conf") == "$live_hooks" ]] ||
     die "the live initramfs's hooks in $hooks_conf are not Simurvan's: $(grep '^HOOKS=' "$hooks_conf" | paste -sd' ')"
 install -Dm755 "$INSTALLER" "$P/airootfs/usr/local/bin/simurvan-installer"
@@ -452,9 +454,8 @@ done
 # What the live system does not need before its root: network boot (its
 # Ethernet, wireless and USB network drivers, their firmware and tools),
 # every file system's mount helper, and GPU drivers and their firmware (the
-# boot screen draws on the firmware's framebuffer through simpledrm). The
-# block hook's virtio drivers stay, virtio_net among them: one small module.
-dropped=$(grep -E '/kernel/drivers/net/(ethernet|wireless|usb)/|^usr/lib/firmware/(amdgpu|radeon|i915|xe|nvidia|nouveau|amdnpu|intel/vpu|rtl_nic|bnx2|bnx2x|tigon|qed)/|/kernel/drivers/gpu/drm/(amd|radeon|i915|xe|nouveau)/|^usr/bin/(curl|nbd-client|nfsmount|ipconfig|bcachefs|mount\.)' <<<"$inall" | head -n 5 | paste -sd' ') || true
+# boot screen draws on the firmware's framebuffer through simpledrm).
+dropped=$(grep -E '/kernel/drivers/net/|^usr/lib/modules/[^/]+/kernel/net/ceph/|^usr/lib/firmware/(amdgpu|radeon|i915|xe|nvidia|nouveau|amdnpu|intel/vpu|rtl_nic|bnx2|bnx2x|tigon|qed)/|/kernel/drivers/gpu/drm/(amd|radeon|i915|xe|nouveau)/|^usr/bin/(curl|nbd-client|nfsmount|ipconfig|bcachefs|mount\.)' <<<"$inall" | head -n 5 | paste -sd' ') || true
 [[ -z $dropped ]] || die "the live initramfs carries what it does not need before its root (ADR 0035): $dropped"
 grep -qx 'usr/share/plymouth/themes/simurvan/simurvan.script' <<<"$ilist" ||
     die "the live initramfs lacks Simurvan's boot screen"

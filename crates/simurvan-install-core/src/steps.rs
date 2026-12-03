@@ -276,6 +276,25 @@ pub fn package_list(base_txt: &str) -> Vec<String> {
 }
 
 /// A package file shipped on the ISO, by name prefix (`simurvan-keyring-`).
+/// Whether the new system at `root` has the package file `file`
+/// (`NAME-VER-REL-ARCH.pkg.tar.*`) installed at exactly that version: its
+/// entry `NAME-VER-REL` in pacman's local database.
+fn installed_build(root: &Path, file: &str) -> bool {
+    let Some((base, _)) = file.split_once(".pkg.tar.") else {
+        return false;
+    };
+    let Some((nvr, arch)) = base.rsplit_once('-') else {
+        return false;
+    };
+    if arch.is_empty() || nvr.matches('-').count() < 2 || nvr.contains('/') {
+        return false;
+    }
+    root.join("var/lib/pacman/local")
+        .join(nvr)
+        .join("desc")
+        .is_file()
+}
+
 fn iso_pkg<E: Exec>(m: &Machine<E>, env: &Env, prefix: &str) -> Result<PathBuf, Error> {
     let dir = m.path(&env.share.join("pkgs").to_string_lossy());
     let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -349,6 +368,13 @@ fn download<E: Exec>(m: &Machine<E>, env: &Env, mnt: &str, work: &Path) -> Resul
 /// ESP, the files the live system holds, then what pacstrap would have
 /// made for this machine (its mirror list, its own pacman keyring, its
 /// machine id).
+///
+/// ADR 0039: the files the live system holds are copied by threads of
+/// their own while tar unpacks the archive beside them (the two write
+/// disjoint files: the archive was made without the shared ones), read
+/// from a mount of the live root image of their own that decompresses on
+/// every processor ([`live_view`]). Either half failing stops the step;
+/// nothing is marked installed until step 12 has synced it all.
 fn unpack<E: Exec>(
     m: &Machine<E>,
     env: &Env,
@@ -357,51 +383,49 @@ fn unpack<E: Exec>(
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
     use crate::image::{BOOT_TAR, ROOT_TAR, ZSTD_LONG};
+    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = f.dir();
-    let root_cmd = format!(
-        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xvpf - --xattrs --xattrs-include='*' --acls --numeric-owner -C \"$2\""
-    );
-    run(
-        m,
-        STEPS[6],
-        "bash",
-        &[
-            "-o",
-            "pipefail",
-            "-c",
-            &root_cmd,
-            "simurvan-image",
-            &dir.join(ROOT_TAR).to_string_lossy(),
-            mnt,
-        ],
-    )?;
-    // FAT keeps no owners or modes: the ESP's own mount options decide.
-    let esp_cmd = format!(
-        "zstd -dc {ZSTD_LONG} -- \"$1\" | tar -xvf - --no-same-owner --no-same-permissions -C \"$2\""
-    );
-    run(
-        m,
-        STEPS[6],
-        "bash",
-        &[
-            "-o",
-            "pipefail",
-            "-c",
-            &esp_cmd,
-            "simurvan-image",
-            &dir.join(BOOT_TAR).to_string_lossy(),
-            &format!("{mnt}/boot"),
-        ],
-    )?;
+    let view = live_view(m, env, f);
+    let live = view
+        .as_ref()
+        .map_or_else(|| m.root.clone(), |at| m.path(at));
+    let target = m.path(mnt);
     let all: u64 = f.shared.iter().map(|s| s.size).sum();
-    let mut sent = 0u64;
-    let mut sizes = f.shared.iter().map(|s| s.size);
-    let bytes = crate::image::copy_shared(&m.root, &m.path(mnt), &f.shared, &mut |p| {
-        progress(Event::Detail(format!("/{p}")));
-        progress(Event::Progress(sent, all));
-        sent += sizes.next().unwrap_or(0);
-    })
-    .map_err(|message| Error::Step {
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = std::sync::mpsc::channel::<(String, u64)>();
+    let shared: &[crate::image::Shared] = &f.shared;
+    let (live, target, cancel) = (&live, &target, &cancel);
+    let unpacked = std::thread::scope(|scope| {
+        let copying = scope.spawn(move || {
+            crate::image::copy_shared_until(
+                live,
+                target,
+                shared,
+                &mut |s| {
+                    let _ = tx.send((s.path.clone(), s.size));
+                },
+                cancel,
+            )
+        });
+        let tars = unpack_archives(m, mnt, &dir, ROOT_TAR, BOOT_TAR, ZSTD_LONG);
+        if tars.is_err() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let mut sent = 0u64;
+        for (p, size) in &rx {
+            progress(Event::Detail(format!("/{p}")));
+            sent += size;
+            progress(Event::Progress(sent, all));
+        }
+        let copied = copying
+            .join()
+            .unwrap_or_else(|_| Err("a copying thread stopped".into()));
+        tars.map(|()| copied)
+    });
+    if let Some(v) = &view {
+        let _ = m.exec.output("umount", &[v]);
+    }
+    let bytes = unpacked?.map_err(|message| Error::Step {
         step: STEPS[6],
         message: format!("copying from the live system: {message}"),
     })?;
@@ -420,6 +444,100 @@ fn unpack<E: Exec>(
     chroot(m, env, STEPS[6], &["pacman-key", "--populate"])?;
     chroot(m, env, STEPS[6], &["systemd-machine-id-setup"])?;
     Ok(())
+}
+
+/// The image's two archives: the root, then `/boot` onto the ESP.
+fn unpack_archives<E: Exec>(
+    m: &Machine<E>,
+    mnt: &str,
+    dir: &Path,
+    root_tar: &str,
+    boot_tar: &str,
+    long: &str,
+) -> Result<(), Error> {
+    let root_cmd = format!(
+        "zstd -dc {long} -- \"$1\" | tar -xvpf - --xattrs --xattrs-include='*' --acls --numeric-owner -C \"$2\""
+    );
+    run(
+        m,
+        STEPS[6],
+        "bash",
+        &[
+            "-o",
+            "pipefail",
+            "-c",
+            &root_cmd,
+            "simurvan-image",
+            &dir.join(root_tar).to_string_lossy(),
+            mnt,
+        ],
+    )?;
+    // FAT keeps no owners or modes: the ESP's own mount options decide.
+    let esp_cmd = format!(
+        "zstd -dc {long} -- \"$1\" | tar -xvf - --no-same-owner --no-same-permissions -C \"$2\""
+    );
+    run(
+        m,
+        STEPS[6],
+        "bash",
+        &[
+            "-o",
+            "pipefail",
+            "-c",
+            &esp_cmd,
+            "simurvan-image",
+            &dir.join(boot_tar).to_string_lossy(),
+            &format!("{mnt}/boot"),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Where the shared files are read from (ADR 0039): the live root image
+/// mounted once more, read-only, with one decompressor per processor
+/// (squashfs `threads=percpu`; archiso's own mount of it decompresses on
+/// one). `None` when that mount cannot be made (an older kernel, no loop
+/// device): the files are then read from the live root, as before. Either
+/// way every file is checked against its SHA-256 as it is copied. The
+/// mount point, as the live system names it.
+fn live_view<E: Exec>(m: &Machine<E>, env: &Env, f: &crate::image::Found<'_, E>) -> Option<String> {
+    let image = f.root_image(m);
+    if !image.is_file() {
+        return None;
+    }
+    let at = live_view_dir(env);
+    // A view an interrupted run left behind is not reused.
+    let _ = m.exec.output("umount", &[&at]);
+    std::fs::create_dir_all(m.path(&at)).ok()?;
+    m.exec
+        .output(
+            "mount",
+            &[
+                "-t",
+                "squashfs",
+                "-o",
+                "ro,loop,threads=percpu",
+                &image.to_string_lossy(),
+                &at,
+            ],
+        )
+        .ok()?;
+    let fs = m
+        .exec
+        .output("findmnt", &["-n", "-o", "FSTYPE", "--mountpoint", &at])
+        .unwrap_or_default();
+    if fs.trim() == "squashfs" {
+        Some(at)
+    } else {
+        let _ = m.exec.output("umount", &[&at]);
+        None
+    }
+}
+
+/// Where [`live_view`] mounts the live root image: the installer's scratch
+/// space, never under the new system.
+fn live_view_dir(env: &Env) -> String {
+    format!("{}/live-root", env.work.to_string_lossy())
 }
 
 /// The two partitions of `disk`, in order, once the kernel has read the new
@@ -628,6 +746,8 @@ pub fn release_previous<E: Exec>(m: &Machine<E>, env: &Env) {
     if m.exec.output("umount", &["-R", mnt]).is_err() {
         let _ = m.exec.output("umount", &["-R", "-l", mnt]);
     }
+    // Its own view of the live root image (ADR 0039).
+    let _ = m.exec.output("umount", &["-l", &live_view_dir(env)]);
     // The encrypted root an interrupted run opened (ADR 0024).
     if m.path(&format!("/dev/mapper/{MAPPER}")).exists() {
         let _ = m.exec.output("cryptsetup", &["close", MAPPER]);
@@ -1324,7 +1444,7 @@ fn install_steps<E: Exec>(
     )?;
     // A fallback image beside the autodetected one (ADR 0035): every
     // storage and input driver, only this machine's GPU drivers. Built by
-    // `mkinitcpio -P` in step 9, with the simurvan package's simurvan-kms
+    // mkinitcpio in step 9 (both images side by side), with the simurvan package's simurvan-kms
     // hook; Limine gets its entry in step 10.
     write(
         m,
@@ -1422,6 +1542,12 @@ fn install_steps<E: Exec>(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // The image already holds exactly this build (iso/make-image.sh
+        // checks it): what `--needed` would skip is not copied over first
+        // (ADR 0039). `pacman -Qkk` below checks its files either way.
+        if installed_build(&m.path(mnt), &name) {
+            continue;
+        }
         run(
             m,
             STEPS[9],
@@ -1434,9 +1560,11 @@ fn install_steps<E: Exec>(
         )?;
         files.push(format!("/var/tmp/{name}"));
     }
-    let mut args = vec!["pacman", "-U", "--noconfirm", "--needed"];
-    args.extend(files.iter().map(String::as_str));
-    chroot(m, env, STEPS[9], &args)?;
+    if !files.is_empty() {
+        let mut args = vec!["pacman", "-U", "--noconfirm", "--needed"];
+        args.extend(files.iter().map(String::as_str));
+        chroot(m, env, STEPS[9], &args)?;
+    }
     for f in &files {
         let _ = std::fs::remove_file(m.path(&format!("{mnt}{f}")));
     }
@@ -1541,7 +1669,9 @@ fn install_steps<E: Exec>(
             "simurvan-update-recover.service",
         ],
     )?;
-    chroot(m, env, STEPS[9], &["fc-cache", "-f"])?;
+    // Only the caches that are out of date (the fonts added above): the
+    // image's own were built with it (ADR 0039).
+    chroot(m, env, STEPS[9], &["fc-cache"])?;
     // The machine layer (ADR 0028): each screen's scale and the GPU's
     // fallbacks in /etc/simurvan, from this machine's /sys, so the first
     // login is already right. simurvan-machine.service writes it again at
@@ -1561,7 +1691,15 @@ fn install_steps<E: Exec>(
     )?;
     // The initramfs, with the keymap, Plymouth and Simurvan's boot screen
     // and, for an encrypted root, sd-encrypt (ADR 0023, 0024).
-    chroot(m, env, STEPS[9], &["mkinitcpio", "-P"])?;
+    // The preset's two images side by side, each in its own mkinitcpio
+    // (ADR 0039): the same options as `mkinitcpio -P`, which builds them
+    // one after the other. Both must succeed.
+    let both = format!(
+        "mkinitcpio {} & d=$!; mkinitcpio {}; f=$?; wait \"$d\"; d=$?; [ \"$d\" -eq 0 ] && [ \"$f\" -eq 0 ]",
+        simurvan_system::state::DEFAULT_BUILD.join(" "),
+        simurvan_system::state::FALLBACK_BUILD.join(" ")
+    );
+    chroot(m, env, STEPS[9], &["bash", "-c", &both])?;
     if a.encrypt {
         keyboard_in_images(m, env, &keyboard)?;
     }
@@ -1637,6 +1775,11 @@ fn install_steps<E: Exec>(
             message: problems.join("; "),
         });
     }
+    // Everything written so far is on the disk before the mark that says
+    // so (ADR 0039): no file is synced as it is written, so this one sync
+    // is what makes a power cut leave either an unmarked install (run it
+    // again) or a whole marked one, never a marked one missing files.
+    run(m, STEPS[11], "sync", &[])?;
     write(
         m,
         env,
@@ -2244,6 +2387,9 @@ mod install_tests {
 
     /// `findmnt`'s answer for `n` steps: the new system's root and ESP
     /// mounted where step 4 put them.
+    /// Both boot images built side by side (ADR 0039).
+    const MKINITCPIO_BOTH: &str = "arch-chroot /mnt bash -c mkinitcpio -k /boot/vmlinuz-linux -g /boot/initramfs-linux.img & d=$!; mkinitcpio -k /boot/vmlinuz-linux -g /boot/initramfs-linux-fallback.img -S autodetect,kms -A simurvan-kms; f=$?;";
+
     fn mounted(mut s: Script, n: usize, root: &str, esp: &str) -> Script {
         for _ in 0..n {
             s = s.ok(
@@ -2528,10 +2674,47 @@ mod install_tests {
     /// keyring and machine id made.
     #[test]
     fn with_the_image_nothing_is_downloaded() {
-        let Ok(t) = tempfile::tempdir() else { return };
+        image_install(false);
+    }
+
+    /// ADR 0039: the shared files come from the live root image mounted
+    /// again with a decompressor per processor, unmounted after; the files
+    /// are only there in this test, so the install finishes only if they
+    /// were read from it.
+    #[test]
+    fn the_shared_files_are_read_from_a_view_of_the_live_image_of_its_own() {
+        let seen = image_install(true);
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        let mount = pos("mount -t squashfs -o ro,loop,threads=percpu ");
+        assert!(mount.is_some(), "{seen:?}");
+        assert!(seen.iter().any(|c| c.starts_with("mount -t squashfs")
+            && c.ends_with(
+                "/run/archiso/bootmnt/arch/x86_64/airootfs.sfs /tmp/simurvan-install/live-root"
+            )));
+        let unmount = seen
+            .iter()
+            .rposition(|c| c == "umount /tmp/simurvan-install/live-root");
+        assert!(unmount > mount, "{seen:?}");
+        assert!(
+            unmount < pos("arch-chroot /mnt pacman-key --init"),
+            "{seen:?}"
+        );
+    }
+
+    /// An install from the image on the medium; with `view`, the shared
+    /// file is only in the live image's own mount. The commands run.
+    #[allow(clippy::too_many_lines, reason = "one install, set up and checked")]
+    fn image_install(view: bool) -> Vec<String> {
+        let Ok(t) = tempfile::tempdir() else {
+            return Vec::new();
+        };
         setup(t.path());
         let fw = vec![3u8; 20000];
-        let live_fw = t.path().join("usr/lib/firmware/a.bin");
+        let live_fw = t.path().join(if view {
+            "tmp/simurvan-install/live-root/usr/lib/firmware/a.bin"
+        } else {
+            "usr/lib/firmware/a.bin"
+        });
         assert!(std::fs::create_dir_all(live_fw.parent().unwrap_or(t.path())).is_ok());
         assert!(std::fs::write(&live_fw, &fw).is_ok());
         let md = std::fs::metadata(&live_fw);
@@ -2563,13 +2746,22 @@ mod install_tests {
         let key = t.path().join("usr/local/share/simurvan/medium/key.gpg");
         assert!(std::fs::create_dir_all(key.parent().unwrap_or(t.path())).is_ok());
         assert!(std::fs::write(&key, b"key").is_ok());
-        let Some(c) = confirmed() else { return };
+        let Some(c) = confirmed() else {
+            return Vec::new();
+        };
+        let mut exec = script().ok(
+            "gpgv",
+            "[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 x\n",
+        );
+        if view {
+            exec = exec.ok(
+                "findmnt -n -o FSTYPE --mountpoint /tmp/simurvan-install/live-root",
+                "squashfs\n",
+            );
+        }
         let m = Machine {
             root: t.path().to_owned(),
-            exec: script().ok(
-                "gpgv",
-                "[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 x\n",
-            ),
+            exec,
         };
         let mut events = Vec::new();
         let r = install(&m, &Env::default(), &c, &mut |e| events.push(e));
@@ -2613,6 +2805,7 @@ mod install_tests {
                 .any(|e| matches!(e, Event::Note(n) if n.contains("1 files (0 MiB) copied"))),
             "{events:?}"
         );
+        seen
     }
 
     /// An image that is not as built stops the install before step 6.
@@ -2654,6 +2847,52 @@ mod install_tests {
     }
 
     #[test]
+    fn a_build_the_image_holds_is_known_by_its_local_database_entry() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let db = t.path().join("var/lib/pacman/local/hyprland-0.57.2-2.1");
+        assert!(std::fs::create_dir_all(&db).is_ok());
+        assert!(std::fs::write(db.join("desc"), "%NAME%\nhyprland\n").is_ok());
+        assert!(installed_build(
+            t.path(),
+            "hyprland-0.57.2-2.1-x86_64.pkg.tar.zst"
+        ));
+        assert!(!installed_build(
+            t.path(),
+            "hyprland-0.57.2-3-x86_64.pkg.tar.zst"
+        ));
+        assert!(!installed_build(
+            t.path(),
+            "quickshell-0.2-1-x86_64.pkg.tar.zst"
+        ));
+        assert!(!installed_build(t.path(), "hyprland"));
+        assert!(!installed_build(t.path(), "../x-1-1-any.pkg.tar.zst"));
+    }
+
+    #[test]
+    fn everything_is_synced_before_the_install_is_marked_installed() {
+        // ADR 0039: files are not synced one by one; one sync comes before
+        // the mark, so a power cut never leaves a marked install that is
+        // not all on the disk.
+        let Ok(t) = tempfile::tempdir() else { return };
+        setup(t.path());
+        let Some(c) = confirmed() else { return };
+        let marker = t.path().join("mnt/var/lib/simurvan/installed");
+        let seen_at_sync = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (s, mk) = (seen_at_sync.clone(), marker.clone());
+        let base = script().effect("sync", move || s.borrow_mut().push(mk.exists()));
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: crate::firmware::keeps(t.path(), base, OWN_ESP),
+        };
+        let r = install(&m, &Env::default(), &c, &mut |_| {});
+        assert!(r.is_ok(), "{r:?}");
+        assert!(marker.exists());
+        let at = seen_at_sync.borrow().clone();
+        assert_eq!(at.first(), Some(&false), "no sync before the mark: {at:?}");
+        assert_eq!(at.last(), Some(&true), "no sync after the mark: {at:?}");
+    }
+
+    #[test]
     fn a_whole_install_runs_every_step_in_order_and_leaves_a_verified_limine_setup() {
         let Ok(t) = tempfile::tempdir() else { return };
         setup(t.path());
@@ -2677,7 +2916,7 @@ mod install_tests {
             c.contains("snapper --no-dbus -c root create --description Simurvan as installed --userdata important=yes")
         });
         assert!(factory.is_some(), "{seen:?}");
-        assert!(factory > seen.iter().position(|c| c.contains("mkinitcpio -P")));
+        assert!(factory > seen.iter().position(|c| c.contains(MKINITCPIO_BOTH)));
         assert!(
             pos("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh")
                 < pos("pacstrap -K /mnt")
@@ -2900,7 +3139,7 @@ mod install_tests {
                     .any(|l| !l.starts_with('#') && l.contains('?')),
             "{input}"
         );
-        let built = seen.iter().position(|c| c.ends_with("mkinitcpio -P"));
+        let built = seen.iter().position(|c| c.contains(MKINITCPIO_BOTH));
         let checked = seen
             .iter()
             .position(|c| c.contains("lsinitcpio -l /boot/initramfs-linux.img"));

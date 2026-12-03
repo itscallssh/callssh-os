@@ -145,15 +145,35 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
     }
     let n = steps::STEPS.len();
     forget_released(&m);
-    steps::install(&m, &Env::default(), &c, &mut |e| match e {
-        Event::Start(i, name) => println!("==> [{}/{n}] {name}", i + 1),
-        Event::Done(i) => println!(" ok [{}/{n}] {}", i + 1, steps::STEPS[i]),
-        Event::Note(s) => println!("    {s}"),
-        // The guided install's details view; tens of thousands of lines here.
-        Event::Detail(_) | Event::Progress(..) => {}
+    // The same full log as the guided install (every command and file,
+    // INSTALL_LOG), and each step's seconds on its ok line (ADR 0039).
+    let mut log = tui::InstallLog::new(Path::new(tui::INSTALL_LOG));
+    log.begin();
+    let began = std::time::Instant::now();
+    let mut step_began = began;
+    let r = steps::install(&m, &Env::default(), &c, &mut |e| {
+        log.event(&e);
+        match e {
+            Event::Start(i, name) => {
+                step_began = std::time::Instant::now();
+                println!("==> [{}/{n}] {name}", i + 1);
+            }
+            Event::Done(i) => println!(
+                " ok [{}/{n}] {} ({})",
+                i + 1,
+                steps::STEPS[i],
+                tenths(step_began.elapsed())
+            ),
+            Event::Note(s) => println!("    {s}"),
+            // The guided install's details view; tens of thousands of lines here.
+            Event::Detail(_) | Event::Progress(..) => {}
+        }
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string());
+    log.end(&r);
+    r?;
     finish(&m)?;
+    println!(" ok the install's steps took {}", tenths(began.elapsed()));
     if let Ok(k) = std::fs::read_to_string(steps::RECOVERY_KEY) {
         println!(
             " ok Recovery key (write it down; it opens the disk if the passphrase is forgotten): {}",
@@ -164,6 +184,11 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
         " ok Simurvan is installed. Remove the USB stick (in the VM: eject the ISO) and reboot."
     );
     Ok(())
+}
+
+/// Seconds with one decimal, as the ok lines say them: `12.3 s`.
+fn tenths(d: std::time::Duration) -> String {
+    format!("{:.1} s", d.as_secs_f64())
 }
 
 /// `--image-shared TARGET LIVE OUT`: the files of the built system TARGET

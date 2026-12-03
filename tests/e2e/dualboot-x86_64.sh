@@ -180,6 +180,10 @@ vm install -device usb-ehci,id=ehci \
 grep -a 'DUAL-E2E' "$WORK/install.log" || true
 grep -aq 'DUAL-E2E: INSTALL-DONE' "$WORK/install.log" || die "the install did not finish"
 ! grep -aq 'DUAL-E2E: FAIL' "$WORK/install.log" || die "a check on the live ISO failed"
+# Where the encrypted install's time went (ADR 0039): the steps' seconds on
+# the installer's ok lines, the commands inside them from its log.
+grep -aE '^ ok \[[0-9]+/12\]| ok the install.s steps took' "$WORK/install.log" | tr -d '\r' || true
+python3 "$HERE/install_timeline.py" /nonexistent "$WORK/install.log" "$WORK" || true
 
 stages_ok=1
 for n in 1 2; do

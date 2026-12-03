@@ -245,6 +245,18 @@ impl<E: Exec> Found<'_, E> {
     pub fn dir(&self) -> PathBuf {
         self.medium.root().join(DIR)
     }
+
+    /// The live system's root image (ADR 0025): archiso's copy in RAM when
+    /// there is one, else the medium's. The shared files are read from a
+    /// mount of their own of it (ADR 0039).
+    #[must_use]
+    pub fn root_image(&self, m: &Machine<E>) -> PathBuf {
+        medium::source(
+            self.medium.root(),
+            &m.path(medium::RAM_COPY),
+            medium::ROOT_IMAGE,
+        )
+    }
 }
 
 /// Whether this medium carries an image at all (no check yet).
@@ -303,31 +315,107 @@ pub fn open<E: Exec>(m: &Machine<E>) -> Result<Option<Found<'_, E>>, String> {
 /// given its owner, mode and the live file's time. Returns the bytes
 /// copied.
 ///
+/// Several files at once (ADR 0039): reading the live root (a compressed
+/// squashfs), hashing and the new file system's compression each take a
+/// processor, so [`COPY_WORKERS`] threads share the list. `each` is called
+/// on this thread, once per file, as files finish (in no fixed order). No file is synced here:
+/// the install syncs the whole file system once before it marks the
+/// system installed (steps, step 12), so a power cut before that leaves
+/// an unmarked install, never a marked one with a file missing.
+///
 /// # Errors
 ///
 /// A file missing from the live root, not as built, or not writable: the
-/// install stops (the half-written file is removed).
+/// install stops (the half-written file is removed, and no further file is
+/// started).
 pub fn copy_shared(
     live: &Path,
     target: &Path,
     list: &[Shared],
-    each: &mut dyn FnMut(&str),
+    each: &mut dyn FnMut(&Shared),
 ) -> Result<u64, String> {
-    let mut buf = vec![0u8; 1 << 20];
-    let mut total = 0u64;
-    for s in list {
-        each(&s.path);
-        let from = live.join(&s.path);
-        let to = target.join(&s.path);
-        let r = copy_one(&from, &to, s, &mut buf);
-        if let Err(e) = r {
-            let _ = std::fs::remove_file(&to);
-            return Err(format!("/{}: {e}", s.path));
-        }
-        total += s.size;
-    }
-    Ok(total)
+    copy_shared_until(
+        live,
+        target,
+        list,
+        each,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
+
+/// [`copy_shared`], stopping early (with an error) once `cancel` is set:
+/// the install's other half failed while this one ran beside it.
+///
+/// # Errors
+///
+/// As [`copy_shared`], or "stopped" after `cancel`.
+pub fn copy_shared_until(
+    live: &Path,
+    target: &Path,
+    list: &[Shared],
+    each: &mut dyn FnMut(&Shared),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64, String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, COPY_WORKERS);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<(), String>)>();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let (next, stop) = (&next, &stop);
+            scope.spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                loop {
+                    if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(s) = list.get(i) else { break };
+                    let to = target.join(&s.path);
+                    let r = copy_one(&live.join(&s.path), &to, s, &mut buf);
+                    if r.is_err() {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = std::fs::remove_file(&to);
+                    }
+                    if tx.send((i, r)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut total = 0u64;
+        let mut first_err: Option<(usize, String)> = None;
+        for (i, r) in rx {
+            match r {
+                Ok(()) => {
+                    each(&list[i]);
+                    total += list[i].size;
+                }
+                Err(e) => {
+                    // The first in the list's order, whichever thread saw it
+                    // first: the same message for the same broken medium.
+                    if first_err.as_ref().is_none_or(|(j, _)| i < *j) {
+                        first_err = Some((i, e));
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some((i, e)) => Err(format!("/{}: {e}", list[i].path)),
+            None if cancel.load(Ordering::Relaxed) => Err("stopped".into()),
+            None => Ok(total),
+        }
+    })
+}
+
+/// How many files [`copy_shared`] copies at once, at most (fewer on a
+/// machine with fewer processors).
+pub const COPY_WORKERS: usize = 4;
 
 fn copy_one(from: &Path, to: &Path, s: &Shared, buf: &mut [u8]) -> Result<(), String> {
     let mut src = std::fs::File::open(from).map_err(|e| format!("the live system's copy: {e}"))?;
@@ -364,7 +452,6 @@ fn copy_one(from: &Path, to: &Path, s: &Shared, buf: &mut [u8]) -> Result<(), St
     if let Ok(t) = smd.modified() {
         let _ = dst.set_modified(t);
     }
-    dst.sync_data().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -463,6 +550,45 @@ mod tests {
     }
 
     /// The medium with an image whose manifest says `sums` for its files.
+    #[test]
+    fn many_files_are_copied_at_once_each_said_once_and_a_bad_one_stops_the_rest() {
+        // ADR 0039: several threads copy; every file arrives checked, `each`
+        // hears of each one once, and one changed file stops the copy with
+        // its name, its half-written copy removed.
+        let Ok(t) = tempfile::tempdir() else { return };
+        let (tg, lv) = (t.path().join("target"), t.path().join("live"));
+        for i in 0..64u8 {
+            let rel = format!("usr/lib/d{}/f{i}.bin", i % 5);
+            put(&tg, &rel, &big(i));
+            put(&lv, &rel, &big(i));
+        }
+        let list = dedup(&tg, &lv).unwrap_or_default();
+        assert_eq!(list.len(), 64);
+        let new = t.path().join("new");
+        let mut heard = Vec::new();
+        let r = copy_shared(&lv, &new, &list, &mut |s| heard.push(s.path.clone()));
+        assert_eq!(r, Ok(64 * big(0).len() as u64));
+        heard.sort();
+        let mut want: Vec<String> = list.iter().map(|s| s.path.clone()).collect();
+        want.sort();
+        assert_eq!(heard, want);
+        for s in &list {
+            assert_eq!(
+                std::fs::read(new.join(&s.path)).ok(),
+                std::fs::read(lv.join(&s.path)).ok()
+            );
+        }
+        put(&lv, "usr/lib/d0/f10.bin", &big(99));
+        let other = t.path().join("other");
+        let r = copy_shared(&lv, &other, &list, &mut |_| {});
+        assert!(
+            r.as_ref()
+                .is_err_and(|e| e.starts_with("/usr/lib/d0/f10.bin: ") && e.contains("not the one")),
+            "{r:?}"
+        );
+        assert!(!other.join("usr/lib/d0/f10.bin").exists());
+    }
+
     fn medium_with_image(t: &Path, tamper: bool) {
         let mnt = t.join("run/archiso/bootmnt");
         put(&mnt, "simurvan/image/root.tar.zst", b"root");

@@ -274,6 +274,58 @@ wait_until() { # wait_until SECONDS CMD...: true once CMD is
 # ADR 0014: the machine boots quietly to Simurvan's own login screen, and
 # the password set at install time logs in to the desktop. The host types
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
+# DIAGNOSTIC (temporary, perf/login-to-shell): what the shell's process
+# does from the login until its layers are up. Every 0.25 s: its CPU ticks
+# and each thread's state, wait channel and current syscall; and both
+# buses' messages (busctl monitor), filtered afterwards to the shell's own.
+diag_shell_start() {
+    (
+        local end=$((SECONDS + 70)) pid='' t tid st
+        while ((SECONDS < end)); do
+            [[ -n $pid && -d /proc/$pid ]] || pid=$(pgrep -u saman -f -- '-p /usr/share/simurvan/shell$' | head -n1)
+            if [[ -n $pid ]]; then
+                t=$(date +%s.%N)
+                read -r -a st </proc/"$pid"/stat 2>/dev/null || { pid=''; continue; }
+                printf '%s pid=%s state=%s utime=%s stime=%s threads=%s' "$t" "$pid" "${st[2]}" "${st[13]}" "${st[14]}" "${st[19]}"
+                for tid in /proc/"$pid"/task/*; do
+                    printf ' | %s:%s:%s:%s' "$(cat "$tid/comm" 2>/dev/null)" "$(awk '{print $3}' "$tid/stat" 2>/dev/null)" \
+                        "$(cat "$tid/wchan" 2>/dev/null)" "$(cut -d' ' -f1,2,3,4,5,6 "$tid/syscall" 2>/dev/null)"
+                done
+                echo
+            fi
+            sleep 0.25
+        done
+    ) >"$STATE/diag-qs-proc.txt" 2>&1 &
+    timeout 70 busctl --system monitor --json=short >"$STATE/diag-bus-system.json" 2>/dev/null &
+    (
+        local i
+        for i in $(seq 1 200); do [[ -S /run/user/$(id -u saman)/bus ]] && break; sleep 0.1; done
+        as_saman timeout 70 busctl --user monitor --json=short >"$STATE/diag-bus-user.json" 2>/dev/null
+    ) &
+}
+diag_shell_report() {
+    local pid names n
+    pid=$(pgrep -u saman -f -- '-p /usr/share/simurvan/shell$' | head -n1)
+    {
+        echo "--- DIAGNOSTIC: the shell's process every 0.25 s (pid ${pid:-none})"
+        head -n 400 "$STATE/diag-qs-proc.txt"
+        echo "--- DIAGNOSTIC: the shell's open files"
+        find /proc/"$pid"/fd -mindepth 1 -printf '%f -> %l\n' 2>&1 | head -n 80
+        for bus in user system; do
+            if [[ $bus == user ]]; then
+                names=$(as_saman busctl --user list --no-legend 2>/dev/null | awk -v p="$pid" '$2 == p {print $1}')
+            else
+                names=$(busctl --system list --no-legend 2>/dev/null | awk -v p="$pid" '$2 == p {print $1}')
+            fi
+            echo "--- DIAGNOSTIC: $bus bus, the shell's names: ${names//$'\n'/ }"
+            for n in $names; do
+                [[ $n == :* ]] || continue
+                grep -F "\"$n\"" "$STATE/diag-bus-$bus.json" | head -n 300
+            done
+        done
+    } >>"$STATE/log"
+}
+
 login_screen() {
     local i
     grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet splash loglevel=3' /boot/limine/limine.conf &&
@@ -322,6 +374,7 @@ login_screen() {
     # (check_greeter.py): a greeter that runs and shows nothing passes
     # every check above (ADR 0036).
     shot greeter
+    diag_shell_start
     say "E2E-GREETER-READY"
     # From the login to the shell on the screen: the moment logind opened
     # saman's session (greetd opens it once the password is accepted) to
@@ -371,6 +424,7 @@ login_screen() {
             as_saman systemd-analyze --user blame 2>&1 | head -n 30
         } >>"$STATE/log"
     fi
+    diag_shell_report
     # Running is not enough: the desktop must own the screen. Ask saman's
     # Hyprland for its monitors and take a picture of what it shows.
     local uid run sig mons

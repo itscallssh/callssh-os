@@ -87,6 +87,8 @@ the installer printed (its last screen names the step that stopped).
 ## Virtual machines
 
 - **QEMU, virt-manager, GNOME Boxes:** virtio-gpu, best with 3D (above).
+  Not QEMU's `-vga vmware` (`vmware-svga`): Linux's vmwgfx refuses it (it
+  has no pitchlock, QEMU bug 1037606) and the screen stays black.
 - **VMware Workstation, Fusion, ESXi (`vmwgfx`):** Hyprland cannot show
   what apps draw with VMware's GPU (Hyprland #16175, aquamarine #360), so
   on vmwgfx Simurvan has every app it starts draw in software (ADR 0036):

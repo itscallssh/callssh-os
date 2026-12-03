@@ -75,8 +75,8 @@ if journal_ok; then
 else
     setsid -f "$CLIENT_ENV" qs -p "$SHELL_DIR" >/dev/null 2>&1
 fi
-notify-send -a Simurvan -u critical "The desktop shell drew nothing" \
-    "With this GPU ($gpu) the rail and island did not show, so the shell was started again drawing in software. simurvan doctor says more." 2>/dev/null
+notify-send -a Simurvan -u critical "The desktop shell drew nothing (GPU: $gpu)" \
+    "Its rail and island did not show, so it was started again drawing in software. simurvan doctor says more." 2>/dev/null
 
 if wait_shown "$WAIT"; then
     note "the desktop shell drew with software rendering (GPU: $gpu); the next sessions on this GPU start that way"

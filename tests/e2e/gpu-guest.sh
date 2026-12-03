@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016,SC2329  # `A && pass || fail` is intended: pass never fails; checks are run through wait_for
 # End-to-end test of how the login screen and the desktop draw (ADR 0036),
-# started at every boot by gpu-e2e.service. State lives in /var/log/e2e
-# (@log); the case (vmware or watchdog) in /var/log/e2e/mode. Prints
-# "E2E: PASS|FAIL <name>", then "E2E-STAGE-DONE <n>" or "E2E-RESULT
-# PASS|FAIL". The runner (gpu-x86_64.sh) takes the screens asked for with
-# "E2E-SHOT <name>" and judges their pixels; it types the password after
-# "E2E-GREETER-READY" and keys after "E2E-KEYS".
+# started at every boot by gpu-e2e.service; `gpu-guest.sh --prep` runs
+# before greetd (gpu-e2e-prep.service) and lays down what the case needs
+# there. State lives in /var/log/e2e (@log); the case (vmware or watchdog)
+# in /var/log/e2e/mode. Prints "E2E: PASS|FAIL <name>", then
+# "E2E-STAGE-DONE <n>" or "E2E-RESULT PASS|FAIL". The runner
+# (gpu-x86_64.sh) takes the screens asked for with "E2E-SHOT <name>" and
+# judges their pixels; it types the password after "E2E-GREETER-READY" and
+# keys after "E2E-KEYS".
 #
-#   vmware 1    on QEMU's VMware SVGA: vmwgfx bound; machine.txt names the
-#               quirk; client.env holds the software set and env.lua (for
-#               Hyprland) does not; the greeter's layer is on the screen,
-#               its qs in software, its Hyprland not; its output in the
-#               journal; the password logs in; the shell is up, in
-#               software, Hyprland not; systemd's user manager has the set;
-#               Super+E opens Nautilus in software; so does D-Bus
-#               activation; doctor says the apps draw in software
+#   vmware 1    on QEMU's VMware SVGA: the device is there and Linux's
+#               vmwgfx refuses it (QEMU's device has no pitchlock), leaving
+#               no DRM device; the machine layer claims no vmwgfx quirk
+#               (client.env and env.lua say nothing is needed); the
+#               greeter's Hyprland cannot start and the text login takes
+#               tty1, with its journal line. Then a client.env of the
+#               person's own with the software set, for boot 2. (Should a
+#               QEMU ever give vmwgfx the device, the machine layer is
+#               checked for the quirk instead.)
+#   vmware 2    on the standard VGA with that client.env: kept as theirs;
+#               the greeter's layer is on the screen, its qs in software,
+#               its Hyprland not; its output in the journal; the password
+#               logs in; the shell is up, in software, Hyprland not;
+#               systemd's user manager has the set; Super+E opens Nautilus
+#               in software; so does D-Bus activation; doctor says the apps
+#               draw in software
 #   watchdog 1  the greeter runs and shows nothing (test-only file): the
 #               text login on tty1 and the journal line naming the GPU
 #               within 30 s of greetd's start; the retry is remembered for
@@ -32,6 +42,24 @@ set -uo pipefail
 
 STATE=/var/log/e2e
 mkdir -p "$STATE"
+SOFT=(LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo)
+
+if [[ ${1:-} == --prep ]]; then
+    # Before greetd. The case: the credential systemd took from the VM's
+    # SMBIOS OEM strings, else those strings as the firmware gave them.
+    if [[ ! -s $STATE/mode ]]; then
+        c=$(cat "${CREDENTIALS_DIRECTORY:-/nonexistent}/simurvan.e2e.case" 2>/dev/null)
+        [[ -n $c ]] || c=$(grep -aoE 'simurvan\.e2e\.case=[a-z]+' /sys/firmware/dmi/tables/DMI 2>/dev/null | head -n1 | cut -d= -f2)
+        printf '%s\n' "$c" >"$STATE/mode"
+        echo "E2E: case '$c' (credential: $([[ -s ${CREDENTIALS_DIRECTORY:-/nonexistent}/simurvan.e2e.case ]] && echo yes || echo no))"
+    fi
+    if [[ $(cat "$STATE/mode") == watchdog && ! -e $STATE/stage ]]; then
+        mkdir -p /etc/simurvan/e2e
+        : >/etc/simurvan/e2e/greeter-draws-nothing
+    fi
+    sync
+    exit 0
+fi
 FAILS=0
 B=http://10.0.2.2:8000
 SHELL_DIR=/usr/share/simurvan/shell
@@ -80,7 +108,6 @@ shot() { # shot NAME: the runner takes the screen; wait until it has
 environ() { tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null; }
 has_env() { environ "$1" | grep -qx -- "$2"; }
 lacks_env() { ! environ "$1" | grep -q -- "^$2="; }
-SOFT=(LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo)
 in_software() { # in_software PID: has the whole client software set
     local v
     for v in "${SOFT[@]}"; do has_env "$1" "$v" || return 1; done
@@ -104,6 +131,9 @@ greeter_layers() {
     runuser -u greeter -- env XDG_RUNTIME_DIR="$grun" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl -j layers 2>/dev/null
 }
 greeter_drawn() { greeter_layers | grep -qE '"namespace": *"simurvan-greeter"'; }
+# bin/greeter's own verdict: it saw the layer and said so (and wrote what
+# it keeps) a moment after the layer is there.
+greeter_seen() { greeter_drawn && [[ -n $(jline simurvan-greeter 'is on the screen') ]]; }
 U() { # U CMD...: as saman in the session
     local sig
     sig=$(find "$urun/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2)
@@ -124,48 +154,84 @@ jline() { # jline TAG REGEX: the journal's line of this boot
 gpu_line() { /usr/share/simurvan/bin/client-env --gpu; }
 doctor_graphics() { "$@" simurvan doctor 2>&1 | grep -A1 -E '^\[(.ok.|warn|FAIL)\] graphics '; }
 
-mode=$(cat "$STATE/mode")
+mode=$(cat "$STATE/mode" 2>/dev/null)
+[[ $mode == vmware || $mode == watchdog ]] || { fail "case" "'$mode': gpu-e2e-prep found no simurvan.e2e.case"; finish; }
 stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 echo "$stage" >"$STATE/stage.now"
 say "$mode, stage $stage; GPU: $(gpu_line)"
 
 # ------------------------------------------------------------- vmware 1
-if [[ $mode == vmware ]]; then
+agreety_up() { pgrep -x agreety >/dev/null; }
+if [[ $mode == vmware && $stage == 1 ]]; then
+    svga=$(grep -lx 0x0405 /sys/bus/pci/devices/*/device 2>/dev/null | while read -r f; do
+        d=${f%/device}
+        [[ $(cat "$d/vendor") == 0x15ad ]] && echo "${d##*/}"
+    done | head -n1)
+    [[ -n $svga ]] && pass "QEMU's VMware SVGA is on the PCI bus ($svga, 0x15ad:0x0405)" ||
+        fail "VMware SVGA" "$(grep -H . /sys/bus/pci/devices/*/vendor 2>&1 | tr '\n' ' ')"
+    kmsg=$(journalctl -k -b --no-pager -o cat 2>&1 | grep -E 'vmwgfx|pitchlock')
+    printf '%s\n' "$kmsg" >>"$STATE/log"
     drivers=$(for d in /sys/class/drm/card*/device/driver; do readlink -f "$d"; done 2>/dev/null | xargs -r -n1 basename | sort -u | tr '\n' ' ')
     if [[ $drivers == *vmwgfx* ]]; then
-        pass "QEMU's VMware SVGA is driven by vmwgfx (GPU: $(gpu_line))"
+        # A QEMU whose device vmwgfx takes: the machine layer's quirk.
+        pass "vmwgfx drives the device (GPU: $(gpu_line))"
+        grep -qP '^quirk\tvmwgfx: clients draw in software' /etc/simurvan/machine.txt &&
+            pass "machine.txt names the quirk" || fail "machine.txt quirk" "$(cat /etc/simurvan/machine.txt)"
+        [[ $(grep -v '^#' /etc/simurvan/client.env | tr '\n' ' ') == "${SOFT[*]} " ]] &&
+            pass "client.env: the clients' software set" || fail "client.env" "$(cat /etc/simurvan/client.env)"
+        grep -q no_hardware_cursors /etc/simurvan/env.lua && ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
+            pass "env.lua (Hyprland's own) has the cursor and none of the software set" || fail "env.lua" "$(cat /etc/simurvan/env.lua)"
     else
-        fail "vmwgfx bound" "drivers: $drivers; $(journalctl -k -b --no-pager 2>&1 | grep -iE 'vmwgfx|svga|drm' | tail -n 20)"
+        grep -q 'probe with driver vmwgfx failed with error -38' <<<"$kmsg" && grep -q 'Hardware has no pitchlock' <<<"$kmsg" &&
+            pass "vmwgfx refuses QEMU's device: $(grep -m1 -o 'Hardware has no pitchlock' <<<"$kmsg"), probe error -38 (QEMU bug 1037606)" ||
+            fail "vmwgfx refused, no pitchlock" "drivers: '$drivers'; $kmsg"
+        [[ $(gpu_line) == none ]] && pass "and no DRM device is left (GPU: none)" || fail "no DRM device" "GPU: $(gpu_line)"
+        ! grep -q '^quirk' /etc/simurvan/machine.txt && grep -q '^# Nothing needed' /etc/simurvan/client.env &&
+            grep -q '^-- Nothing needed' /etc/simurvan/env.lua &&
+            pass "the machine layer claims no vmwgfx quirk: client.env and env.lua need nothing" ||
+            fail "machine layer" "$(cat /etc/simurvan/machine.txt /etc/simurvan/client.env /etc/simurvan/env.lua)"
     fi
-    journalctl -k -b --no-pager 2>&1 | grep -iE 'vmwgfx' >>"$STATE/log"
-    grep -qP '^quirk\tvmwgfx: clients draw in software' /etc/simurvan/machine.txt &&
-        pass "machine.txt names the quirk: $(grep '^quirk' /etc/simurvan/machine.txt | tr '\t' ' ')" ||
-        fail "machine.txt quirk" "$(cat /etc/simurvan/machine.txt)"
-    [[ $(grep -v '^#' /etc/simurvan/client.env | tr '\n' ' ') == "LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo " ]] &&
-        pass "client.env: the clients' software set" || fail "client.env" "$(cat /etc/simurvan/client.env)"
-    grep -q no_hardware_cursors /etc/simurvan/env.lua && ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
-        pass "env.lua (Hyprland's own) has the cursor and none of the software set" || fail "env.lua" "$(cat /etc/simurvan/env.lua)"
+    if wait_for 60 agreety_up; then
+        tty=$(ps -o tty= -p "$(pgrep -x agreety | head -n1)" | tr -d ' ')
+        [[ $tty == tty1 ]] && pass "the text login took tty1" || fail "text login on tty1" "agreety on '$tty'"
+    else
+        fail "text login" "no agreety; $(journalctl -b --no-pager -t simurvan-greeter 2>&1 | tail -n 20)"
+    fi
+    l=$(jline simurvan-greeter 'the graphical login (could not start|drew nothing)')
+    [[ -n $l ]] && pass "the journal says why: $l" || fail "greeter journal line" "$(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
+    shot vmware-svga
+    # Boot 2: the set in a client.env of the person's own (no first line
+    # from `simurvan machine detect`, so it keeps its hands off).
+    { echo '# Mine: the clients draw in software (ADR 0036 E2E).'; printf '%s\n' "${SOFT[@]}"; } >/etc/simurvan/client.env
+    next 2
+fi
 
-    if wait_for 90 greeter_drawn; then
+# ------------------------------------------------------------- vmware 2
+if [[ $mode == vmware ]]; then
+    [[ $(grep -v '^#' /etc/simurvan/client.env | tr '\n' ' ') == "${SOFT[*]} " ]] && ! grep -q '^# Written by' /etc/simurvan/client.env &&
+        pass "client.env is the person's own and was kept: the clients' software set" || fail "client.env kept" "$(cat /etc/simurvan/client.env)"
+    ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
+        pass "env.lua (Hyprland's own) has none of the software set" || fail "env.lua" "$(cat /etc/simurvan/env.lua)"
+    if wait_for 90 greeter_seen; then
         pass "the greeter's layer is on the screen ($(jline simurvan-greeter 'is on the screen'))"
     else
         fail "greeter drawn" "$(greeter_layers); $(journalctl -b --no-pager -t simurvan-greeter -t simurvan-greeter-qs 2>&1 | tail -n 30)"
     fi
-    [[ -z $(jline simurvan-greeter 'drew nothing') ]] && ! pgrep -x agreety >/dev/null &&
+    [[ -z $(jline simurvan-greeter 'drew nothing') ]] && ! agreety_up &&
         pass "the greeter's watchdog stayed quiet" || fail "greeter watchdog" "$(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
     hp=$(greeter_hypr) qp=$(greeter_qs)
     [[ -n $qp ]] && in_software "$qp" && pass "the greeter (qs) draws in software" ||
         fail "greeter in software" "pid $qp: $(environ "$qp" | grep -E 'LIBGL|QT_|GSK|SIMURVAN')"
     [[ -n $hp ]] && not_in_software "$hp" && pass "the greeter's Hyprland does not" ||
         fail "greeter's Hyprland" "pid $hp: $(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
-    has_env "$qp" "HOME=$grun/simurvan-greeter/home" && pass "the greeter has a home of its own ($grun/simurvan-greeter/home)" ||
+    [[ -n $qp ]] && has_env "$qp" "HOME=$grun/simurvan-greeter/home" && pass "the greeter has a home of its own ($grun/simurvan-greeter/home)" ||
         fail "greeter HOME" "$(environ "$qp" | grep '^HOME=')"
     nh=$(journalctl -b --no-pager -o cat -t simurvan-greeter-hyprland 2>/dev/null | wc -l)
     nq=$(journalctl -b --no-pager -o cat -t simurvan-greeter-qs 2>/dev/null | wc -l)
     ((nh > 0 && nq > 0)) && pass "the greeter's Hyprland ($nh lines) and qs ($nq lines) write to the journal" ||
         fail "greeter journal" "hyprland $nh lines, qs $nq lines"
     sleep 3   # the lights fade in
-    shot greeter-vmware
+    shot greeter-client-env
     say "E2E-GREETER-READY"
     if wait_for 120 logged_in && wait_for 60 shell_drawn; then
         pass "the password logs in; the island and the rail are on the screen"
@@ -203,7 +269,7 @@ if [[ $mode == vmware ]]; then
     else
         fail "D-Bus activation opens Nautilus" "$out; $(U hyprctl -j clients 2>&1 | head -c 1500)"
     fi
-    shot desktop-vmware
+    shot desktop-client-env
     d=$(doctor_graphics)
     grep -q '^\[ ok \] graphics .*apps draw in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
     finish
@@ -244,7 +310,7 @@ fi
 
 # ----------------------------------------------------------- watchdog 2
 gpu=$(gpu_line)
-if wait_for 90 greeter_drawn; then
+if wait_for 90 greeter_seen; then
     pass "the greeter is on the screen again ($(jline simurvan-greeter 'is on the screen'))"
 else
     fail "greeter drawn" "$(greeter_layers); $(journalctl -b --no-pager -t simurvan-greeter 2>&1 | tail -n 20)"
@@ -285,8 +351,8 @@ wait_for 20 restarted && pass "the shell was started again, in software (pid $fi
     fail "shell restarted in software" "first $first now $(user_qs): $(environ "$(user_qs)" | grep -E 'LIBGL|QT_|GSK')"
 hp=$(user_hypr)
 [[ -n $hp ]] && not_in_software "$hp" && pass "the desktop's Hyprland still does not draw in software" || fail "desktop Hyprland" "$(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
-notified() { U makoctl list 2>/dev/null | grep -q 'The desktop shell drew nothing'; }
-wait_for 10 notified && pass "a notification names it: $(U makoctl list 2>/dev/null | grep -o 'With this GPU ([^)]*)' | head -n1)" ||
+notified() { U makoctl list 2>/dev/null | grep -qF "The desktop shell drew nothing (GPU: $gpu)"; }
+wait_for 10 notified && pass "a notification names the GPU: $(U makoctl list 2>/dev/null | grep -F 'drew nothing' | head -n1)" ||
     fail "notification" "$(U makoctl list 2>&1 | head -c 1500)"
 either() { [[ -n $(jline simurvan-shell-watch 'drew nothing in software rendering either') ]]; }
 wait_for 60 either && pass "then: software drew nothing either, and it says so" ||

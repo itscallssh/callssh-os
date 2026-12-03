@@ -124,7 +124,9 @@ while kill -0 "$hypr" 2>/dev/null; do
 done
 
 if ((shown)); then
-    note "the login screen is on the screen ($((SECONDS - started)) s after Hyprland started)" info
+    took=$((SECONDS - started))
+    # What is kept is written before the line that says the login screen
+    # is up, so whoever reads that line finds it already kept.
     if ((retry)); then
         remember software "$gpu"
         rm -f -- "$LIB/drew-nothing"
@@ -132,6 +134,7 @@ if ((shown)); then
     elif ((!software)); then
         rm -f -- "$LIB/drew-nothing"
     fi
+    note "the login screen is on the screen ($took s after Hyprland started)" info
 elif kill -0 "$hypr" 2>/dev/null; then
     note "the graphical login drew nothing (GPU: $gpu)"
     if ((retry)); then

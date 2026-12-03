@@ -78,21 +78,29 @@ tests/e2e/iso-x86_64.sh out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
 
 ## `gpu-x86_64.sh`: how the login screen and the desktop draw (ADR 0036)
 
-Installs unattended from the ISO (`gpu-live.sh`), then boots the installed
-disk and runs `gpu-guest.sh`. CI runs both cases as the job `gpu`, next to
-the other jobs.
+Installs unattended from the ISO once (`gpu-live.sh`); each case then boots
+its own copy-on-write layer over that disk (a qcow2 backing file), so no
+case reinstalls. The case reaches the guest as an SMBIOS OEM string (the
+systemd credential `simurvan.e2e.case`), read before greetd by
+`gpu-e2e-prep.service`. CI runs both cases, one after the other, as the job
+`gpu`, next to the other jobs.
 
 | case | What is proven |
 |---|---|
-| `vmware` | on `-device vmware-svga`: vmwgfx is bound; `machine.txt` names the quirk; `client.env` holds the software set, `env.lua` does not; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it |
-| `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification, then says software drew nothing either; doctor |
+| `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification naming the GPU, then says software drew nothing either; doctor |
+| `vmware` | boot 1 on `-device vmware-svga`: the device is on the PCI bus, vmwgfx refuses it (below) and no DRM device is left; the machine layer claims no vmwgfx quirk; the greeter's Hyprland cannot start and the text login takes tty1 with its journal line (the screen is taken and described, not judged: it is black). Boot 2 on the standard VGA with the software set in a `client.env` of the person's own: kept by `machine detect`; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it |
 
-QEMU's VMware SVGA has no 3D, so it does not reproduce VMware Workstation's
-dmabuf path; it proves detection, where the environment goes and a drawn
-screen.
+QEMU's VMware SVGA cannot show vmwgfx at work: the device has no
+pitchlock, so Linux's vmwgfx refuses it ("Hardware has no pitchlock",
+probe error -38; QEMU bug 1037606, closed "Won't Fix") after taking over
+the firmware's framebuffer, and the screen stays black with no DRM device
+at all (run 47066123228). Should a QEMU ever give vmwgfx the device, boot 1
+checks the machine layer's quirk instead. That vmwgfx yields the software
+set in `client.env` (and only the cursor in `env.lua`) is proven by the
+Rust tests on a vmwgfx sysfs; boot 2 proves where the set goes from there.
 
 ```sh
-tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware
-tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e watchdog
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e            # both cases
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware     # one
 ```
 

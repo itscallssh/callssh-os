@@ -1,0 +1,18 @@
+[Unit]
+Description=simurvan drawing end-to-end test: its case, before the login screen (ADR 0036)
+After=local-fs.target
+Before=greetd.service gpu-e2e.service
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+# The case (watchdog or vmware) comes from the VM's SMBIOS OEM strings
+# (gpu-x86_64.sh: io.systemd.credential:simurvan.e2e.case=...).
+ImportCredential=simurvan.e2e.case
+ExecStart=/root/e2e/gpu-guest.sh --prep
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+
+[Install]
+WantedBy=multi-user.target

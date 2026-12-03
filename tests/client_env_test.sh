@@ -209,7 +209,7 @@ check "the running shell was stopped (that one only)" grep -qx -- "-u $(id -u) -
 check "started again through client-env, output to the journal" has restarted "systemd-cat -t simurvan-shell -- $bin/client-env qs -p /usr/share/simurvan/shell"
 check "in software" has qs-env LIBGL_ALWAYS_SOFTWARE=1
 check "handed to D-Bus activation too" has dbus "LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo"
-check "a notification names the GPU" grep -q 'drew nothing.*virtio-pci 0x1af4:0x1050' "$work/notified"
+check "a notification names the GPU" grep -qF 'The desktop shell drew nothing (GPU: virtio-pci 0x1af4:0x1050)' "$work/notified"
 check "says it drew in software" grep -q 'drew with software rendering (GPU: virtio-pci 0x1af4:0x1050)' "$work/journal"
 check "kept for doctor and the next session" grep -qx "result	software" "$state"
 check "for this GPU" grep -qx "gpu	virtio-pci 0x1af4:0x1050" "$state"

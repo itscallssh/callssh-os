@@ -121,14 +121,21 @@ never in CI:
 - Shell (`tests/greeter_test.sh`, `tests/client_env_test.sh`): the
   watchdog's text login, journal line, retry, memory per GPU and its
   forgetting; Hyprland never gets the set; the push; the shell's restart.
-- ISO E2E, new job `gpu` (two cases, in parallel with the other jobs, each
-  with its own unattended install; the install job's disk is only there
-  after its 12 boots, so reusing it would make the run longer):
-  - `vmware`: the installed disk boots with `-device vmware-svga`. QEMU's
-    SVGA has no 3D, so it cannot reproduce VMware Workstation's dmabuf
-    path; it proves vmwgfx binding, the machine layer, where the set goes
-    (greeter, shell, Nautilus from Super+E and from D-Bus: yes; both
-    Hyprlands: no), and a greeter whose pixels show it.
+- ISO E2E, new job `gpu`: one unattended install, then each case on its
+  own copy-on-write layer over that disk, one after the other, in parallel
+  with the other jobs (the install job's disk is only there after its 12
+  boots, so reusing it would make the run longer):
+  - `vmware`: boot 1 with `-device vmware-svga`. QEMU's device has no
+    pitchlock, so Linux's vmwgfx refuses it (probe error -38; QEMU bug
+    1037606, "Won't Fix") after taking over the firmware's framebuffer: no
+    DRM device, a black screen (run 47066123228). It cannot reproduce
+    VMware's vmwgfx at all, so this boot proves what it can: the device is
+    there, vmwgfx refused it, the machine layer claims no quirk, and the
+    greeter gives the text login with its journal line. Boot 2, on the
+    standard VGA, has the software set in a `client.env` of the person's
+    own and proves where the set goes (greeter, shell, Nautilus from
+    Super+E and from D-Bus: yes; both Hyprlands: no) and a greeter whose
+    pixels show it. vmwgfx to `client.env` is the Rust tests' to prove.
   - `watchdog`: the greeter, then the shell, made to show nothing.
 - The install job checks that neither watchdog fires on QEMU's standard
   VGA and logs how long each screen took.

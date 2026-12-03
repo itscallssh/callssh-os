@@ -191,7 +191,14 @@ firmware's framebuffer at best.
 (`/sys/class/drm/cardN`, not its connectors or render nodes): the module
 of the driver bound to the card's device. That is the GPU driver whatever
 bus it sits on (`virtio_gpu` on virtio, `udl` on USB), and a built-in one
-(the firmware framebuffer's `simpledrm`) adds nothing, as before. The PCI
+(the firmware framebuffer's `simpledrm`) adds nothing, as before. When the
+driver's sysfs entry has no `module` link, the driver's own name is taken
+if the kernel has a module of that name (`/sys/module/NAME`): the first
+E2E of this change (run 47127891064) still named only `virtio_pci` with
+`virtio_gpu` loaded and bound. That run's fallback image held
+`virtio-gpu.ko` all the same, brought by another build hook, so the boot
+bug was not there in practice; `gpu-modules` naming it keeps it from
+depending on that hook. The PCI
 display controllers' drivers stay in the list: `virtio_gpu` is reached
 only through `virtio_pci`. A device's modalias is not needed: a GPU with
 no driver bound has no card and still has nothing to add, as decision 4

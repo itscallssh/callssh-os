@@ -54,6 +54,24 @@ fn bound_module(dev: &Path) -> Option<String> {
     Some(crate::input::norm(&link.file_name()?.to_string_lossy()))
 }
 
+/// The module of the driver bound to a DRM card's device: its driver's
+/// `module` link, or else the driver's own name when the kernel has a
+/// module of that name (`sys/module/NAME`; a driver registers under its
+/// module's name). The second is for a driver whose sysfs entry has no
+/// `module` link. On QEMU's virtio GPUs (run 47127891064) the card gave
+/// nothing and only `virtio_pci` was named, with `virtio_gpu` loaded and
+/// bound: a missing link is the one way left for that (inferred; the GPU
+/// E2E's `FALLBACK` line now prints both links).
+/// A name that is built in rather than a module is harmless: the hook
+/// adds each one as optional.
+fn card_module(root: &Path, dev: &Path) -> Option<String> {
+    bound_module(dev).or_else(|| {
+        let driver = std::fs::read_link(dev.join("driver")).ok()?;
+        let name = crate::input::norm(&driver.file_name()?.to_string_lossy());
+        root.join("sys/module").join(&name).is_dir().then_some(name)
+    })
+}
+
 /// Whether a `/sys/class/drm` entry is a card (`card0`), not one of its
 /// connectors (`card0-HDMI-A-1`) or a render node (`renderD128`).
 fn is_card(name: &str) -> bool {
@@ -73,7 +91,7 @@ pub fn display_modules(root: &Path) -> BTreeSet<String> {
             cards
                 .flatten()
                 .filter(|e| is_card(&e.file_name().to_string_lossy()))
-                .filter_map(|e| bound_module(&e.path().join("device"))),
+                .filter_map(|e| card_module(root, &e.path().join("device"))),
         );
     }
     if let Ok(list) = std::fs::read_dir(root.join("sys/bus/pci/devices")) {
@@ -227,6 +245,43 @@ mod tests {
         );
         let got: Vec<String> = display_modules(r).into_iter().collect();
         assert_eq!(got, vec!["virtio_gpu".to_owned(), "virtio_pci".to_owned()]);
+    }
+
+    #[test]
+    fn a_card_driver_with_no_module_link_is_named_by_its_loaded_module() {
+        // A driver whose sysfs entry has no `module` link (what run
+        // 47127891064 points to on virtio-vga); the module is loaded under
+        // the driver's name. A dashed driver name is the module's name.
+        let t = tempfile::tempdir();
+        assert!(t.is_ok(), "temp dir");
+        let Ok(t) = t else { return };
+        let r = t.path();
+        assert!(device(r, "0000:00:01.0", "0x030000", Some("virtio-pci")).is_some());
+        assert!(
+            drm_card(
+                r,
+                "card1",
+                "pci0000:00/0000:00:01.0/virtio1",
+                "virtio",
+                "virtio-gpu"
+            )
+            .is_some()
+        );
+        let link = r.join("sys/bus/virtio/drivers/virtio-gpu/module");
+        assert!(std::fs::remove_file(&link).is_ok(), "no module link");
+        assert!(
+            std::fs::rename(
+                r.join("sys/module/virtio-gpu"),
+                r.join("sys/module/virtio_gpu")
+            )
+            .is_ok()
+        );
+        let got: Vec<String> = display_modules(r).into_iter().collect();
+        assert_eq!(got, vec!["virtio_gpu".to_owned(), "virtio_pci".to_owned()]);
+        // A driver with neither a module link nor a module: nothing.
+        assert!(std::fs::remove_dir(r.join("sys/module/virtio_gpu")).is_ok());
+        let got: Vec<String> = display_modules(r).into_iter().collect();
+        assert_eq!(got, vec!["virtio_pci".to_owned()]);
     }
 
     #[test]

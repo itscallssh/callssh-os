@@ -186,10 +186,19 @@ fallback_has_virtio_gpu() {
         [[ $(cat "$d/class" 2>/dev/null) == 0x03* ]] && pci+="$(basename "$(readlink -f "$d/driver" 2>/dev/null)") "
     done
     mods=$(simurvan machine gpu-modules 2>&1 | tr '\n' ' ')
-    if ! mkinitcpio -k /boot/vmlinuz-linux -g "$fb" -S autodetect,kms -A simurvan-kms >/tmp/e2e-fallback.log 2>&1; then
+    # What sysfs says about each card, for the record: its device's driver
+    # and that driver's module link.
+    for d in /sys/class/drm/card[0-9]*; do
+        [[ $d == *-* ]] && continue
+        say "FALLBACK $mode: $(basename "$d"): device $(readlink -f "$d/device" 2>&1), driver $(readlink "$d/device/driver" 2>&1), module link $(readlink "$d/device/driver/module" 2>&1)"
+    done
+    if ! mkinitcpio -v -k /boot/vmlinuz-linux -g "$fb" -S autodetect,kms -A simurvan-kms >/tmp/e2e-fallback.log 2>&1; then
         fail "fallback image on $mode" "mkinitcpio: $(tail -n 20 /tmp/e2e-fallback.log)"
         return
     fi
+    # Which build hook put virtio-gpu in (mkinitcpio -v names each hook,
+    # then what it adds).
+    say "FALLBACK $mode: virtio-gpu added under: $(awk '/Running build hook/ {h=$NF} /virtio-gpu/ {print h; exit}' /tmp/e2e-fallback.log)"
     drm=$(lsinitcpio -l "$fb" 2>/dev/null | grep -E '/kernel/drivers/gpu/drm/.*\.ko' | sed 's,.*/,,; s,\.ko.*,,' | sort | tr '\n' ' ')
     say "FALLBACK $mode: the display's PCI driver: ${pci:-none}; simurvan machine gpu-modules: ${mods:-none}; the image's DRM modules: ${drm:-none}; $(stat -c %s "$fb") bytes, built in $((SECONDS - t0)) s"
     [[ " $mods " == *" virtio_gpu "* && " $drm " == *" virtio-gpu "* ]] &&

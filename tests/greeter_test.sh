@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# The login screen's launcher (system/usr/share/simurvan/bin/greeter, ADR 0014)
-# with stand-ins for Hyprland, qs and agreety: the graphical greeter runs
-# when it can, and every failure ends at the text login, never at nothing.
+# shellcheck disable=SC2016  # literal $ and backticks, as the files hold them
+# The login screen's launcher (system/usr/share/simurvan/bin/greeter, ADR 0014,
+# ADR 0036) with stand-ins for Hyprland, hyprctl, qs, agreety and the
+# journal: the graphical greeter runs when it can, every failure ends at the
+# text login, never at nothing, and a greeter that runs but shows nothing
+# is caught by the watchdog, retried once in software and remembered for
+# that GPU only.
 set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 GREETER=$ROOT/system/usr/share/simurvan/bin/greeter
+CLIENT_ENV=$ROOT/system/usr/share/simurvan/bin/client-env
 GREETER_LUA=$ROOT/system/usr/share/simurvan/greeter/hyprland.lua
 PASS=0 FAIL=0
 check() { # check <name> <cmd...>
@@ -15,58 +20,167 @@ check() { # check <name> <cmd...>
 }
 
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap '[[ -n ${KEEP:-} ]] || rm -rf -- "$work"' EXIT
 bin=$work/bin
 mkdir -p "$bin"
-# Hyprland: exits with $HYPR_RC; with HYPR_GREETER_FAILS, the greeter
-# inside it "failed" the way greeter/hyprland.lua records it.
+# Hyprland: writes its instance as greeter/hyprland.lua does, keeps its own
+# environment, then as HYPR_MODE says: "draws" (the greeter's layer is
+# there, then a login ends it with $HYPR_RC), "nothing" (runs, shows
+# nothing, until stopped), "quiet" (ends with 0, never shown).
 cat >"$bin/Hyprland" <<'S'
 #!/usr/bin/env bash
 echo "$*" >"$WORK/hyprland-args"
-echo "${QT_QUICK_BACKEND:-}/${GSK_RENDERER:-}" >"$WORK/hyprland-env"
-[[ -n ${HYPR_GREETER_FAILS:-} ]] && echo 1 >"$SIMURVAN_GREETER_STATE/failed"
-exit "${HYPR_RC:-0}"
+env | sort >"$WORK/hyprland-env"
+echo sig-1 >"$SIMURVAN_GREETER_STATE/instance"
+case ${HYPR_MODE:-draws} in
+    draws)
+        touch "$WORK/drawn"
+        sleep 0.7
+        [[ -n ${HYPR_GREETER_FAILS:-} ]] && echo 1 >"$SIMURVAN_GREETER_STATE/failed"
+        exit "${HYPR_RC:-0}"
+        ;;
+    nothing)
+        trap 'echo TERM >"$WORK/hyprland-stopped"; exit 0' TERM
+        while :; do sleep 0.1; done
+        ;;
+    quiet) exit 0 ;;
+esac
+S
+cat >"$bin/hyprctl" <<'S'
+#!/usr/bin/env bash
+[[ $HYPRLAND_INSTANCE_SIGNATURE == sig-1 ]] || exit 1
+case $* in
+    "-j layers")
+        if [[ -e $WORK/drawn ]]; then
+            echo '{"Virtual-1":{"levels":{"3":[{"address":"0x1","namespace": "simurvan-greeter"}]}}}'
+        else
+            echo '{"Virtual-1":{"levels":{}}}'
+        fi
+        ;;
+    "-j clients") echo '[]' ;;
+esac
 S
 printf '#!/bin/sh\nexit 0\n' >"$bin/qs"
 cat >"$bin/agreety" <<'S'
 #!/usr/bin/env bash
 echo "$*" >"$WORK/agreety-args"
 S
+# systemd-cat: runs the command after --; without one, keeps what it reads.
+cat >"$bin/journal" <<'S'
+#!/usr/bin/env bash
+tag=
+while (($#)); do
+    case $1 in
+        -t) tag=$2; shift 2 ;;
+        -p) shift 2 ;;
+        --) shift; exec "$@" ;;
+        *) shift ;;
+    esac
+done
+while IFS= read -r l; do echo "$tag: $l" >>"$WORK/journal"; done
+S
+# client-env from the checkout (installed 755; 644 here).
+printf '#!/bin/sh\nexec bash %q "$@"\n' "$CLIENT_ENV" >"$bin/client-env"
 chmod +x "$bin"/*
 
-run() { # run [VAR=value...]: the launcher with the stand-ins, fresh state
-    rm -f -- "$work/hyprland-args" "$work/agreety-args" "$work/hyprland-env"
-    env -i PATH="$bin:/usr/bin:/bin" WORK="$work" XDG_RUNTIME_DIR="$work/run" \
-        SIMURVAN_SYS="$work/sys" "$@" bash "$GREETER" 2>"$work/stderr"
+run() { # run [VAR=value...]: the launcher with the stand-ins
+    rm -f -- "$work/hyprland-args" "$work/agreety-args" "$work/hyprland-env" "$work/drawn" "$work/hyprland-stopped" "$work/journal"
+    env -i PATH="$bin:/usr/bin:/bin" WORK="$work" XDG_RUNTIME_DIR="$work/run" HOME=/ \
+        SIMURVAN_SYS="$work/sys" SIMURVAN_GREETER_LIB="$work/lib" SIMURVAN_JOURNAL=journal \
+        SIMURVAN_CLIENT_ENV_CMD="$bin/client-env" SIMURVAN_GREETER_WAIT=2 "$@" bash "$GREETER" 2>"$work/stderr"
 }
+gpu() { # gpu DRIVER VENDOR DEVICE: card0 of the fake machine
+    rm -rf -- "$work/sys"
+    mkdir -p "$work/sys/class/drm/card0/device" "$work/sys/class/drm/card0-Virtual-1" "$work/sys/bus/pci/drivers/$1"
+    ln -s "$work/sys/bus/pci/drivers/$1" "$work/sys/class/drm/card0/device/driver"
+    echo "$2" >"$work/sys/class/drm/card0/device/vendor"
+    echo "$3" >"$work/sys/class/drm/card0/device/device"
+}
+in_env() { grep -qx -- "$1" "$work/hyprland-env"; }
+no_env() { ! grep -q -- "^$1=" "$work/hyprland-env"; }
+text_login() { grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"; }
+no_text_login() { test ! -e "$work/agreety-args"; }
 
 mkdir -p "$work/run"
+gpu virtio-pci 0x1af4 0x1050
 run
 check "a good login: exits 0" test $? -eq 0
 check "Hyprland got the greeter's config" grep -qx -- '--config /usr/share/simurvan/greeter/hyprland.lua' "$work/hyprland-args"
-check "no text login" test ! -e "$work/agreety-args"
-check "an ordinary GPU: Qt and GTK draw on it" grep -qx / "$work/hyprland-env"
+check "no text login" no_text_login
+check "an ordinary GPU: nothing in software" no_env SIMURVAN_CLIENT_SOFTWARE
+check "the greeter has a home of its own, not /" in_env "HOME=$work/run/simurvan-greeter/home"
+check "and its caches under it" test -d "$work/run/simurvan-greeter/home/.cache"
+check "nothing remembered" test ! -e "$work/lib/drew-nothing" -a ! -e "$work/lib/software"
 
-# VMware's GPU (vmwgfx): software rendering before Hyprland starts.
-mkdir -p "$work/sys/class/drm/card0/device" "$work/sys/bus/pci/drivers/vmwgfx"
-ln -s "$work/sys/bus/pci/drivers/vmwgfx" "$work/sys/class/drm/card0/device/driver"
+# VMware's GPU (vmwgfx): the greeter draws in software, Hyprland does not.
+gpu vmwgfx 0x15ad 0x0405
 run
-check "vmwgfx: Qt and GTK draw in software" grep -qx software/cairo "$work/hyprland-env"
-rm -rf -- "$work/sys"
+check "vmwgfx: the greeter's clients draw in software" in_env SIMURVAN_CLIENT_SOFTWARE=1
+for v in LIBGL_ALWAYS_SOFTWARE QT_QUICK_BACKEND GSK_RENDERER; do
+    check "vmwgfx: Hyprland itself never gets $v" no_env "$v"
+done
+check "vmwgfx: drawn, no text login" no_text_login
+gpu virtio-pci 0x1af4 0x1050
 
 run HYPR_RC=3
-check "Hyprland failing: the text login" grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"
+check "Hyprland failing: the text login" text_login
 check "says why" grep -q 'Hyprland exited with 3' "$work/stderr"
+check "in the journal too" grep -q '^simurvan-greeter: the graphical login could not start (Hyprland exited with 3)' "$work/journal"
 
 run HYPR_GREETER_FAILS=1
-check "the greeter failing: the text login" grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"
+check "the greeter failing: the text login" text_login
 
 run
-check "the next start tries the graphical login again" test ! -e "$work/agreety-args"
+check "the next start tries the graphical login again" no_text_login
+
+run HYPR_MODE=quiet
+check "a greeter that ends before it is on the screen: the text login" text_login
+
+# The watchdog: a greeter that runs and shows nothing.
+t0=$SECONDS
+run HYPR_MODE=nothing
+check "drew nothing: the text login" text_login
+check "within the wait and a short stop ($((SECONDS - t0)) s)" test $((SECONDS - t0)) -le 8
+check "Hyprland was stopped first" test -e "$work/hyprland-stopped"
+check "the journal names the GPU" grep -qx 'simurvan-greeter: the graphical login drew nothing (GPU: virtio-pci 0x1af4:0x1050)' "$work/journal"
+check "remembered for the next start" grep -qx 'virtio-pci 0x1af4:0x1050' "$work/lib/drew-nothing"
+check "not yet as software" test ! -e "$work/lib/software"
+
+run
+check "the next start: once more in software" in_env SIMURVAN_CLIENT_SOFTWARE=1
+check "says so" grep -q 'drew nothing at its last start (GPU: virtio-pci 0x1af4:0x1050); trying once more with software rendering' "$work/journal"
+check "it drew: kept for this GPU" grep -qx 'virtio-pci 0x1af4:0x1050' "$work/lib/software"
+check "and the retry is over" test ! -e "$work/lib/drew-nothing"
+check "Hyprland still never draws in software" no_env LIBGL_ALWAYS_SOFTWARE
+
+run
+check "kept: the start after that is in software too" in_env SIMURVAN_CLIENT_SOFTWARE=1
+check "without a retry" test ! -e "$work/lib/drew-nothing"
+
+gpu i915 0x8086 0x46a6
+run
+check "a new GPU: drawn with it again" no_env SIMURVAN_CLIENT_SOFTWARE
+check "the old GPU's memory is gone" test ! -e "$work/lib/software"
+check "and the journal says why" grep -q 'the GPU changed (was: virtio-pci 0x1af4:0x1050; now: i915 0x8086:0x46a6)' "$work/journal"
+
+# Nothing drawn, then nothing in software either: software is kept and
+# every start still ends at a login.
+run HYPR_MODE=nothing
+run HYPR_MODE=nothing
+check "the retry drew nothing either: the text login" text_login
+check "software is kept for that GPU" grep -qx 'i915 0x8086:0x46a6' "$work/lib/software"
+check "no retry left" test ! -e "$work/lib/drew-nothing"
+rm -rf -- "${work:?}/lib"
+
+# A state directory it cannot write: still a login.
+mkdir -p "$work/ro" && chmod 555 "$work/ro"
+run HYPR_MODE=nothing SIMURVAN_GREETER_LIB="$work/ro/lib"
+check "an unwritable memory: still the text login" text_login
+chmod 755 "$work/ro"
 
 rm "$bin/qs"
 run
-check "quickshell missing: the text login" grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"
+check "quickshell missing: the text login" text_login
 check "without starting Hyprland" test ! -e "$work/hyprland-args"
 
 # The greeter's Hyprland must leave when the greeter does: since Hyprland
@@ -75,6 +189,10 @@ check "without starting Hyprland" test ! -e "$work/hyprland-args"
 check "the greeter's Hyprland exits with a Lua dispatcher" grep -qF 'hyprctl dispatch \"hl.dsp.exit()\"' "$GREETER_LUA"
 no_bare_exit() { ! grep -qE 'hyprctl dispatch (exit|\\"exit)' "$GREETER_LUA"; }
 check "never with the bare word" no_bare_exit
+check "qs starts through client-env" grep -qF '/usr/share/simurvan/bin/client-env "' "$GREETER_LUA"
+check "qs's output goes to the journal" grep -qF 'systemd-cat -t simurvan-greeter-qs -- /usr/share/simurvan/bin/client-env' "$GREETER_LUA"
+check "the instance is written for the watchdog" grep -qF '$SIMURVAN_GREETER_STATE/instance' "$GREETER_LUA"
+check "the greeter's layer is the one the watchdog looks for" grep -qF 'WlrLayershell.namespace: "simurvan-greeter"' "$ROOT/shell/greeter/Greeter.qml"
 
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

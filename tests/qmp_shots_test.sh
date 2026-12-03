@@ -92,5 +92,12 @@ check "the asked-for screen is saved" test -s "$work/shots/installer-9-done.png"
 check "the asked-for screen is acknowledged" grep -qx taken "$work/acks/installer-9-done"
 check "nothing else is acknowledged" test "$(find "$work/acks" -type f | wc -l)" -eq 1
 
+# The desktop's keys: Super held with a key (ADR 0036's E2E opens Nautilus
+# with Super+E, as a person does).
+keys() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import qmp_shots; print(qmp_shots.keys_of(sys.argv[2], sys.argv[3]))' "$ROOT/tests/e2e" "$1" "$2"; }
+check "{super-e} is Super with E" test "$(keys '{super-e}' us)" = "[['meta_l', 'e']]"
+check "and types nothing else" test "$(keys 'a{super-1}' de)" = "[['a'], ['meta_l', '1']]"
+check "an unknown name types nothing" test "$(keys '{super-?}{hyper-e}' us)" = "[]"
+
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

@@ -1,8 +1,10 @@
 -- Simurvan: environment for apps (system layer).
 --
 -- GPU fallbacks are machine-specific and live in the machine layer:
--- /etc/simurvan/env.lua, written by `simurvan machine detect` (for
--- example software rendering for Qt and GTK on VMware's vmwgfx).
+-- /etc/simurvan/env.lua, written by `simurvan machine detect`, for
+-- Hyprland itself (the cursor on VMware's vmwgfx). What the apps need
+-- (software rendering there) is in /etc/simurvan/client.env: a line here
+-- would reach Hyprland too, which then has no renderer (ADR 0036).
 
 hl.env("XCURSOR_THEME", "Adwaita")
 hl.env("XCURSOR_SIZE", "24")

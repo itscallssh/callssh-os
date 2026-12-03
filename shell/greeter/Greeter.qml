@@ -111,6 +111,18 @@ Scope {
         onTriggered: Greetd.launch(["/usr/share/simurvan/bin/session"])
     }
 
+    // Tests only (ADR 0036): with this file the greeter runs and shows
+    // nothing, as on a GPU whose buffers Hyprland cannot show; its
+    // watchdog (/usr/share/simurvan/bin/greeter) must then give tty1 to
+    // the text login. Nothing creates it outside the ISO E2E test.
+    property bool drawNothing: false
+    FileView {
+        path: "/etc/simurvan/e2e/greeter-draws-nothing"
+        blockLoading: true
+        printErrors: false
+        onLoaded: root.drawNothing = true
+    }
+
     FileView {
         path: "/etc/passwd"
         blockLoading: true
@@ -131,7 +143,7 @@ Scope {
     Process { id: reboot; command: ["systemctl", "reboot"] }
 
     Variants {
-        model: Quickshell.screens
+        model: root.drawNothing ? [] : Quickshell.screens
 
         PanelWindow {
             id: win

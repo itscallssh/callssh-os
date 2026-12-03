@@ -6,8 +6,8 @@
 -- /usr/share/simurvan/bin/greeter falls back to the text login.
 --
 -- Of the three layers (ADR 0028) the login screen reads the machine's:
--- /etc/simurvan/env.lua (GPU fallbacks such as software rendering on
--- VMware) and the keyboard chosen at install. It has no user layer: no
+-- /etc/simurvan/env.lua (GPU fallbacks for Hyprland, such as the cursor on
+-- VMware) and the keyboard chosen at install; client.env is the greeter's. It has no user layer: no
 -- one is logged in yet.
 
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
@@ -44,11 +44,19 @@ layers.load("monitors", { "machine" })
 layers.load("env", { "machine" })
 layers.load("input", { "machine" })
 
+-- The greeter, through client-env: what this machine's clients need (ADR
+-- 0036: software rendering on VMware's GPU, or after a start that drew
+-- nothing), for the greeter only, never for this Hyprland. Its output,
+-- Wayland errors included, goes to the journal (simurvan-greeter-qs).
+-- The instance is written down first: /usr/share/simurvan/bin/greeter
+-- asks this Hyprland whether the greeter's layer is on the screen.
 -- `hyprctl dispatch` takes a Lua dispatcher since Hyprland 0.55: the
 -- plain word `exit` is an error there, and Hyprland would stay up after
 -- the greeter ended (a black screen, no text login).
 hl.on("hyprland.start", function()
-    hl.exec_cmd("sh -c 'qs -p /usr/share/simurvan/shell/greeter.qml; rc=$?; "
+    hl.exec_cmd("sh -c 'echo \"$HYPRLAND_INSTANCE_SIGNATURE\" > \"$SIMURVAN_GREETER_STATE/instance\"; "
+        .. "systemd-cat -t simurvan-greeter-qs -- /usr/share/simurvan/bin/client-env "
+        .. "qs -p /usr/share/simurvan/shell/greeter.qml; rc=$?; "
         .. "[ \"$rc\" = 0 ] || echo \"$rc\" > \"$SIMURVAN_GREETER_STATE/failed\"; "
         .. "hyprctl dispatch \"hl.dsp.exit()\"'")
 end)

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# The shell's watchdog (ADR 0036), started with the desktop
+# (/usr/share/simurvan/hypr/autostart.lua). The shell runs but may show
+# nothing (a GPU whose buffers Hyprland cannot show, such as VMware's):
+# when its rail and island are not on the screen SIMURVAN_SHELL_WAIT
+# seconds (30) after the start, it says so in the journal
+# (simurvan-shell-watch), restarts the shell once with its clients drawing
+# in software (client-env, handed to systemd and D-Bus activation too) and
+# sends a notification naming the GPU. What happened is kept for
+# `simurvan doctor` in $XDG_STATE_HOME/simurvan/shell-drew-nothing; when the
+# software start draws, the next sessions on this GPU start that way
+# (/usr/share/simurvan/bin/session).
+set -u
+
+WAIT=${SIMURVAN_SHELL_WAIT:-30}
+SHELL_DIR=${SIMURVAN_SHELL_DIR:-/usr/share/simurvan/shell}
+CLIENT_ENV=${SIMURVAN_CLIENT_ENV_CMD:-/usr/share/simurvan/bin/client-env}
+JOURNAL=${SIMURVAN_JOURNAL:-systemd-cat}
+state=${XDG_STATE_HOME:-$HOME/.local/state}/simurvan
+file=$state/shell-drew-nothing
+
+journal_ok() { command -v "$JOURNAL" >/dev/null 2>&1; }
+note() { # note TEXT [PRIORITY]: to the journal and to stderr
+    printf 'simurvan: %s\n' "$1" >&2
+    if journal_ok; then
+        printf '%s\n' "$1" | "$JOURNAL" -t simurvan-shell-watch -p "${2:-warning}" 2>/dev/null || true
+    fi
+}
+
+shown() { # the rail and the island are layers of this Hyprland
+    local l
+    l=$(hyprctl -j layers 2>/dev/null) || return 1
+    grep -qE '"namespace": *"simurvan-island"' <<<"$l" && grep -qE '"namespace": *"simurvan-rail"' <<<"$l"
+}
+wait_shown() { # wait_shown SECONDS
+    local end=$((SECONDS + $1))
+    while ((SECONDS < end)); do
+        shown && return 0
+        sleep 1
+    done
+    shown
+}
+record() { # record RESULT
+    mkdir -p -- "$state" &&
+        printf 'gpu\t%s\nwhen\t%s\nresult\t%s\n' "$gpu" "$(date -Iseconds)" "$1" >"$file"
+}
+
+if wait_shown "$WAIT"; then
+    note "the shell is on the screen ($SECONDS s after the desktop started)" info
+    # Drawn with the GPU: what an earlier session found is over. Drawn in
+    # software because of it: that is still what works here.
+    [[ ${SIMURVAN_CLIENT_SOFTWARE:-} == 1 ]] || rm -f -- "$file"
+    exit 0
+fi
+
+gpu=$("$CLIENT_ENV" --gpu 2>/dev/null || echo unknown)
+if [[ ${SIMURVAN_CLIENT_SOFTWARE:-} == 1 ]]; then
+    # Already in software: nothing left to try here.
+    note "the desktop shell drew nothing, in software rendering too (GPU: $gpu)"
+    record nothing
+    exit 1
+fi
+note "the desktop shell drew nothing (GPU: $gpu); restarting it with software rendering"
+record restarted
+pkill -u "$(id -u)" -x -f "qs -p $SHELL_DIR"
+for _ in $(seq 1 10); do
+    pgrep -u "$(id -u)" -x -f "qs -p $SHELL_DIR" >/dev/null || break
+    sleep 0.5
+done
+pkill -KILL -u "$(id -u)" -x -f "qs -p $SHELL_DIR"
+export SIMURVAN_CLIENT_SOFTWARE=1
+"$CLIENT_ENV" --push >/dev/null 2>&1
+if journal_ok; then
+    setsid -f "$JOURNAL" -t simurvan-shell -- "$CLIENT_ENV" qs -p "$SHELL_DIR"
+else
+    setsid -f "$CLIENT_ENV" qs -p "$SHELL_DIR" >/dev/null 2>&1
+fi
+notify-send -a Simurvan -u critical "The desktop shell drew nothing (GPU: $gpu)" \
+    "Its rail and island did not show, so it was started again drawing in software. simurvan doctor says more." 2>/dev/null
+
+if wait_shown "$WAIT"; then
+    note "the desktop shell drew with software rendering (GPU: $gpu); the next sessions on this GPU start that way"
+    record software
+    exit 0
+fi
+note "the desktop shell drew nothing in software rendering either (GPU: $gpu)"
+record nothing
+exit 1

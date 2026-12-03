@@ -11,17 +11,19 @@ local apps = simurvan.apps
 
 local function key(chord) return MOD .. " + " .. chord end
 local function run(cmd) return hl.dsp.exec_cmd(cmd) end
--- open-app tells you when the app is not installed yet (Chromium arrives
--- on the first boot with internet).
-local function open(cmd) return run("/usr/share/simurvan/bin/open-app " .. cmd) end
+-- Apps start with this machine's client environment (simurvan.client,
+-- ADR 0036). open-app tells you when the app is not installed yet
+-- (Chromium arrives on the first boot with internet).
+local function app(cmd) return run(simurvan.client .. cmd) end
+local function open(cmd) return app("/usr/share/simurvan/bin/open-app " .. cmd) end
 
 ------------------------------------------------------------ Core
-hl.bind(key("Return"), run(apps.terminal))
-hl.bind(key("Space"), run(apps.launcher))
-hl.bind(key("E"), run(apps.files))
+hl.bind(key("Return"), app(apps.terminal))
+hl.bind(key("Space"), app(apps.launcher))
+hl.bind(key("E"), app(apps.files))
 hl.bind(key("B"), open(apps.browser))
-hl.bind(key("N"), run(apps.editor))
-hl.bind(key("slash"), run(apps.terminal .. " -e less /usr/share/doc/simurvan/KEYBINDINGS.md"))
+hl.bind(key("N"), app(apps.editor))
+hl.bind(key("slash"), app(apps.terminal .. " -e less /usr/share/doc/simurvan/KEYBINDINGS.md"))
 hl.bind(key("Q"), hl.dsp.window.close())
 
 ------------------------------------------------------------ Projects

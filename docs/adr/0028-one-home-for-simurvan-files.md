@@ -153,6 +153,10 @@ programmers and machine learning.
    (`hl.dispatch(exit)`), an error; Hyprland stayed up after the greeter
    ended and the text login never came. It now uses
    `hyprctl dispatch "hl.dsp.exit()"`.
+   *Superseded in part by ADR 0036 (2026-12-03):* the software-rendering
+   variables moved out of `env.lua` (Hyprland's own environment) into
+   `/etc/simurvan/client.env`, for Hyprland's clients only, with
+   `LIBGL_ALWAYS_SOFTWARE` added; `env.lua` keeps the cursor.
 
 9. **Programmer and machine-learning defaults.** Every install gets:
    nautilus, neovim, xdg-utils, git, base-devel, python,

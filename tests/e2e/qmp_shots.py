@@ -10,7 +10,8 @@ LOG, TEXT and Enter are sent as key presses (the login screen test).
 
 With LOG it also follows two kinds of lines in it, each once, in order:
 "E2E-KEYS <keys>" types <keys> ({ret} {esc} {up} {down} {tab} {bksp} for
-those keys; any other character as itself, capitals with Shift), and
+those keys, {super-e} for Super held with a letter or digit, the desktop's
+keys; any other character as itself, capitals with Shift), and
 "E2E-SHOT <name>" saves the
 screen as <name>.png (the installer's screens, iso-live.sh); "E2E-LAYOUT
 <us|de>" says which keyboard the guest reads keys with from then on (the
@@ -76,6 +77,8 @@ def keys_of(spec: str, layout: str = "us") -> list:
             name = spec[i + 1 : spec.index("}", i)]
             if name in NAMED:
                 out.append([NAMED[name]])
+            elif name.startswith("super-") and len(name) == 7 and QCODES.get(name[6]):
+                out.append(["meta_l", QCODES[name[6]]])
             i = spec.index("}", i) + 1
             continue
         c = spec[i]

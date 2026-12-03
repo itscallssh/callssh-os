@@ -232,7 +232,7 @@ next_boot() { # end this boot's stage; the runner boots the next one
 # the password set at install time logs in to the desktop. The host types
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
 login_screen() {
-    local gid i
+    local i
     grep -qx 'timeout: 0' /boot/limine/limine.conf && grep -q '^    cmdline: .* quiet splash loglevel=3' /boot/limine/limine.conf &&
         pass "boot menu hidden (timeout 0), quiet boot" || fail "quiet boot" "$(cat /boot/limine/limine.conf)"
     grep -qw 'fbcon=nodefer' /proc/cmdline && grep -qw 'initramfs_async=0' /proc/cmdline &&
@@ -257,7 +257,6 @@ login_screen() {
         pass "Libron is installed (the name on the login screen)" || fail "Libron font" "$(fc-list | grep -i libron)"
     systemctl is-enabled --quiet greetd.service && [[ -f /usr/lib/systemd/system/greetd.service.d/simurvan.conf ]] &&
         pass "greetd enabled with Simurvan's configuration" || fail "greetd" "$(systemctl status greetd 2>&1 | head -n5)"
-    gid=$(id -u greeter 2>/dev/null)
     for i in $(seq 1 90); do
         pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null && break
         sleep 1
@@ -265,7 +264,7 @@ login_screen() {
     if pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null; then
         pass "Simurvan's login screen is up ($((i))s after the guest test started)"
     else
-        fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; tail -n 25 "/run/user/$gid/simurvan-greeter/hyprland.log" 2>&1)"
+        fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15; journalctl -b --no-pager -t simurvan-greeter -t simurvan-greeter-hyprland -t simurvan-greeter-qs 2>&1 | tail -n 25)"
         return
     fi
     # The keyboard chosen at install (German, iso-live.sh) on the console
@@ -378,6 +377,16 @@ login_screen() {
     fi
     { journalctl -b -u greetd --no-pager; journalctl -b -t simurvan-session --no-pager; } >>"$STATE/log" 2>&1
     pgrep -x agreety >/dev/null && fail "text login" "the graphical login fell back to agreety" || pass "no fallback to the text login"
+    # ADR 0036: on this GPU neither watchdog fires; how long each screen
+    # took to show is in the journal.
+    local wd
+    wd=$(journalctl -b --no-pager -o cat -t simurvan-greeter -t simurvan-shell-watch 2>&1)
+    echo "--- watchdogs"$'\n'"$wd" >>"$STATE/log"
+    ! grep -q 'drew nothing' <<<"$wd" && grep -q 'login screen is on the screen' <<<"$wd" && grep -q 'shell is on the screen' <<<"$wd" &&
+        pass "neither watchdog fired: $(grep -o 'login screen is on the screen ([^)]*)' <<<"$wd" | head -n1); $(grep -o 'shell is on the screen ([^)]*)' <<<"$wd" | head -n1)" ||
+        fail "watchdogs" "$wd"
+    simurvan doctor 2>&1 | grep -q '^\[ ok \] graphics  *drawn with the GPU' &&
+        pass "doctor: graphics drawn with the GPU" || fail "doctor graphics" "$(simurvan doctor 2>&1 | grep -A1 ' graphics ')"
     local gw
     gw=$(journalctl -b "_UID=$(id -u greeter)" -p warning --no-pager -q 2>&1 | grep -E 'xdg-desktop-portal|wireplumber|pipewire' || true)
     [[ -z $gw ]] && pass "the login screen started no portal and no sound server (nothing logged)" || fail "greeter services" "$gw"

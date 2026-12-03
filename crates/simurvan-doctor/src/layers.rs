@@ -83,7 +83,9 @@ pub(crate) fn check(host: &Host) -> CheckResult {
         let Some(stem) = n
             .strip_suffix(".lua")
             .or_else(|| n.strip_suffix(".json"))
-            .or_else(|| (n == "machine.txt" || n == "repo.conf").then_some(n.as_str()))
+            .or_else(|| {
+                (n == "machine.txt" || n == "repo.conf" || n == "client.env").then_some(n.as_str())
+            })
         else {
             continue;
         };

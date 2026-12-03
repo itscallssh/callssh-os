@@ -4,7 +4,9 @@ name: ISO E2E
 # system from its disk and prove update, undo, rollback and a power cut on
 # it (tests/e2e/iso-x86_64.sh); and, on a disk laid out like a Windows
 # laptop, install encrypted into the free space and boot both systems
-# (tests/e2e/dualboot-x86_64.sh, ADR 0023, 0024). Slow, so on demand and on pull requests
+# (tests/e2e/dualboot-x86_64.sh, ADR 0023, 0024); and how the login screen
+# and the desktop draw on VMware's GPU and when nothing is drawn
+# (tests/e2e/gpu-x86_64.sh, ADR 0036). Slow, so on demand and on pull requests
 # that touch what it proves.
 on:
   workflow_dispatch:
@@ -19,6 +21,7 @@ on:
       - installer/**
       - system/**
       - packaging/**
+      - shell/**
       - tests/e2e/**
       - .github/workflows/iso-e2e.yml
 
@@ -469,3 +472,66 @@ jobs:
           git add -A
           git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "Migration E2E run ${{ github.run_id }}" || exit 0
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/e2e/migrate-${{ github.run_id }}
+
+  gpu:
+    # ADR 0036. One unattended install, then each case on its own
+    # copy-on-write layer over that disk (gpu-x86_64.sh), so no case
+    # reinstalls. Starts with the other jobs as soon as the ISO is built
+    # and ends well before the install job (its 12 boots), so it adds
+    # nothing to the run: about 9 minutes.
+    name: "Login screen and desktop draw, or fall back (x86_64 UEFI VM)"
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # only to publish the logs and screens to an e2e/ branch
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf libarchive-tools python3
+      - name: Let QEMU use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "no KVM on this runner"
+      # The 2 GB download stalls now and then inside actions/download-artifact
+      # (one hung 29 min on 2026-12-02): a time limit, then one more try.
+      - id: iso
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          name: iso-under-test
+          path: iso-out
+      - if: steps.iso.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
+        with:
+          name: iso-under-test
+          path: iso-out
+      - name: Run the test
+        timeout-minutes: 20   # an install and four boots of at most 5 min each
+        run: bash tests/e2e/gpu-x86_64.sh iso-out/simurvan-*.iso /tmp/gpu-e2e watchdog vmware
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-e2e
+          path: |
+            /tmp/gpu-e2e/*.log
+            /tmp/gpu-e2e/shots/*.png
+          if-no-files-found: ignore
+      - if: always()
+        run: |
+          set -e
+          d=$(mktemp -d)
+          cp /tmp/gpu-e2e/*.log "$d/" 2>/dev/null || true
+          mkdir -p "$d/shots" && cp /tmp/gpu-e2e/shots/*.png "$d/shots/" 2>/dev/null || true
+          cd "$d"
+          git init -q -b main .
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "GPU E2E run ${{ github.run_id }}" || exit 0
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/e2e/gpu-${{ github.run_id }}

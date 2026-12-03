@@ -5,6 +5,16 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0036)
+- VMware (vmwgfx): the login screen, the shell, mako and the apps Simurvan's keys open draw in software (`LIBGL_ALWAYS_SOFTWARE`, `QT_QUICK_BACKEND`, `GSK_RENDERER`), and Hyprland itself no longer gets those variables (it had `QT_QUICK_BACKEND` and `GSK_RENDERER`; with `LIBGL_ALWAYS_SOFTWARE` it would have no renderer). `simurvan machine detect` writes them to the new `/etc/simurvan/client.env`; `/usr/share/simurvan/bin/client-env` puts them in front of each client, and the session hands them to systemd's user manager and D-Bus activation, so Nautilus and the portals started that way draw in software too.
+- A login screen that runs but shows nothing no longer keeps you out: after 20 s Hyprland is stopped, the journal names the GPU and the text login takes tty1. The next start tries once more in software rendering, and when that draws it is kept for that GPU until the GPU changes.
+- The desktop shell that shows no rail and no island after 30 s is restarted once in software rendering, with a notification and a journal line naming the GPU.
+- The login screen's Hyprland and Quickshell output (Wayland errors included) goes to the journal (`journalctl -t simurvan-greeter -t simurvan-greeter-hyprland -t simurvan-greeter-qs`), and the greeter has a home of its own instead of `/`.
+
+### Added (ADR 0036)
+- `simurvan doctor` has a `graphics` check: apps drawing in software on this machine, and what either watchdog found.
+- ISO E2E job `gpu`: one install, then two cases on copy-on-write layers over its disk. On QEMU's VMware SVGA, which vmwgfx refuses (no pitchlock; QEMU bug 1037606), the device is found, the machine layer claims no quirk and the login falls back to text; then, with the software set in `client.env`, the greeter's pixels are judged and Nautilus opened with Super+E and through D-Bus draws in software, Hyprland never. And a greeter and a shell made to show nothing (text login on tty1 with the journal line, the retry in software, the shell's restart, doctor). The install job checks that neither watchdog fires on a GPU that draws.
+
 ### Changed (ADR 0035)
 - The live ISO's initramfs has Simurvan's own hook list: no network boot, no `filesystems` or `kms` hook, storage drivers without network storage adapters (and the Ethernet drivers they bring), zstd instead of xz. It is 50,177,215 bytes instead of 88,058,992 (about half of omarchy-iso 4.5.0's), 88 MB unpacked instead of 146 MB, and the kernel unpacks it in 0.12 s instead of 1.27 s; at 384 MiB the ISO now reaches its installer, where the old image failed to unpack. `iso/build.sh` checks its hooks, contents and size budget. A low-memory E2E boots the ISO at 384, 512 and 768 MiB to its installer, with the boot screen on screen.
 

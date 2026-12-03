@@ -8,8 +8,11 @@ black with a cursor):
   default       Simurvan's greeter (the Chini theme the login screen
                 uses): not 95 % or more one colour; its milk-glaze
                 background (#F6F3EC) in the top right corner, where the
-                two lights never reach; most of the screen light; some
-                dark ink (the name, the time).
+                two lights never reach; the background fills the screen
+                (60 % or more of it light); the name area drawn: dark
+                ink in the middle column above the centre (the name
+                "Simurvan" and the time) and below it (the person's
+                name), as Greeter.qml lays them out at any size.
   --text-login  the text login on tty1 instead: mostly the console's
                 black, with some light text on it.
 
@@ -40,6 +43,27 @@ def pixels(w, h, bpp, rows):
             yield tuple(row[x * bpp : x * bpp + 3])
 
 
+def name_area(w, h, bpp, rows):
+    """Rows with dark ink in the middle column (30 % to 70 % of the width):
+    (above the centre, from 10 % of the height; below it, to 80 %)."""
+    x0, x1 = int(w * 0.3), int(w * 0.7)
+    above = below = 0
+    for y in range(int(h * 0.1), int(h * 0.8)):
+        row = rows[y]
+        n = 0
+        for x in range(x0, x1):
+            if lum(row[x * bpp : x * bpp + 3]) < 110:
+                n += 1
+                if n >= 3:
+                    break
+        if n >= 3:
+            if y < h // 2:
+                above += 1
+            else:
+                below += 1
+    return above, below
+
+
 def judge(path, text_login):
     w, h, bpp, rows = read_png(path)
     counts = collections.Counter(pixels(w, h, bpp, rows))
@@ -59,8 +83,16 @@ def judge(path, text_login):
     corner = [tuple(rows[y][x * bpp : x * bpp + 3]) for y in range(4, 28) for x in range(w - 28, w - 4)]
     mean = tuple(sum(c[k] for c in corner) // len(corner) for k in range(3))
     corner_ok = max(abs(mean[k] - BASE[k]) for k in range(3)) <= 16
-    ok = top_n / total < 0.95 and corner_ok and light >= 0.60 and dark >= 0.0005
-    return ok, f"greeter: {found}; top right corner rgb{mean} (background rgb{BASE})"
+    # The name ("Simurvan", 1/17 of the width) and the time above the
+    # centre: 136 ink rows of 800 on QEMU's screen; the person's name and
+    # the avatar's letter below it: 100 (runs 47088517012, 47072889356).
+    above, below = name_area(w, h, bpp, rows)
+    name_ok = above >= 0.06 * h and below >= 0.03 * h
+    ok = top_n / total < 0.95 and corner_ok and light >= 0.60 and dark >= 0.0005 and name_ok
+    return ok, (
+        f"greeter: {found}; top right corner rgb{mean} (background rgb{BASE}); "
+        f"name area: {above} ink rows above the centre, {below} below"
+    )
 
 
 def main():

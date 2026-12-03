@@ -5,8 +5,8 @@ name: ISO E2E
 # it (tests/e2e/iso-x86_64.sh); and, on a disk laid out like a Windows
 # laptop, install encrypted into the free space and boot both systems
 # (tests/e2e/dualboot-x86_64.sh, ADR 0023, 0024); and how the login screen
-# and the desktop draw on VMware's GPU and when nothing is drawn
-# (tests/e2e/gpu-x86_64.sh, ADR 0036). Slow, so on demand, on main and on
+# and the desktop draw on six of QEMU's GPUs, on VMware's, and when nothing
+# is drawn, judged by their pixels (tests/e2e/gpu-x86_64.sh, ADR 0036). Slow, so on demand, on main and on
 # pull requests that touch what it proves. A pull request's ISO is built with
 # the fast compression and every other run's with the release one (ADR 0037);
 # the last job writes the run's speed to its summary.
@@ -504,14 +504,16 @@ jobs:
 
   gpu:
     # ADR 0036. One unattended install, then each case on its own
-    # copy-on-write layer over that disk (gpu-x86_64.sh), so no case
-    # reinstalls. Starts with the other jobs as soon as the ISO is built
-    # and ends well before the install job, so it adds nothing to the run:
-    # about 6 minutes.
+    # copy-on-write layer over that disk (gpu-x86_64.sh), two at a time,
+    # so no case reinstalls: the watchdog, the VMware fallback, and the GPU
+    # matrix (QEMU's std, virtio-vga, virtio-gpu-pci, qxl-vga and
+    # bochs-display), each screen judged by its pixels. Starts with the
+    # other jobs as soon as the ISO is built and ends before the install
+    # job, so it adds nothing to the run: about 11 minutes (estimate).
     name: "Login screen and desktop draw, or fall back (x86_64 UEFI VM)"
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: write   # only to publish the logs and screens to an e2e/ branch
     steps:
@@ -543,21 +545,25 @@ jobs:
           name: iso-under-test
           path: iso-out
       - name: Run the test
-        timeout-minutes: 20   # an install and four boots of at most 5 min each
-        run: bash tests/e2e/gpu-x86_64.sh iso-out/simurvan-*.iso /tmp/gpu-e2e watchdog vmware
+        # An install (8 min at most), then nine boots two at a time, each
+        # with its own limit (gpu-x86_64.sh: 5 min for the watchdog's and
+        # VMware's, 200 s for a matrix case).
+        timeout-minutes: 25
+        run: bash tests/e2e/gpu-x86_64.sh iso-out/simurvan-*.iso /tmp/gpu-e2e watchdog vmware std virtio-vga virtio-gpu-pci qxl-vga bochs-display
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gpu-e2e
           path: |
             /tmp/gpu-e2e/*.log
+            /tmp/gpu-e2e/summary.md
             /tmp/gpu-e2e/shots/*.png
           if-no-files-found: ignore
       - if: always()
         run: |
           set -e
           d=$(mktemp -d)
-          cp /tmp/gpu-e2e/*.log "$d/" 2>/dev/null || true
+          cp /tmp/gpu-e2e/*.log /tmp/gpu-e2e/summary.md "$d/" 2>/dev/null || true
           mkdir -p "$d/shots" && cp /tmp/gpu-e2e/shots/*.png "$d/shots/" 2>/dev/null || true
           cd "$d"
           git init -q -b main .

@@ -236,6 +236,39 @@ next_boot() { # end this boot's stage; the runner boots the next one
     exit 0
 }
 
+# The runner takes the screen the guest names (qmp_shots.py, E2E-SHOT) and
+# says so on its web server; the screen changes only after that.
+shot() { # shot NAME
+    say "E2E-SHOT $1"
+    local _
+    for _ in $(seq 1 60); do
+        curl -fsS -m 2 -o /dev/null "http://10.0.2.2:8000/shots/$1" 2>/dev/null && return 0
+        sleep 0.5
+    done
+    fail "screen $1" "the runner did not take it within 30 s"
+}
+# As saman, in his desktop session (the newest Hyprland instance).
+as_saman() {
+    local run sig
+    run=/run/user/$(id -u saman)
+    sig=$(find "$run/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2)
+    runuser -u saman -- env XDG_RUNTIME_DIR="$run" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" HOME=/home/saman "$@"
+}
+window() { # window CLASS: its first mapped, shown window in hyprctl -j clients (JSON)
+    as_saman hyprctl -j clients 2>/dev/null |
+        jq -c --arg c "$1" 'first(.[] | select(.class == $c and .mapped and (.hidden | not))) // empty' 2>/dev/null
+}
+wait_until() { # wait_until SECONDS CMD...: true once CMD is
+    local end=$((SECONDS + $1))
+    shift
+    while ((SECONDS < end)); do
+        "$@" && return 0
+        sleep 0.5
+    done
+    "$@"
+}
+
 # ADR 0014: the machine boots quietly to Simurvan's own login screen, and
 # the password set at install time logs in to the desktop. The host types
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
@@ -282,7 +315,11 @@ login_screen() {
     grep -qx 'KEYMAP=de' /etc/vconsole.conf && grep -q 'kb_layout = "de,ir"' /etc/simurvan/keyboard.lua &&
         pass "the keyboard chosen at install: console de, login screen and desktop de,ir" ||
         fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
-    sleep 3   # the field takes focus
+    sleep 3   # the field takes focus, the lights have faded in
+    # What reached the screen, judged by its pixels on the host
+    # (check_greeter.py): a greeter that runs and shows nothing passes
+    # every check above (ADR 0036).
+    shot greeter
     say "E2E-GREETER-READY"
     for i in $(seq 1 120); do
         pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null && break
@@ -361,6 +398,10 @@ login_screen() {
     done
     if grep -q 'namespace: simurvan-island' <<<"$layers" && grep -q 'namespace: simurvan-rail' <<<"$layers"; then
         pass "the shell is on the desktop (island and rail layers)"
+        # And on the screen: the rail and the island, judged by their
+        # pixels on the host (check_desktop.py).
+        sleep 2
+        shot desktop
     else
         fail "shell on the desktop" "layers: $layers; qs log: $(runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 40)"
     fi
@@ -401,6 +442,83 @@ login_screen() {
     for _ in $(seq 1 20); do pgrep -u saman -x wireplumber >/dev/null && break; sleep 1; done
     pgrep -u saman -x wireplumber >/dev/null && pgrep -u saman -x pipewire >/dev/null &&
         pass "saman's session has its sound server (PipeWire, WirePlumber)" || fail "sound server" "$(pgrep -a -u saman)"
+}
+
+# The desktop at work, as a person uses it, after the first boot is judged
+# clean (so what the apps log is theirs, not the boot's): the keys open
+# the terminal and the file manager, both windows are mapped; a window
+# goes to another workspace and back by its keys; an app's file chooser
+# through the portal opens and answers. The keys are typed by the host
+# (qmp_shots.py, E2E-KEYS) on the German keyboard chosen at install.
+# shellcheck disable=SC2329  # the checks are called through wait_until
+desktop_actions() {
+    local foot naut addr out code c asker
+    as_saman hyprctl -j clients >/dev/null 2>&1 || { fail "desktop actions" "no hyprctl in saman's session"; return; }
+    has_foot() { [[ -n $(window foot) ]]; }
+    has_nautilus() { [[ -n $(window org.gnome.Nautilus) ]]; }
+    say "E2E-KEYS {super-ret}"
+    if wait_until 30 has_foot; then
+        foot=$(window foot)
+        pass "Super+Enter opened the terminal: foot is mapped (pid $(jq -r .pid <<<"$foot"), workspace $(jq -r .workspace.id <<<"$foot"))"
+    else
+        fail "Super+Enter opens foot" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500)"
+    fi
+    say "E2E-KEYS {super-e}"
+    if wait_until 45 has_nautilus; then
+        naut=$(window org.gnome.Nautilus)
+        pass "Super+E opened the file manager: Nautilus is mapped (pid $(jq -r .pid <<<"$naut"), workspace $(jq -r .workspace.id <<<"$naut"))"
+    else
+        fail "Super+E opens Nautilus" "$(as_saman hyprctl -j clients 2>&1 | head -c 1500); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i nautilus | tail -n 10)"
+    fi
+    sleep 1   # both drawn
+    shot desktop-apps
+    # The focused window (Nautilus, opened last) to workspace 2 and back.
+    addr=$(as_saman hyprctl -j activewindow 2>/dev/null | jq -r '.address // empty')
+    on_ws() { # on_ws N: the window at $addr is on workspace N
+        [[ $(as_saman hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" '.[] | select(.address == $a) | .workspace.id') == "$1" ]]
+    }
+    if [[ -n $addr ]] && on_ws 1; then
+        say "E2E-KEYS {super-shift-2}"
+        if wait_until 10 on_ws 2; then
+            say "E2E-KEYS {super-shift-1}"
+            wait_until 10 on_ws 1 &&
+                pass "Super+Shift+2 moved the focused window ($(as_saman hyprctl -j clients | jq -r --arg a "$addr" '.[] | select(.address == $a) | .class')) to workspace 2, Super+Shift+1 back to 1" ||
+                fail "Super+Shift+1 moves the window back" "$(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, workspace: .workspace.id}]')"
+        else
+            fail "Super+Shift+2 moves the window" "$(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, workspace: .workspace.id}]')"
+        fi
+    else
+        fail "a focused window on workspace 1" "active '$addr': $(as_saman hyprctl -j activewindow 2>&1 | head -c 600)"
+    fi
+    # An app's file chooser through the portal (xdg-desktop-portal and its
+    # GTK back end): the dialog maps, Escape cancels it, the portal answers
+    # the app (Response 1). The asking app stays on the bus meanwhile.
+    install -m755 /root/e2e/portal_chooser.py /tmp/e2e-portal_chooser.py
+    rm -f /tmp/e2e-portal.out
+    as_saman python3 /tmp/e2e-portal_chooser.py 60 >/tmp/e2e-portal.out 2>&1 &
+    asker=$!
+    asked() { grep -q '^request ' /tmp/e2e-portal.out 2>/dev/null; }
+    has_chooser() { [[ -n $(window xdg-desktop-portal-gtk) ]]; }
+    if wait_until 30 asked && wait_until 30 has_chooser; then
+        sleep 1   # the dialog takes the keyboard
+        say "E2E-KEYS {esc}"
+        answered() { grep -q '^response \|^no response' /tmp/e2e-portal.out 2>/dev/null; }
+        wait_until 30 answered
+        code=$(sed -n 's/^response //p' /tmp/e2e-portal.out)
+        [[ $code == 1 ]] && ! has_chooser &&
+            pass "a portal file chooser answered: its dialog was mapped (xdg-desktop-portal-gtk), Escape closed it, the app got Response 1 (cancelled)" ||
+            fail "portal file chooser answers" "$(cat /tmp/e2e-portal.out); dialog still mapped: $(window xdg-desktop-portal-gtk)"
+    else
+        fail "portal file chooser" "$(cat /tmp/e2e-portal.out 2>&1); $(as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, mapped}]' 2>&1); $(journalctl -b --no-pager -q _UID="$(id -u saman)" 2>&1 | grep -i portal | tail -n 15)"
+    fi
+    kill "$asker" 2>/dev/null
+    wait "$asker" 2>/dev/null
+    # Leave the session as it was for the rest of this boot.
+    for c in foot org.gnome.Nautilus; do
+        out=$(window "$c" | jq -r '.pid // empty')
+        [[ -n $out ]] && kill "$out" 2>/dev/null
+    done
+    { echo "--- desktop actions: clients"; as_saman hyprctl -j clients 2>&1 | jq -c '[.[] | {class, workspace: .workspace.id, mapped}]'; } >>"$STATE/log" 2>&1
 }
 
 # The first boot after the install, as the person sees it: nothing failed,
@@ -474,6 +592,7 @@ stage1() {
     say "boot 1: the fresh install"
     login_screen
     clean_boot
+    desktop_actions
     local secs o doc
     secs=$(cat "$STATE/install-seconds" 2>/dev/null || echo 99999)
     ((secs < 900)) && pass "installed from the ISO in ${secs}s (< 15 min)" || fail "install time" "${secs}s"

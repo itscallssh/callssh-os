@@ -8,7 +8,9 @@
 | `system/` | the installed tree, as it lands on disk (services, hook, snapper filter, Hyprland files, skel) |
 | `packaging/stage.sh DESTDIR BIN` | the one definition of the layout: `system/` plus the binary, the shell, rendered themes, docs, and the sealed `MANIFEST.sha256` |
 | `packaging/simurvan/PKGBUILD` | the package, built from this checkout |
-| `packaging/build-packages.sh OUT [--bin BIN]` | runs makepkg (as user `builder`) on Arch; used by CI, the ISO and `install.sh` |
+| `packaging/build-packages.sh OUT [--bin BIN] [--quickshell] [--hyprland]` | runs makepkg (as user `builder`) on Arch; used by CI, the ISO and `install.sh` |
+| `packaging/quickshell/PKGBUILD` | Quickshell built against the snapshot's Qt (ADR 0015) |
+| `packaging/hyprland/PKGBUILD` | Hyprland with Simurvan's vmwgfx handle release (ADR 0038): the patch, its header, x86_64; `tests/hyprland_patch_test.sh` checks them |
 | `packaging/build-aarch64.sh WORK OUT [--quickshell]` | builds the same packages for aarch64 inside an Arch root made only from the pinned copy (ADR 0018); used by the aarch64 Packages workflow |
 | `tests/package_test.sh` | builds, installs, checks and removes the package (CI, Arch container) |
 

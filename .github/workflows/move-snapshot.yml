@@ -2,9 +2,10 @@ name: Move snapshot
 
 # The weekly move of the Arch snapshot (ADR 0012, 0013; docs/RELEASING.md):
 # a branch snapshot/<day> with SNAPSHOT, simurvan-snapshot's pkgver,
-# quickshell's pkgrel when Qt changed (packaging/move-snapshot.sh), and the
-# aarch64 lock for the same day (packaging/aarch64-snapshot.sh lock, ADR
-# 0017), so the aarch64 copy never ages past doctor's 45 days. It only
+# quickshell's pkgrel when Qt changed, hyprland's when Arch rebuilt it
+# (packaging/move-snapshot.sh), and the aarch64 lock for the same day
+# (packaging/aarch64-snapshot.sh lock, ADR 0017), so the aarch64 copy never
+# ages past doctor's 45 days. It only
 # prepares the change: the pull request runs every test on the new day,
 # and only a green one is merged.
 on:
@@ -55,7 +56,7 @@ jobs:
             exit 0
           fi
           git checkout -b "$b"
-          git add packaging/snapshot.conf packaging/simurvan-snapshot/PKGBUILD packaging/quickshell/PKGBUILD packaging/aarch64.lock
+          git add packaging/snapshot.conf packaging/simurvan-snapshot/PKGBUILD packaging/quickshell/PKGBUILD packaging/hyprland/PKGBUILD packaging/aarch64.lock
           git -c user.name="simurvan snapshot" -c user.email="noreply@github.com" \
             commit -m "snapshot: move to $day (ADR 0012)" -m "$(cat move.txt)"
           git push origin "$b"

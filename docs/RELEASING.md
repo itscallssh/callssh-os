@@ -48,7 +48,12 @@ was skipped.
    date with dots) with `pkgrel=1` in `packaging/simurvan-snapshot/PKGBUILD`,
    in a pull request; the build refuses the two disagreeing. If the new
    day has another Qt (`qt6-base`), raise `pkgrel` in
-   `packaging/quickshell/PKGBUILD` too (ADR 0015). CI and
+   `packaging/quickshell/PKGBUILD` too (ADR 0015). If Arch rebuilt
+   `hyprland` (a new pkgrel), `packaging/hyprland/PKGBUILD` takes
+   `pkgrel=<Arch's>.1`; if the day has another Hyprland version, move
+   `packaging/hyprland` to it first (source, checksum, the patch checked by
+   `tests/hyprland_patch_test.sh`; ADR 0038). `packaging/move-snapshot.sh`
+   does the pkgrels and stops at a new Hyprland. CI and
    the ISO end-to-end test install and update from that day; only a green
    run is merged.
 3. After the merge the Packages workflow publishes `simurvan-snapshot` with

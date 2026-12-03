@@ -5,6 +5,14 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0038)
+- Simurvan builds Hyprland (`packaging/hyprland`, x86_64): the snapshot's Hyprland 0.57.2 with one patch of Simurvan's, signed and served from `[simurvan]`, in the ISO's image and installed by the installer over Arch's. On VMware's vmwgfx, Hyprland refused every buffer a GPU client drew because the import test's handle is a TTM surface handle that GEM_CLOSE cannot close (Hyprland discussion 12966, issue 16175; aquamarine issue 360); the patched linux-dmabuf releases such a handle with `DRM_VMW_UNREF_SURFACE`, only on vmwgfx and only after GEM_CLOSE's EINVAL. Every other driver keeps Hyprland's behaviour. **Not yet run on VMware** (QEMU cannot run vmwgfx), so the software drawing of ADR 0036 stays the default on vmwgfx and both watchdogs stay; `docs/ISO.md` says how to try GPU drawing.
+- `tests/hyprland_patch_test.sh` (CI): the handle release against stand-ins for libdrm, built with the real libdrm headers; the patch applies exactly to the source the PKGBUILD builds. The ISO E2E checks that the installed and running Hyprland is this build.
+- `packaging/move-snapshot.sh` follows Arch's rebuilds of Hyprland (`pkgrel=<Arch's>.1`) and stops a move to a day with another Hyprland version until `packaging/hyprland` is moved to it.
+
+### Changed (ADR 0038)
+- The Packages workflow and the ISO build build Hyprland only when its version is neither published nor cached (ISO E2E keeps its own Hyprland cache); the ISO E2E build job and the Packages job have 90 minutes instead of 60 for that build.
+
 ### Fixed (ADR 0035, amendment of 2026-12-03)
 - `simurvan machine gpu-modules` names `virtio_gpu` on a virtio GPU (QEMU's virtio-vga, virtio-gpu-pci): it read only the driver of the GPU's PCI function, which there is the bus driver `virtio-pci`, and now also reads the virtio devices under it, and each DRM card's driver for GPUs that are not PCI display controllers (USB displays, ARM platform GPUs). The fallback image already held `virtio-gpu` through mkinitcpio's `block` hook (shown by the GPU E2E), so virtio machines did boot it; it no longer depends on that hook. The GPU E2E builds the fallback on both virtio cases and checks both.
 

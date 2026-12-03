@@ -207,6 +207,8 @@ pub fn gpus(sys: &Path) -> Vec<Gpu> {
 /// `VMware`'s virtual GPU: Hyprland cannot show what GPU clients draw there
 /// (Hyprland #16175, aquamarine #360), so its clients draw in software
 /// ([`CLIENT_SOFTWARE`]) and Hyprland draws the cursor (ADR 0036).
+/// Simurvan's Hyprland carries a fix (ADR 0038) that is not yet proven on
+/// `VMware`, so this stays until it is.
 pub fn needs_software(gpus: &[Gpu]) -> bool {
     gpus.iter().any(|g| g.driver == "vmwgfx")
 }
@@ -236,7 +238,9 @@ pub fn client_env(gpus: &[Gpu]) -> String {
     if needs_software(gpus) {
         s.push_str(
             "# VMware's GPU (vmwgfx): Hyprland cannot show what GPU clients draw\n\
-             # (Hyprland #16175, aquamarine #360); they draw in software.\n",
+             # (Hyprland #16175, aquamarine #360); they draw in software.\n\
+             # Simurvan's Hyprland carries a fix not yet proven on VMware (ADR 0038):\n\
+             # to try GPU drawing, remove the first line and the lines below.\n",
         );
         for (k, v) in CLIENT_SOFTWARE {
             let _ = writeln!(s, "{k}={v}");

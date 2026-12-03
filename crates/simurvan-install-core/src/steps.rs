@@ -1414,6 +1414,7 @@ fn install_steps<E: Exec>(
         "simurvan-keyring-",
         "simurvan-snapshot-",
         "quickshell-",
+        "hyprland-",
         "simurvan-",
     ] {
         let f = iso_pkg(m, env, p)?;
@@ -1444,6 +1445,7 @@ fn install_steps<E: Exec>(
         "simurvan-keyring",
         "simurvan-snapshot",
         "quickshell",
+        "hyprland",
     ] {
         chroot(m, env, STEPS[9], &["pacman", "-Qkk", p])?;
     }
@@ -2185,6 +2187,7 @@ mod install_tests {
             "simurvan-keyring-20261128-1-any",
             "simurvan-snapshot-2026.11.29-1-any",
             "quickshell-0.3.2-1.2-x86_64",
+            "hyprland-0.57.2-2.1-x86_64",
             "simurvan-0.0.1.r1.gabc-1-x86_64",
         ] {
             w(&format!("usr/local/share/simurvan/pkgs/{p}.pkg.tar.zst"), p);

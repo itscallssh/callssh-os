@@ -411,6 +411,17 @@ login_screen() {
     pacman -Qi quickshell 2>/dev/null | grep -q 'Simurvan build' && ! grep -q 'was built against Qt' <<<"$qslog" &&
         pass "Simurvan's Quickshell, built for this Qt ($(pacman -Q quickshell | cut -d' ' -f2), Qt $(pacman -Q qt6-base | cut -d' ' -f2))" ||
         fail "quickshell build" "$(pacman -Qi quickshell | grep -E '^(Version|Description|Depends)'); $(grep 'built against' <<<"$qslog")"
+    # ADR 0038: Simurvan's Hyprland (the vmwgfx handle release) is the one
+    # installed, whole, and the one this desktop runs on.
+    local hypid hyexe
+    hypid=$(pgrep -u saman -x Hyprland | head -n1)
+    hyexe=$(readlink -f "/proc/${hypid:-0}/exe" 2>/dev/null)
+    if pacman -Qi hyprland 2>/dev/null | grep -q 'Simurvan build' && pacman -Qkk hyprland >/dev/null 2>&1 &&
+        grep -aq '\[simurvan\] linux-dmabuf' /usr/bin/Hyprland && [[ $hyexe == /usr/bin/Hyprland ]]; then
+        pass "Simurvan's Hyprland runs the desktop ($(pacman -Q hyprland | cut -d' ' -f2), vmwgfx handle release built in)"
+    else
+        fail "hyprland build" "$(pacman -Qi hyprland 2>&1 | grep -E '^(Version|Description)'); exe: ${hyexe:-none} (pid ${hypid:-none}); $(pacman -Qkk hyprland 2>&1 | tail -n 3)"
+    fi
     {
         echo "--- hyprctl layers"; printf '%s\n' "$layers"
         echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log -p /usr/share/simurvan/shell 2>&1 | tail -n 80

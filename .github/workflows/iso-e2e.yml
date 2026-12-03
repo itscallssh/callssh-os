@@ -128,7 +128,9 @@ jobs:
     needs: iso
     if: needs.iso.outputs.reuse_run == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Room for building Simurvan's Hyprland (ADR 0038) when its version is
+    # neither published nor cached; otherwise the build is as before.
+    timeout-minutes: 90
     container:
       image: archlinux:latest
       options: --privileged
@@ -191,6 +193,13 @@ jobs:
         with:
           path: /var/cache/simurvan-quickshell
           key: iso-quickshell-v1-${{ hashFiles('packaging/quickshell/**', 'packaging/snapshot.conf') }}
+      # The same for Simurvan's Hyprland (ADR 0038).
+      - name: Restore the Hyprland cache
+        id: hyprcache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/simurvan-hyprland
+          key: iso-hyprland-v1-${{ hashFiles('packaging/hyprland/**', 'packaging/snapshot.conf') }}
       # The ISO is built from Simurvan's Arch snapshot (ADR 0012), so the
       # Quickshell built here links the Qt installed systems have (ADR 0015).
       - run: bash packaging/use-snapshot.sh
@@ -204,6 +213,7 @@ jobs:
       - name: Build the ISO (${{ env.SIMURVAN_ISO_COMPRESSION }} compression)
         env:
           SIMURVAN_QUICKSHELL_CACHE: /var/cache/simurvan-quickshell
+          SIMURVAN_HYPRLAND_CACHE: /var/cache/simurvan-hyprland
         run: bash iso/build.sh --out out
       - name: What was built
         id: iso
@@ -249,6 +259,17 @@ jobs:
         with:
           path: /var/cache/simurvan-quickshell
           key: ${{ steps.qscache.outputs.cache-primary-key }}
+      - name: Is there a Hyprland built here
+        id: hyprbuilt
+        if: steps.hyprcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: echo "any=$(compgen -G '/var/cache/simurvan-hyprland/hyprland-*.pkg.tar.zst' >/dev/null && echo yes || echo no)" >>"$GITHUB_OUTPUT"
+      - name: Save the Hyprland cache
+        if: steps.hyprcache.outputs.cache-hit != 'true' && steps.hyprbuilt.outputs.any == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/simurvan-hyprland
+          key: ${{ steps.hyprcache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: iso-under-test

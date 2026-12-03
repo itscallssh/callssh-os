@@ -55,6 +55,13 @@ for n in simurvan simurvan-snapshot simurvan-keyring quickshell; do
     # shellcheck disable=SC2016  # expanded by the inner shell
     check "roots leave out our own $n" bash -c '! grep -qx -- "$1" <<<"$2"' _ "$n" "$roots"
 done
+# Simurvan's Hyprland is x86_64 only (ADR 0038): on aarch64, Arch Linux
+# ARM's hyprland is copied (included above) and the x86_64 build's own
+# build dependencies are no roots.
+for n in glaze hyprland-protocols hyprwayland-scanner; do
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    check "roots leave out $n (only Simurvan's x86_64 Hyprland builds with it)" bash -c '! grep -qx -- "$1" <<<"$2"' _ "$n" "$roots"
+done
 
 # A tiny aarch64 package: mkpkg OUT NAME VERSION [DEPENDS] [PROVIDES]
 mkpkg() {

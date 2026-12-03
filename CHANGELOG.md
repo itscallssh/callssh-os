@@ -8,6 +8,7 @@ versioning: [SemVer](https://semver.org).
 ### Added (ADR 0038)
 - Simurvan builds Hyprland (`packaging/hyprland`, x86_64): the snapshot's Hyprland 0.57.2 with one patch of Simurvan's, signed and served from `[simurvan]`, in the ISO's image and installed by the installer over Arch's. On VMware's vmwgfx, Hyprland refused every buffer a GPU client drew because the import test's handle is a TTM surface handle that GEM_CLOSE cannot close (Hyprland discussion 12966, issue 16175; aquamarine issue 360); the patched linux-dmabuf releases such a handle with `DRM_VMW_UNREF_SURFACE`, only on vmwgfx and only after GEM_CLOSE's EINVAL. Every other driver keeps Hyprland's behaviour. **Not yet run on VMware** (QEMU cannot run vmwgfx), so the software drawing of ADR 0036 stays the default on vmwgfx and both watchdogs stay; `docs/ISO.md` says how to try GPU drawing.
 - `tests/hyprland_patch_test.sh` (CI): the handle release against stand-ins for libdrm, built with the real libdrm headers; the patch applies exactly to the source the PKGBUILD builds. The ISO E2E checks that the installed and running Hyprland is this build.
+- The aarch64 copy and build skip PKGBUILDs not built for aarch64: Simurvan's x86_64-only Hyprland is not counted as an own aarch64 package (Arch Linux ARM's stays in the copy) and its build dependencies are not copy roots.
 - `packaging/move-snapshot.sh` follows Arch's rebuilds of Hyprland (`pkgrel=<Arch's>.1`) and stops a move to a day with another Hyprland version until `packaging/hyprland` is moved to it.
 
 ### Changed (ADR 0038)

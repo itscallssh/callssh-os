@@ -91,18 +91,28 @@ pkgbuild_vars() {
     set +eu
     # shellcheck disable=SC2034  # read by the PKGBUILD
     CARCH=aarch64
-    depends=() depends_aarch64=() makedepends=() makedepends_aarch64=()
+    arch=() depends=() depends_aarch64=() makedepends=() makedepends_aarch64=()
     # shellcheck disable=SC1090
     source "$1" >/dev/null 2>&1 || die "cannot read $1"
     set -eu
 }
 
-# Package names our own repository builds ([simurvan]); never copied.
+# Is the PKGBUILD just read built for aarch64? A package Simurvan builds for
+# x86_64 only (hyprland, ADR 0038) is Arch Linux ARM's on aarch64: copied,
+# and its build dependencies are no roots.
+for_aarch64() {
+    # shellcheck disable=SC2154  # set by the PKGBUILD
+    [[ " ${arch[*]} " == *" aarch64 "* || " ${arch[*]} " == *" any "* ]]
+}
+
+# Package names our own repository builds ([simurvan]) for aarch64; never
+# copied.
 own_names() {
     local b
     for b in "$HERE"/*/PKGBUILD; do
         (
             pkgbuild_vars "$b"
+            for_aarch64 || exit 0
             # shellcheck disable=SC2154
             printf '%s\n' "${pkgname[@]}"
         )
@@ -125,6 +135,7 @@ roots() {
         for b in "$HERE"/*/PKGBUILD; do
             (
                 pkgbuild_vars "$b"
+                for_aarch64 || exit 0
                 # shellcheck disable=SC2154
                 # shellcheck disable=SC2154
                 printf '%s\n' "${depends[@]}" "${depends_aarch64[@]}" "${makedepends[@]}" "${makedepends_aarch64[@]}"

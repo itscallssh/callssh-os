@@ -68,7 +68,10 @@ What Linux does (drivers/gpu/drm/vmwgfx, read on 2026-12-03):
    soname, so pacman never pairs it with a library it was not built for.
    x86_64 only for now: aarch64 (VMware Fusion on Apple silicon among
    others) keeps Arch Linux ARM's Hyprland until the aarch64 build can
-   carry it too.
+   carry it too. The aarch64 copy and build (`aarch64-snapshot.sh`,
+   `build-aarch64.sh`) read only PKGBUILDs whose `arch` has aarch64 (or
+   `any`): hyprland stays a copied package there, and its x86_64 build
+   dependencies are no roots, so the aarch64 lock does not change.
 
 2. **One patch, written for Simurvan.** `simurvan-drm-handles.hpp`
    (BSD-3-Clause, Hyprland's licence, so it can be offered upstream as it

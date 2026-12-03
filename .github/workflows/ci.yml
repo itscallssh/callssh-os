@@ -48,13 +48,16 @@ jobs:
       - uses: actions/checkout@v4
       - run: shellcheck -x -P installer installer/install.sh installer/lib/*.sh
       - run: shellcheck -x -P tests tests/*.sh tests/e2e/*.sh tests/limine/*.sh tests/ci/*.sh
-      - run: shellcheck iso/build.sh iso/make-image.sh iso/compression.sh iso/limine-iso.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity system/usr/share/simurvan/bin/*
+      - run: shellcheck iso/build.sh iso/make-image.sh iso/compression.sh iso/limine-iso.sh iso/fetch-fonts.sh iso/profile/profiledef.sh iso/profile/airootfs/usr/local/bin/simurvan-install iso/profile/airootfs/usr/local/lib/simurvan/netcheck iso/profile/airootfs/usr/local/lib/simurvan/live-identity iso/profile/airootfs/root/.automated_script.sh system/usr/share/simurvan/bin/*
       - run: shellcheck -x -P packaging packaging/*.sh packaging/*/*.install && shellcheck -x -P . packaging/*/PKGBUILD
       - run: bash tests/iso_test.sh
       - run: bash tests/installer_test.sh
       - run: bash tests/greeter_test.sh
       - run: bash tests/client_env_test.sh
       - run: bash tests/netcheck_test.sh
+      # The live ISO's script= (every try logged, bounded) and the E2E's
+      # own serial-log and server helpers.
+      - run: bash tests/live_script_test.sh
       - run: bash tests/repo_hygiene_test.sh
       - run: bash tests/console_font_test.sh
       - run: bash tests/qmp_shots_test.sh

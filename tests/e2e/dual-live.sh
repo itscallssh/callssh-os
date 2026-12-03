@@ -4,13 +4,15 @@
 # Windows, the unattended free-space encrypted install, then the test's
 # service put into the new (encrypted) system. See dualboot-x86_64.sh.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial
 
 say() { printf 'DUAL-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
-curl -fsS --retry 5 -o /root/answers "$B/dual-answers" && chmod 600 /root/answers
-curl -fsS --retry 5 -o /root/dual-guest.sh "$B/dual-guest.sh"
-curl -fsS --retry 5 -o /root/dual-e2e.service "$B/dual-e2e.service" || { say "FAIL fetch test files"; poweroff; }
+{ e2e_fetch "$B/dual-answers" /root/answers && e2e_fetch "$B/dual-guest.sh" /root/dual-guest.sh &&
+    e2e_fetch "$B/dual-e2e.service" /root/dual-e2e.service; } || { say "FAIL fetch test files"; e2e_finish; }
+chmod 600 /root/answers
 
 # What the installer finds and plans (ADR 0023): the free space, every
 # partition kept, nothing erased.
@@ -58,7 +60,7 @@ if simurvan-install --answers /root/answers; then
     say "PASS installed into the free space in $(($(date +%s) - t0))s"
 else
     say "FAIL the free-space install"
-    poweroff
+    e2e_finish
 fi
 
 # The firmware entry (ADR 0031): exactly one starts Simurvan from its own
@@ -96,13 +98,13 @@ fi
 if ! printf '%s' "$pass" | cryptsetup open --key-file - "$root" simurvan-e2e ||
     ! mount -o subvol=@ /dev/mapper/simurvan-e2e /mnt || ! mount -o subvol=@log /dev/mapper/simurvan-e2e /mnt/var/log; then
     say "FAIL open and mount the installed system ($root)"
-    poweroff
+    e2e_finish
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 # The canary packages for the updates inside the encrypted root, if any.
 mkdir -p /mnt/root/e2e/pool
 while read -r f; do
-    [[ -n $f ]] && curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/pool/$f"
+    [[ -n $f ]] && e2e_fetch "$B/pool/$f" "/mnt/root/e2e/pool/$f"
 done < <(curl -fsS --retry 5 "$B/pool.list" 2>/dev/null)
 # Chromium from the network (simurvan-apps-online) is the ISO install
 # test's to prove; here it would only race this test's own updates for the
@@ -125,4 +127,4 @@ else
     journalctl -b -u mkinitcpio-generate-shutdown-ramfs.service --no-pager -o cat | tail -n 30
 fi
 say "INSTALL-DONE"
-poweroff
+e2e_finish

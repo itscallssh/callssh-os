@@ -174,3 +174,39 @@ on the EFI partition, so it stays close to what the image takes.
   and 768 MiB reaches its installer, which refuses on its event stream for
   too little memory, with Simurvan's boot screen on screen; it prints the
   initramfs size and the kernel's unpack times.
+
+## Amendment (2026-12-03): a GPU's driver is its DRM card's, not only its PCI function's
+
+Decision 4 read the modules bound to PCI devices of class `0x03`. For most
+GPUs that is the GPU driver (amdgpu, i915, nouveau, qxl, bochs, vmwgfx).
+A virtio GPU is different: its PCI function (QEMU's virtio-vga, class
+`0x030000`, or virtio-gpu-pci, `0x038000`) is bound by the bus driver
+`virtio-pci`, and `virtio_gpu` drives the virtio device under it (the GPU
+E2E saw `gpu card1 virtio-pci 0x1af4` in machine.txt, run 47098594508). So
+on a virtio GPU `simurvan machine gpu-modules` said only `virtio_pci`, and
+the fallback image had no KMS driver for the screen: its boot drew on the
+firmware's framebuffer at best.
+
+`simurvan machine gpu-modules` now also reads every DRM card
+(`/sys/class/drm/cardN`, not its connectors or render nodes): the module
+of the driver bound to the card's device. That is the GPU driver whatever
+bus it sits on (`virtio_gpu` on virtio, `udl` on USB), and a built-in one
+(the firmware framebuffer's `simpledrm`) adds nothing, as before. The PCI
+display controllers' drivers stay in the list: `virtio_gpu` is reached
+only through `virtio_pci`. A device's modalias is not needed: a GPU with
+no driver bound has no card and still has nothing to add, as decision 4
+says.
+
+Machines installed on a virtio GPU get the driver in their fallback at the
+next build of the image (a kernel upgrade builds every image of the
+preset); the fallback fact still rebuilds only an image with other GPUs'
+drivers.
+
+Test: Rust, a fake sysfs with virtio-vga (PCI function bound by
+virtio-pci, its DRM card by virtio_gpu, and simpledrm built in) gives
+`virtio_gpu` and `virtio_pci`; a USB display with no PCI display device
+is found by its card; connectors and render nodes are not cards. GPU E2E:
+on the virtio-vga and virtio-gpu-pci cases the guest builds the fallback
+image as the preset does (`-S autodetect,kms -A simurvan-kms`), lists its
+DRM modules (`FALLBACK` line: the PCI driver, what `gpu-modules` says,
+the image's DRM modules) and fails unless `virtio_gpu` is in both.

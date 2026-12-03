@@ -6,7 +6,9 @@
 # written; then the unattended install to /dev/vda, and the test for the
 # installed system's first boot. See iso-x86_64.sh.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1  # and tty1, where this runs
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial  # and tty1, where this runs
 
 say() { printf 'ISO-E2E: %s\n' "$*"; }
 # How this live system was started: by the ISO's own Limine (ADR 0021,
@@ -92,8 +94,9 @@ else
     journalctl -b -u simurvan-medium-check.service --no-pager -o short-monotonic 2>&1 | tail -n 20
 fi
 B=http://10.0.2.2:8000
-curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
-curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test files"; poweroff; }
+{ e2e_fetch "$B/answers" /root/answers && e2e_fetch "$B/guest.tar" /root/guest.tar; } ||
+    { say "FAIL fetch test files"; e2e_finish; }
+chmod 600 /root/answers
 
 # The guided installer, on the screen (ADR 0022). Each line below reaches
 # the runner through the serial log; the pauses let it act and the
@@ -412,7 +415,7 @@ if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     tui "E2E-SHOT installer-9-stopped" 1
     say "FAIL install through the interface: $(cat /run/simurvan/released 2>&1) (screen: installer-9-stopped.png)"
     tui_postmortem /root/tui-2.err
-    poweroff
+    e2e_finish
 fi
 secs=$(($(date +%s) - t0))
 # R ran the same plan again: the log holds both runs, the stopped one and
@@ -486,7 +489,7 @@ root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF =
 if ! mount -o subvol=@ "$root" /mnt || ! mount -o subvol=@log "$root" /mnt/var/log ||
     ! mount -o subvol=@pkg "$root" /mnt/var/cache/pacman/pkg; then
     say "FAIL mount the installed system again ($root)"
-    poweroff
+    e2e_finish
 fi
 if ((wifi_ok)) && grep -qx 'psk=e2e-ap-pass' /mnt/etc/NetworkManager/system-connections/Simurvan-AP.nmconnection 2>/dev/null; then
     say "PASS the network joined in the installer is the new system's (NetworkManager)"
@@ -518,12 +521,13 @@ tar -xf /root/guest.tar -C /mnt/root/e2e
 # Arch's linux packages for the kernel update test, onto the installed
 # disk directly (too big for the live ISO's copy-on-write space).
 nk=0
+e2e_fetch "$B/kernels.list" /root/kernels.list || { say "FAIL fetch the list of kernel packages"; e2e_finish; }
 while read -r f; do
     [[ -n $f ]] || continue
-    curl -fsS --retry 5 -o "/mnt/root/e2e/pool/$f" "$B/kernels/$f" || { say "FAIL fetch $f"; poweroff; }
+    e2e_fetch "$B/kernels/$f" "/mnt/root/e2e/pool/$f" || { say "FAIL fetch $f"; e2e_finish; }
     nk=$((nk + 1))
-done < <(curl -fsS --retry 5 "$B/kernels.list")
-((nk >= 4)) || { say "FAIL fetch the kernel packages: $nk of 4 files"; poweroff; }
+done </root/kernels.list
+((nk >= 4)) || { say "FAIL fetch the kernel packages: $nk of 4 files"; e2e_finish; }
 install -m644 /mnt/root/e2e/iso-e2e.service /mnt/etc/systemd/system/iso-e2e.service
 ln -sf ../iso-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/iso-e2e.service
 echo "$secs" >/mnt/var/log/e2e/install-seconds
@@ -539,4 +543,4 @@ tui "E2E-KEYS {ret}" 2
 tui "E2E-KEYS {ret}" 2
 sleep 90
 say "FAIL Enter on Done did not restart the machine: $(tr '\n' ' ' </root/tui-2.err 2>/dev/null) $(findmnt -R /mnt | tr '\n' ' ')"
-poweroff
+e2e_finish

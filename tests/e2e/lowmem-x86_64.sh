@@ -22,12 +22,17 @@
 # Needs qemu-system-x86 ovmf mtools fdisk python3; /dev/kvm for speed.
 set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 WORK=${2:?work dir}
 shift 2
 SIZES=("$@")
 ((${#SIZES[@]})) || SIZES=(512)
-TIMEOUT=${LOWMEM_E2E_TIMEOUT:-360}
+# Each boot's own limit. A boot ends in about 90 s (the installer answers
+# 41 to 46 s after power-on, ADR 0035); three of them at this limit still
+# end inside the CI step's 15 minutes, so a hang fails here, named.
+TIMEOUT=${LOWMEM_E2E_TIMEOUT:-240}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 say() { printf '==> %s\n' "$*"; }
@@ -45,10 +50,8 @@ accel=(-accel tcg -cpu max)
 if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
 
 rm -rf -- "$WORK/www" && mkdir -p -- "$WORK/www"
-install -m755 "$HERE/lowmem-live.sh" "$WORK/www/live.sh"
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_live_script lowmem "$WORK/www/live.sh"
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
 # One copy of the ISO with script= in its Simurvan entry: Limine, the
 # kernel and the initramfs are the ISO's own, loaded by the firmware.
@@ -103,9 +106,17 @@ boot() { # boot MIB
         grep -aq 'LOWMEM-E2E: DONE' "$log" && break
         sleep 1
     done
-    sleep 3
-    kill "$qemu" 2>/dev/null || true
-    wait "$qemu" 2>/dev/null || true
+    local rc=0
+    if kill -0 "$qemu" 2>/dev/null; then
+        # DONE is in the log: the guest powers off by itself; whatever is
+        # left after 3 s is stopped.
+        sleep 3
+        kill "$qemu" 2>/dev/null || true
+        wait "$qemu" 2>/dev/null || true
+    else
+        wait "$qemu" 2>/dev/null || rc=$?
+    fi
+    e2e_time_limit "$name" "$rc" "$TIMEOUT" LOWMEM_E2E_TIMEOUT
     wait "$shooter" 2>/dev/null || true
     grep -a 'LOWMEM-E2E: ' "$log" | tr -d '\r' | sed "s/^/  [$mib MiB] /" || true
     local ok=1 why

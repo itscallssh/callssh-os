@@ -9,8 +9,10 @@
 build() {
     local mod
     # simurvan machine gpu-modules: the modules bound to this machine's
-    # display devices now. None (no binary, no module) leaves the boot
-    # screen on the firmware's framebuffer through the built-in simpledrm.
+    # display devices now, its DRM cards' drivers (virtio_gpu on a virtio
+    # GPU) and its PCI display controllers' (virtio_pci there). None (no
+    # binary, no module) leaves the boot screen on the firmware's
+    # framebuffer through the built-in simpledrm.
     while read -r mod; do
         [[ $mod =~ ^[A-Za-z0-9_-]+$ ]] && add_module "$mod?"
     done < <(simurvan machine gpu-modules 2>/dev/null)

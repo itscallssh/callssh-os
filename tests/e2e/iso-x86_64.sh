@@ -28,12 +28,23 @@
 set -Eeuo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tests/e2e/host-lib.sh
+source "$HERE/host-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 POOL=$(realpath -- "${2:?canary pool}")
 WORK=${3:?work dir}
 INSTALL_TIMEOUT=${ISO_E2E_INSTALL_TIMEOUT:-1200}
 FIRST_BOOT_TIMEOUT=${ISO_E2E_FIRST_BOOT_TIMEOUT:-900}
 BOOT_TIMEOUT=${ISO_E2E_BOOT_TIMEOUT:-480}
+# The variable that sets a limit, for the message when a VM hits it.
+limit_var_of() {
+    case $1 in
+        "$INSTALL_TIMEOUT") echo ISO_E2E_INSTALL_TIMEOUT ;;
+        "$FIRST_BOOT_TIMEOUT") echo ISO_E2E_FIRST_BOOT_TIMEOUT ;;
+        "$BOOT_TIMEOUT") echo ISO_E2E_BOOT_TIMEOUT ;;
+        *) echo "a boot that must fail by itself" ;;
+    esac
+}
 mkdir -p -- "$WORK"
 WORK=$(realpath -- "$WORK")
 
@@ -58,7 +69,7 @@ say "ISO $ISO (label $label), firmware $code"
 rm -rf -- "$WORK/www" "$WORK/iso"
 mkdir -p -- "$WORK/www/guest/pool" "$WORK/iso"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
-install -m755 "$HERE/iso-live.sh" "$WORK/www/live.sh"
+e2e_live_script iso "$WORK/www/live.sh"
 install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
 # The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
@@ -89,9 +100,7 @@ HOSTNAME=simurvan-e2e
 TIMEZONE=UTC
 ANS
 
-python3 -m http.server 8000 --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
-http_pid=$!
-trap 'kill "$http_pid" 2>/dev/null || true' EXIT
+e2e_serve "$WORK/www" "$WORK/http.log" || die "no HTTP server for the guest"
 
 rm -f -- "$WORK/disk.qcow2" "$WORK/vars.fd"
 qemu-img create -q -f qcow2 "$WORK/disk.qcow2" 30G
@@ -129,7 +138,7 @@ vm() { # vm <name> <disk> <vars> <seconds> <extra qemu args...>: serial log $WOR
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
         -display none -serial "file:$log" -no-reboot "$@" || rc=$?
     wait "$shooter" 2>/dev/null || true
-    ((rc != 124)) || say "$name: stopped at its time limit of $limit s"
+    e2e_time_limit "$name" "$rc" "$limit" "$(limit_var_of "$limit")"
     printf '%s\t%s\t%s\n' "$name" "$((SECONDS - t0))" "$([[ $rc == 124 ]] && echo timeout || echo ended)" >>"$WORK/timings.tsv"
 }
 

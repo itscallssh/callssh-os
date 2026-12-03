@@ -111,7 +111,7 @@ it drew, with which renderer, in how many seconds.
 | `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification naming the GPU, then says software drew nothing either; doctor |
 | `vmware` | boot 1 on `-device vmware-svga`: the device is on the PCI bus, vmwgfx refuses it (below) and no DRM device is left; the machine layer claims no vmwgfx quirk; the greeter's Hyprland cannot start and the text login takes tty1 with its journal line (the screen is taken and described, not judged: it is black). Boot 2 on the standard VGA with the software set in a `client.env` of the person's own: kept by `machine detect`; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it; the desktop with Nautilus open passes `check_desktop.py` |
 
-| `std`, `virtio-vga`, `virtio-gpu-pci`, `qxl-vga`, `bochs-display` | the GPU matrix: one boot on that QEMU display device (`-vga std`, else `-vga none -device NAME`), 200 s at most. The machine layer names the driver of the card's PCI function (`bochs-drm`, `qxl`; `virtio-pci` for the virtio GPUs, whose virtio device `virtio_gpu` drives, checked apart) and claims no quirk, `client.env` needs nothing; the greeter's layer is up with no software set and its watchdog quiet; its screen passes `check_greeter.py`; the password logs in; the island and the rail are up, the shell's watchdog quiet, and the desktop's screen passes `check_desktop.py`; doctor says drawn with the GPU; Mesa's renderer on the card is reported (`gl_renderer.py`: GBM, EGL and OpenGL ES on the card, as Hyprland opens it). The job installs `qemu-system-modules-spice`: on Ubuntu QEMU's `qxl-vga` is in that module package. QEMU gives these devices no 3D, so Mesa draws with llvmpipe: this is also the machine without a GPU |
+| `std`, `virtio-vga`, `virtio-gpu-pci`, `qxl-vga`, `bochs-display` | the GPU matrix: one boot on that QEMU display device (`-vga std`, else `-vga none -device NAME`), 200 s at most. The machine layer names the driver of the card's PCI function (`bochs-drm`, `qxl`; `virtio-pci` for the virtio GPUs, whose virtio device `virtio_gpu` drives, checked apart) and claims no quirk, `client.env` needs nothing; the greeter's layer is up with no software set and its watchdog quiet; its screen passes `check_greeter.py`; the password logs in; the island and the rail are up, the shell's watchdog quiet, and the desktop's screen passes `check_desktop.py`; doctor says drawn with the GPU; Mesa's renderer on the card is reported (`gl_renderer.py`: GBM, EGL and OpenGL ES on the card, as Hyprland opens it). On the two virtio cases the fallback initramfs is built as the preset builds it and must hold `virtio_gpu` (ADR 0035, amendment of 2026-12-03; the `FALLBACK` line lists its DRM modules). The job installs `qemu-system-modules-spice`: on Ubuntu QEMU's `qxl-vga` is in that module package. QEMU gives these devices no 3D, so Mesa draws with llvmpipe: this is also the machine without a GPU |
 
 QEMU's VMware SVGA cannot show vmwgfx at work: the device has no
 pitchlock, so Linux's vmwgfx refuses it ("Hardware has no pitchlock",
@@ -127,6 +127,19 @@ tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e                 # every 
 tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware qxl-vga  # some
 ```
 
+
+## The live-ISO boots: `live-lib.sh` and `host-lib.sh`
+
+Every runner that boots the live ISO with `script=` serves `live-lib.sh`
+followed by its own `*-live.sh` as one `live.sh` (`e2e_live_script`), and
+starts the guest only once its HTTP server answers (`e2e_serve`; the check
+is a HEAD request, so `http.log`'s GET lines are the guest's). In the
+guest, `e2e_serial` sends everything to the serial log, `e2e_fetch` gets a
+file with logged, bounded tries, and `e2e_finish` ends every path: tee
+writes its last lines first, then the power-off, and the script stops.
+A VM stopped by its own time limit is named with the variable that sets it
+(`e2e_time_limit`). The ISO's own `script=` fetcher logs every try to the
+serial console as `simurvan script=: ...` (`tests/live_script_test.sh`).
 
 ## One job alone, by hand
 

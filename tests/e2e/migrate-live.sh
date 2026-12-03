@@ -6,45 +6,47 @@
 # command line), no Limine anywhere (files, firmware entry, package). See
 # migrate-x86_64.sh.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial
 
 say() { printf 'MIGRATE-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
-curl -fsS --retry 5 -o /root/answers "$B/answers" && chmod 600 /root/answers
-curl -fsS --retry 5 -o /root/migrate-guest.sh "$B/migrate-guest.sh"
-curl -fsS --retry 5 -o /root/migrate-e2e.service "$B/migrate-e2e.service" || { say "FAIL fetch test files"; poweroff; }
+{ e2e_fetch "$B/answers" /root/answers && e2e_fetch "$B/migrate-guest.sh" /root/migrate-guest.sh &&
+    e2e_fetch "$B/migrate-e2e.service" /root/migrate-e2e.service; } || { say "FAIL fetch test files"; e2e_finish; }
+chmod 600 /root/answers
 
 t0=$(date +%s)
 if simurvan-install --answers /root/answers; then
     say "PASS installed in $(($(date +%s) - t0))s"
 else
     say "FAIL the install"
-    poweroff
+    e2e_finish
 fi
 
 root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
 if ! mount -o subvol=@ "$root" /mnt || ! mount /dev/vda1 /mnt/boot || ! mount -o subvol=@log "$root" /mnt/var/log; then
     say "FAIL mount the installed system ($root)"
-    poweroff
+    e2e_finish
 fi
 conf=/mnt/boot/limine/limine.conf
 entry=$(awk '/^\/simurvan$/ { f = 1; next } /^\// { f = 0 } f' "$conf")
 cmdline=$(sed -n 's/^    cmdline: //p' <<<"$entry")
 mapfile -t mods < <(sed -n 's|^    module_path: boot():/||p' <<<"$entry")
-[[ -n $cmdline && ${#mods[@]} -ge 1 ]] || { say "FAIL read the installed Limine entry: $entry"; poweroff; }
+[[ -n $cmdline && ${#mods[@]} -ge 1 ]] || { say "FAIL read the installed Limine entry: $entry"; e2e_finish; }
 
 # Limine out: its firmware entry, its files, its package.
 while read -r n; do
     efibootmgr -q -b "$n" -B
 done < <(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\} Simurvan\([[:space:]].*\)\{0,1\}$/\1/p')
 rm -rf /mnt/boot/limine /mnt/boot/EFI/simurvan /mnt/boot/simurvan /mnt/boot/EFI/BOOT
-arch-chroot /mnt pacman -Rdd --noconfirm limine >/dev/null || { say "FAIL remove the limine package"; poweroff; }
+arch-chroot /mnt pacman -Rdd --noconfirm limine >/dev/null || { say "FAIL remove the limine package"; e2e_finish; }
 # systemd-boot in, as bootctl installs it: its files, the removable copy and
 # "Linux Boot Manager" first in BootOrder.
 if ! arch-chroot /mnt bootctl install >/dev/null &&
     ! arch-chroot /mnt bootctl install --no-variables >/dev/null; then
     say "FAIL bootctl install"
-    poweroff
+    e2e_finish
 fi
 if ! efibootmgr | grep -q 'Linux Boot Manager'; then
     efibootmgr -q --create --disk /dev/vda --part 1 --loader '\EFI\systemd\systemd-bootx64.efi' --label 'Linux Boot Manager' --unicode
@@ -78,4 +80,4 @@ ln -sf ../migrate-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/mi
 sync
 umount -R /mnt
 say "INSTALL-DONE"
-poweroff
+e2e_finish

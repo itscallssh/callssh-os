@@ -5,12 +5,14 @@
 # depends on the case: every case boots its own copy-on-write layer over
 # this one disk, and gpu-e2e-prep.service reads the case at its first boot.
 set -uo pipefail
-exec > >(tee -a /dev/ttyS0) 2>&1
+# e2e_serial, e2e_fetch and e2e_finish: live-lib.sh, served in front of
+# this file.
+e2e_serial
 
 say() { printf 'GPU-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
 for f in answers gpu-guest.sh gl_renderer.py gpu-e2e.service gpu-e2e-prep.service; do
-    curl -fsS --retry 5 -o "/root/$f" "$B/$f" || { say "FAIL fetch $f"; poweroff; }
+    e2e_fetch "$B/$f" "/root/$f" || { say "FAIL fetch $f"; e2e_finish; }
 done
 chmod 600 /root/answers
 
@@ -19,13 +21,13 @@ if simurvan-install --answers /root/answers; then
     say "PASS installed in $(($(date +%s) - t0))s"
 else
     say "FAIL the install"
-    poweroff
+    e2e_finish
 fi
 
 root=$(lsblk -n -l -p -o PATH,PARTLABEL /dev/vda | awk '$2 == "Simurvan" && NF == 2 {print $1}')
 if ! mount -o subvol=@ "$root" /mnt || ! mount -o subvol=@log "$root" /mnt/var/log; then
     say "FAIL mount the installed system ($root)"
-    poweroff
+    e2e_finish
 fi
 mkdir -p /mnt/root/e2e /mnt/var/log/e2e
 # Chromium from the network (simurvan-apps-online) is the ISO install
@@ -42,4 +44,4 @@ done
 sync
 umount -R /mnt
 say "INSTALL-DONE"
-poweroff
+e2e_finish

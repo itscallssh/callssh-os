@@ -34,6 +34,11 @@ the start (default 10), whichever comes first. The ISO's own boot menu
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG [MARKER TEXT]]]
 
 QMP_TYPE_TEXT may be empty: Enter alone, again and again (Ventoy's menus).
+
+With QMP_SHOT_ACKS (a directory the guest can read, such as the test's web
+root) each E2E-SHOT also leaves a file <name> there once QEMU has written
+the picture: a guest that waits for it changes the screen (another
+console, the next program) only after the shot, never in it.
 """
 
 import hashlib
@@ -150,6 +155,7 @@ def main() -> int:
         once_marker = os.environ.get("QMP_ONCE_MARKER", "")
         once_after = float(os.environ.get("QMP_ONCE_AFTER", "10"))
         log_path = sys.argv[5] if len(sys.argv) >= 6 else None
+        acks = os.environ.get("QMP_SHOT_ACKS", "")
         while True:
             if log_path:
                 try:
@@ -176,7 +182,10 @@ def main() -> int:
                             time.sleep(0.08)
                     else:
                         name = "".join(c for c in l[len("E2E-SHOT ") :] if c.isalnum() or c in "-_")
-                        call({"execute": "screendump", "arguments": {"filename": os.path.join(out, name + ".png"), "format": "png"}})
+                        r = call({"execute": "screendump", "arguments": {"filename": os.path.join(out, name + ".png"), "format": "png"}})
+                        if acks and "return" in r:
+                            with open(os.path.join(acks, name), "w", encoding="ascii") as ack:
+                                ack.write("taken\n")
                     done_lines += 1
             if once and log_path:
                 try:

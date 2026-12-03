@@ -85,6 +85,10 @@ accel=(-accel tcg -cpu max)
 if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); else say "no /dev/kvm: this will be slow"; fi
 
 mkdir -p -- "$WORK/shots"
+# The runner says here, on the guest's web server, when it has taken a
+# screen the guest asked for (qmp_shots.py QMP_SHOT_ACKS): iso-live.sh
+# changes the screen only after that.
+mkdir -p -- "$WORK/www/shots"
 vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in $WORK/shots
     local name=$1 shooter
     local log=$WORK/$name.log sock=$WORK/qmp-$name.sock
@@ -96,7 +100,7 @@ vm() { # vm <name> <extra qemu args...>: serial log $WORK/<name>.log, screens in
     # install chose (iso-live.sh).
     local layout=de
     [[ $name == install ]] && layout=us
-    QMP_LAYOUT=$layout python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+    QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     timeout "$TIMEOUT" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \

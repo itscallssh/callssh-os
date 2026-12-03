@@ -3,7 +3,8 @@
 # helper ends when the VM goes away, also after its last frame while it
 # still waits for a marker to type on (2026-12-03: an install drew 400
 # frames before its reboot, the helper outlived QEMU and the ISO E2E job
-# hung until it was cancelled).
+# hung until it was cancelled). A screen the guest asks for is acknowledged
+# where the guest can read it (QMP_SHOT_ACKS).
 set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -80,6 +81,16 @@ check "no frame past the limit" test "$(find "$work/shots" -name 'vm-*.png' | wc
 
 run 400 0
 check "nothing to type: the helper ends at the frame limit" test $? -eq 0
+
+# A screen the guest asks for is acknowledged once it is taken, where the
+# guest reads it (iso-live.sh waits for it before it changes the screen).
+mkdir -p -- "$work/acks"
+printf 'ISO-E2E: E2E-SHOT installer-9-done\n' >"$work/serial.log"
+QMP_SHOT_ACKS=$work/acks run 30 0 "$work/serial.log" E2E-GREETER-READY secret
+check "an asked-for screen: the helper ends" test $? -eq 0
+check "the asked-for screen is saved" test -s "$work/shots/installer-9-done.png"
+check "the asked-for screen is acknowledged" grep -qx taken "$work/acks/installer-9-done"
+check "nothing else is acknowledged" test "$(find "$work/acks" -type f | wc -l)" -eq 1
 
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

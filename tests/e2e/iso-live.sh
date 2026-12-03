@@ -97,18 +97,57 @@ curl -fsS --retry 5 -o /root/guest.tar "$B/guest.tar" || { say "FAIL fetch test 
 
 # The guided installer, on the screen (ADR 0022). Each line below reaches
 # the runner through the serial log; the pauses let it act and the
-# interface redraw.
-tui() { sleep "${2:-2}"; printf '%s\n' "$1"; }
+# interface redraw. A screen asked for is waited on: the runner says when
+# it has the picture (qmp_shots.py, $B/shots/NAME), and only then may the
+# test change what is on screen. The shot is taken a moment after the
+# line, and a console switch in that moment was in the picture instead
+# (2026-12-03: installer-9-done.png showed tty3, where the repair below
+# starts, with a shell's "Terminated" left there by the Wi-Fi run).
+tui() {
+    sleep "${2:-2}"
+    printf '%s\n' "$1"
+    [[ $1 == "E2E-SHOT "* ]] || return 0
+    local name=${1#E2E-SHOT } tries
+    for ((tries = 0; tries < 60; tries++)); do
+        curl -fsS -m 2 -o /dev/null "$B/shots/$name" 2>/dev/null && return 0
+        sleep 0.5
+    done
+    say "FAIL the runner never took the screen $name"
+}
 # tty2 is the installer's alone: no login prompt may be started on it when
 # the console switches there (it would hang up the installer's terminal).
 systemctl mask --runtime --now getty@tty2.service autovt@tty2.service >/dev/null 2>&1 || true
-# The installer on tty2; what it prints on stderr, and how it ended, in FILE.
-on_tty2() { # on_tty2 FILE ARGS...: the installer on tty2, in the background
-    local log=$1
-    shift
+# The installer on a console of its own, in the background: what it prints
+# on stderr, how it ended, and anything its shell says go to FILE. Its
+# shell's stderr is the console, and a shell whose program is killed says
+# so there ("Terminated env TERM=linux ..."), on a screen a later shot may
+# show; so the shell's stderr is FILE from its first command on.
+on_vt() { # on_vt N FILE ARGS...
+    local vt=$1 log=$2
+    shift 2
     # shellcheck disable=SC2016  # expanded by the inner bash
-    TERM=linux openvt -c 2 -s -- /bin/bash -c \
-        'env TERM=linux /usr/local/bin/simurvan-installer "$@" 2>"$0"; echo "installer exit status $?" >>"$0"' "$log" "$@" &
+    TERM=linux openvt -c "$vt" -s -- /bin/bash -c \
+        'exec 2>"$0"; env TERM=linux /usr/local/bin/simurvan-installer "$@"; echo "installer exit status $?" >&2' "$log" "$@" &
+}
+on_tty2() { on_vt 2 "$@"; }
+# Ends the installer on tty N (if it still runs) and waits until nothing is
+# left on that console, its shell included, then clears it: what a run
+# leaves there is never on screen when the console is shown again.
+# (openvt -s gives the program a session with the console as its terminal,
+# and no getty runs on these consoles, so the console's processes are the
+# installer's.)
+stop_vt() { # stop_vt N
+    local tty=tty$1 tries
+    pkill -t "$tty" -f '^/usr/local/bin/simurvan-installer' 2>/dev/null || true
+    for ((tries = 0; tries < 40; tries++)); do
+        pgrep -t "$tty" >/dev/null || break
+        sleep 0.5
+    done
+    if pgrep -t "$tty" >/dev/null; then
+        say "FAIL still running on $tty: $(pgrep -a -t "$tty" | tr '\n' ' ')"
+        pkill -KILL -t "$tty" 2>/dev/null || true
+    fi
+    printf '\033[H\033[2J' >"/dev/$tty"
 }
 # Why the installer stopped: its stderr and the kernel's last words.
 tui_postmortem() {
@@ -147,7 +186,7 @@ tui "E2E-SHOT installer-6-look-again" 3
 # the next run (the installer discards keys typed before it starts).
 tui "E2E-KEYS {esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}{esc}" 2
 sleep 3
-pkill -f '^/usr/local/bin/simurvan-installer' 2>/dev/null || true
+stop_vt 2
 chvt 1
 if [[ -z $(lsblk -no PTTYPE /dev/vda 2>/dev/null | tr -d '[:space:]') ]]; then
     say "PASS the guided installer wrote nothing to /dev/vda before the typed confirmation"
@@ -206,9 +245,7 @@ if [[ -n $ap ]] && iwctl device "$ap" set-property Mode ap && sleep 2 &&
         iwctl station "$sta" show >/dev/null 2>&1 && break
         sleep 1
     done
-    # shellcheck disable=SC2016  # expanded by the inner bash
-    TERM=linux openvt -c 3 -s -- /bin/bash -c \
-        'env TERM=linux /usr/local/bin/simurvan-installer --no-reboot 2>/root/tui-w.err; echo "installer exit status $?" >>/root/tui-w.err' &
+    on_vt 3 /root/tui-w.err --no-reboot
     tui "E2E-KEYS w" 8
     tui "E2E-SHOT installer-15-wifi" 8
     tui "E2E-KEYS {ret}" 2
@@ -224,7 +261,7 @@ if [[ -n $ap ]] && iwctl device "$ap" set-property Mode ap && sleep 2 &&
     fi
     tui "E2E-KEYS {esc}" 2
     tui "E2E-KEYS {esc}" 3
-    pkill -f '^/usr/local/bin/simurvan-installer --no-reboot' 2>/dev/null || true
+    stop_vt 3
     chvt 2
 else
     say "FAIL setting up the simulated Wi-Fi: $(iw dev 2>&1 | tr -s ' ' | tr '\n' ' ' | cut -c1-300)"
@@ -402,9 +439,7 @@ fi
 # machine, the end of this live run), so the repair runs on tty3.
 rm -f /run/simurvan/repair.log
 systemctl mask --runtime --now getty@tty3.service autovt@tty3.service >/dev/null 2>&1 || true
-# shellcheck disable=SC2016  # expanded by the inner bash
-TERM=linux openvt -c 3 -s -- /bin/bash -c \
-    'env TERM=linux /usr/local/bin/simurvan-installer --no-reboot 2>/root/tui-r.err; echo "installer exit status $?" >>/root/tui-r.err' &
+on_vt 3 /root/tui-r.err --no-reboot
 tui "E2E-KEYS r" 8
 tui "E2E-SHOT installer-11-repair-found" 3
 tui "E2E-KEYS {ret}" 2
@@ -439,9 +474,9 @@ if ! findmnt /mnt >/dev/null && ! repairing; then
     say "PASS repair let the system go again (nothing mounted at /mnt)"
 else
     say "FAIL after repair: $(findmnt -R /mnt 2>&1 | tr '\n' ' ') $(pgrep -af simurvan-installer)"
-    pkill -f '^/usr/local/bin/simurvan-installer --no-reboot' 2>/dev/null || true
-    umount -R /mnt 2>/dev/null || true
 fi
+stop_vt 3
+umount -R /mnt 2>/dev/null || true
 # Back to the guided installer's Done on tty2.
 chvt 2
 

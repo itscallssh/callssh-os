@@ -4,25 +4,53 @@
 # /usr/share/simurvan/shell/greeter.qml. When that cannot run (no usable
 # GPU, a broken update), the VT goes to greetd's text greeter, so a login
 # is always possible; the next time the graphical one is tried again.
+#
+# A greeter that runs but shows nothing (VMware's GPU, ADR 0036) is the
+# same failure: when its layer is not on the screen within
+# SIMURVAN_GREETER_WAIT seconds (20), Hyprland is stopped and the text login
+# takes the VT. The next start tries once more with the clients drawing in
+# software (/usr/share/simurvan/bin/client-env); when that draws, it is
+# kept for this GPU, in /var/lib/simurvan/greeter, until the GPU changes.
+# Every word of it, Hyprland's and Quickshell's output too, goes to the
+# journal: journalctl -t simurvan-greeter -t simurvan-greeter-hyprland
+# -t simurvan-greeter-qs.
 set -u
 
 GREETER_HYPR=${SIMURVAN_GREETER_HYPR:-/usr/share/simurvan/greeter/hyprland.lua}
 SESSION=${SIMURVAN_SESSION:-/usr/share/simurvan/bin/session}
 SYS=${SIMURVAN_SYS:-/sys}
+LIB=${SIMURVAN_GREETER_LIB:-/var/lib/simurvan/greeter}
+WAIT=${SIMURVAN_GREETER_WAIT:-20}
+JOURNAL=${SIMURVAN_JOURNAL:-systemd-cat}
+CLIENT_ENV=${SIMURVAN_CLIENT_ENV_CMD:-/usr/share/simurvan/bin/client-env}
 run=${XDG_RUNTIME_DIR:-/tmp}/simurvan-greeter
 mkdir -p -- "$run"
-rm -f -- "$run/failed"
+rm -f -- "$run/failed" "$run/instance"
 export SIMURVAN_GREETER_STATE=$run
+# The user `greeter` has no home of its own (greetd starts it in /): Qt,
+# Mesa and fontconfig keep their caches in one under the runtime
+# directory, new at every boot.
+export HOME=$run/home
+export XDG_CACHE_HOME=$HOME/.cache
+mkdir -p -- "$XDG_CACHE_HOME"
+
+journal_ok() { command -v "$JOURNAL" >/dev/null 2>&1; }
+note() { # note TEXT [PRIORITY]: to the journal (simurvan-greeter) and to stderr
+    printf 'simurvan: %s\n' "$1" >&2
+    if journal_ok; then
+        printf '%s\n' "$1" | "$JOURNAL" -t simurvan-greeter -p "${2:-warning}" 2>/dev/null || true
+    fi
+}
 
 text_login() {
-    printf 'simurvan: the graphical login could not start (%s); text login\n' "$1" >&2
+    note "the graphical login could not start ($1); text login"
     exec agreety --cmd "$SESSION"
 }
 
-# VMware's GPU (vmwgfx) shows Quickshell's window black under Hyprland
-# (Hyprland #16175, aquamarine #360): Qt and GTK draw in software there.
-# The machine layer (/etc/simurvan/env.lua) says the same to Hyprland; this
-# covers a machine where `simurvan machine detect` has not run yet.
+# VMware's GPU (vmwgfx): Hyprland cannot show what GPU clients draw there
+# (Hyprland #16175, aquamarine #360). The machine layer
+# (/etc/simurvan/client.env) says so to every client; this covers a machine
+# where `simurvan machine detect` has not run yet.
 vmwgfx() {
     local d
     for d in "$SYS"/class/drm/card*/device/driver; do
@@ -30,19 +58,107 @@ vmwgfx() {
     done
     return 1
 }
-if vmwgfx; then
-    export QT_QUICK_BACKEND=software GSK_RENDERER=cairo
-fi
+
+remember() { # remember NAME TEXT: $LIB/NAME holds TEXT
+    mkdir -p -- "$LIB" 2>/dev/null
+    printf '%s\n' "$2" >"$LIB/$1" 2>/dev/null || note "cannot write $LIB/$1"
+}
 
 if ! command -v Hyprland >/dev/null || ! command -v qs >/dev/null; then
     text_login "Hyprland or quickshell is missing"
 fi
 
-Hyprland --config "$GREETER_HYPR" >"$run/hyprland.log" 2>&1
+# This machine's GPUs as one line: the key of what is remembered. A disk
+# moved to another machine, or a new GPU, starts over.
+gpu=$("$CLIENT_ENV" --gpu 2>/dev/null || echo unknown)
+kept=$(cat -- "$LIB/software" 2>/dev/null)
+last=$(cat -- "$LIB/drew-nothing" 2>/dev/null)
+if [[ -n $kept && $kept != "$gpu" ]]; then
+    note "the GPU changed (was: $kept; now: $gpu): the login screen draws with it again"
+    rm -f -- "$LIB/software"
+    kept=
+fi
+[[ -n $last && $last != "$gpu" ]] && rm -f -- "$LIB/drew-nothing" && last=
+software=0 retry=0
+vmwgfx && software=1
+if [[ -n $kept ]]; then
+    software=1
+elif [[ -n $last ]]; then
+    software=1 retry=1
+    note "the graphical login drew nothing at its last start (GPU: $gpu); trying once more with software rendering"
+fi
+# Read by client-env, which the greeter's Hyprland puts in front of qs:
+# only the greeter draws in software, never Hyprland itself.
+((software)) && export SIMURVAN_CLIENT_SOFTWARE=1
+
+if journal_ok; then
+    "$JOURNAL" -t simurvan-greeter-hyprland -- Hyprland --config "$GREETER_HYPR" &
+else
+    Hyprland --config "$GREETER_HYPR" >"$run/hyprland.log" 2>&1 &
+fi
+hypr=$!
+
+# On the screen: the greeter's layer (namespace simurvan-greeter, set by
+# shell/greeter/Greeter.qml) is in the greeter's Hyprland, whose instance
+# greeter/hyprland.lua writes down when it starts.
+drawn() {
+    local sig
+    sig=$(cat -- "$run/instance" 2>/dev/null)
+    [[ -n $sig ]] || return 1
+    {
+        HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl -j layers
+        HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl -j clients
+    } 2>/dev/null | grep -qE '"(namespace|class)": *"simurvan-greeter"'
+}
+
+shown=0
+started=$SECONDS
+end=$((SECONDS + WAIT))
+while kill -0 "$hypr" 2>/dev/null; do
+    if drawn; then
+        shown=1
+        break
+    fi
+    ((SECONDS >= end)) && break
+    sleep 0.5
+done
+
+if ((shown)); then
+    note "the login screen is on the screen ($((SECONDS - started)) s after Hyprland started)" info
+    if ((retry)); then
+        remember software "$gpu"
+        rm -f -- "$LIB/drew-nothing"
+        note "the graphical login drew with software rendering; kept for this GPU ($gpu)"
+    elif ((!software)); then
+        rm -f -- "$LIB/drew-nothing"
+    fi
+elif kill -0 "$hypr" 2>/dev/null; then
+    note "the graphical login drew nothing (GPU: $gpu)"
+    if ((retry)); then
+        # Not in software either: keep software (it is the safer try)
+        # and say so; the text login is there every time.
+        remember software "$gpu"
+        rm -f -- "$LIB/drew-nothing"
+    elif ((!software)); then
+        remember drew-nothing "$gpu"
+    fi
+    kill -TERM "$hypr" 2>/dev/null
+    for _ in $(seq 1 10); do
+        kill -0 "$hypr" 2>/dev/null || break
+        sleep 0.5
+    done
+    kill -KILL "$hypr" 2>/dev/null
+    wait "$hypr" 2>/dev/null
+    text_login "nothing was drawn"
+fi
+
+wait "$hypr"
 rc=$?
 # greeter/hyprland.lua writes "failed" when quickshell itself ended badly.
 if [[ -e $run/failed ]]; then
     text_login "the greeter exited with $(cat -- "$run/failed")"
 fi
 ((rc == 0)) || text_login "Hyprland exited with $rc"
+# Ended well without ever being on the screen: no one logged in through it.
+((shown)) || text_login "the greeter ended before it was on the screen"
 exit 0

@@ -1,0 +1,15 @@
+[Unit]
+Description=simurvan drawing end-to-end test (ADR 0036)
+After=local-fs.target simurvan-machine.service simurvan-firstboot.service
+ConditionPathExists=!/var/log/e2e/finished
+
+[Service]
+Type=oneshot
+ExecStart=/root/e2e/gpu-guest.sh
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

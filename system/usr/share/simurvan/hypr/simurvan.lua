@@ -19,7 +19,10 @@
 -- To change something, open ~/.config/simurvan/<section>.lua.
 
 -- Shared between the sections (and your files): simurvan.apps,
--- simurvan.monitors.
-simurvan = { apps = {}, monitors = {} }
+-- simurvan.monitors, and simurvan.client: put in front of a command, it
+-- runs that app with this machine's client environment (ADR 0036; for
+-- example software rendering on VMware's GPU), which Hyprland itself must
+-- not have.
+simurvan = { apps = {}, monitors = {}, client = "/usr/share/simurvan/bin/client-env " }
 
 require("/usr/share/simurvan/hypr/layers").load_all()

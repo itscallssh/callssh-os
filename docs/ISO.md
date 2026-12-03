@@ -84,6 +84,23 @@ the installer printed (its last screen names the step that stopped).
   island, palette) arrives in phase 3.
 - VirtualBox without 3D acceleration may not start Hyprland.
 
+## Virtual machines
+
+- **QEMU, virt-manager, GNOME Boxes:** virtio-gpu, best with 3D (above).
+- **VMware Workstation, Fusion, ESXi (`vmwgfx`):** Hyprland cannot show
+  what apps draw with VMware's GPU (Hyprland #16175, aquamarine #360), so
+  on vmwgfx Simurvan has every app it starts draw in software (ADR 0036):
+  `/etc/simurvan/client.env` lists the variables, and
+  `/etc/simurvan/machine.txt` says `quirk vmwgfx`. It works, but the
+  desktop is slower than with GPU drawing; give the VM 2 or more CPUs. An
+  app you start from your own key needs `simurvan.client` in front of it
+  (see `keys.lua`) to draw the same way.
+- **Any VM or GPU:** if the login screen stays black, Simurvan gives you the
+  text login on the same screen after 20 s, and the next start tries
+  software rendering. `simurvan doctor` (check `graphics`) and
+  `journalctl -t simurvan-greeter -t simurvan-shell-watch` say what
+  happened.
+
 ## Simurvan's own installer (ADR 0022)
 
 The ISO starts `simurvan-install` on tty1: it checks the network against the

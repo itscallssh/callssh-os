@@ -75,3 +75,24 @@ apt install qemu-system-x86 qemu-utils ovmf libarchive-tools python3
 python3 tests/e2e/make_packages.py --no-qs /tmp/pool
 tests/e2e/iso-x86_64.sh out/simurvan-*.iso /tmp/pool /tmp/iso-e2e
 ```
+
+## `gpu-x86_64.sh`: how the login screen and the desktop draw (ADR 0036)
+
+Installs unattended from the ISO (`gpu-live.sh`), then boots the installed
+disk and runs `gpu-guest.sh`. CI runs both cases as the job `gpu`, next to
+the other jobs.
+
+| case | What is proven |
+|---|---|
+| `vmware` | on `-device vmware-svga`: vmwgfx is bound; `machine.txt` names the quirk; `client.env` holds the software set, `env.lua` does not; the greeter's layer is on the screen and its screenshot passes `check_greeter.py`; the greeter's `qs`, the shell, and Nautilus (opened with Super+E, then through D-Bus activation) draw in software; neither Hyprland does; systemd's user manager has the set; doctor reports it |
+| `watchdog` | boot 1: the greeter shows nothing (test-only file): text login on tty1 and the journal line naming the GPU within 30 s of greetd; the retry is remembered; doctor. Boot 2: the greeter is retried in software, draws (pixels judged), is kept for the GPU; after the login the shell shows nothing: shell-watch says so, restarts it in software with a notification, then says software drew nothing either; doctor |
+
+QEMU's VMware SVGA has no 3D, so it does not reproduce VMware Workstation's
+dmabuf path; it proves detection, where the environment goes and a drawn
+screen.
+
+```sh
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e vmware
+tests/e2e/gpu-x86_64.sh out/simurvan-*.iso /tmp/gpu-e2e watchdog
+```
+

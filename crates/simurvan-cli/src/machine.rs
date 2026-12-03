@@ -204,11 +204,47 @@ pub fn gpus(sys: &Path) -> Vec<Gpu> {
     out
 }
 
-/// `VMware`'s virtual GPU: Quickshell's window stays black under Hyprland
-/// there (Hyprland #16175, aquamarine #360); Qt and GTK draw in software
-/// and the cursor is drawn by Hyprland.
+/// `VMware`'s virtual GPU: Hyprland cannot show what GPU clients draw there
+/// (Hyprland #16175, aquamarine #360), so its clients draw in software
+/// ([`CLIENT_SOFTWARE`]) and Hyprland draws the cursor (ADR 0036).
 pub fn needs_software(gpus: &[Gpu]) -> bool {
     gpus.iter().any(|g| g.driver == "vmwgfx")
+}
+
+/// The environment that makes Hyprland's clients draw in software: Mesa's
+/// GL (and so Qt's and GTK's EGL), Qt Quick and GTK 4. For clients only,
+/// never for Hyprland itself: Hyprland given `LIBGL_ALWAYS_SOFTWARE` has no
+/// renderer left (aquamarine #360). The same set is in
+/// /usr/share/simurvan/bin/client-env, for a start forced into software
+/// rendering by the login screen's watchdog (ADR 0036).
+pub const CLIENT_SOFTWARE: [(&str, &str); 3] = [
+    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("QT_QUICK_BACKEND", "software"),
+    ("GSK_RENDERER", "cairo"),
+];
+
+/// `/etc/simurvan/client.env`: the environment Hyprland's clients get on
+/// this machine (the login screen, the shell, the apps the keys open, and
+/// through systemd and D-Bus the apps they start), never Hyprland itself.
+/// `KEY=value` lines; read by /usr/share/simurvan/bin/client-env.
+pub fn client_env(gpus: &[Gpu]) -> String {
+    let mut s = format!(
+        "{MARKER_TXT} at install and at every boot (ADR 0036).\n\
+         # Machine layer: environment for Hyprland's clients, never for Hyprland\n\
+         # itself. Remove the first line to keep this file as yours.\n"
+    );
+    if needs_software(gpus) {
+        s.push_str(
+            "# VMware's GPU (vmwgfx): Hyprland cannot show what GPU clients draw\n\
+             # (Hyprland #16175, aquamarine #360); they draw in software.\n",
+        );
+        for (k, v) in CLIENT_SOFTWARE {
+            let _ = writeln!(s, "{k}={v}");
+        }
+    } else {
+        s.push_str("# Nothing needed.\n");
+    }
+    s
 }
 
 /// `/etc/simurvan/monitors.lua`: one rule per screen whose size is known.
@@ -250,7 +286,8 @@ pub fn monitors_lua(screens: &[Screen]) -> String {
     s
 }
 
-/// `/etc/simurvan/env.lua`: GPU fallbacks.
+/// `/etc/simurvan/env.lua`: GPU fallbacks for Hyprland itself. What its
+/// clients need is in [`client_env`]: a line here would reach Hyprland too.
 pub fn env_lua(gpus: &[Gpu]) -> String {
     let mut s = format!(
         "{MARKER} at install and at every boot (ADR 0028).\n\
@@ -259,10 +296,8 @@ pub fn env_lua(gpus: &[Gpu]) -> String {
     );
     if needs_software(gpus) {
         s.push_str(
-            "-- VMware's GPU (vmwgfx): Qt and GTK draw in software and Hyprland draws\n\
-             -- the cursor (Hyprland #16175, aquamarine #360).\n\
-             hl.env(\"QT_QUICK_BACKEND\", \"software\")\n\
-             hl.env(\"GSK_RENDERER\", \"cairo\")\n\
+            "-- VMware's GPU (vmwgfx): Hyprland draws the cursor. Its clients draw\n\
+             -- in software through /etc/simurvan/client.env (ADR 0036).\n\
              hl.config({ cursor = { no_hardware_cursors = true } })\n",
         );
     } else {
@@ -308,7 +343,7 @@ pub fn machine_txt(screens: &[Screen], gpus: &[Gpu]) -> String {
         );
     }
     if needs_software(gpus) {
-        s.push_str("quirk\tvmwgfx: software rendering for Qt and GTK, no hardware cursor\n");
+        s.push_str("quirk\tvmwgfx: clients draw in software (client.env), no hardware cursor\n");
     }
     for c in compute(gpus) {
         let _ = writeln!(s, "compute\t{c}");
@@ -360,9 +395,10 @@ pub fn detect(root: &Path) -> ExitCode {
     let sys = root.join("sys");
     let etc = root.join("etc/simurvan");
     let (sc, gp) = (screens(&sys), gpus(&sys));
-    let files: [(&str, String); 3] = [
+    let files: [(&str, String); 4] = [
         ("monitors.lua", monitors_lua(&sc)),
         ("env.lua", env_lua(&gp)),
+        ("client.env", client_env(&gp)),
         ("machine.txt", machine_txt(&sc, &gp)),
     ];
     for (name, text) in files {
@@ -671,7 +707,14 @@ mod tests {
         );
         assert!(!lua.contains("HDMI-A-1"));
         let env = std::fs::read_to_string(t.path().join("etc/simurvan/env.lua")).unwrap();
-        assert!(env.contains("Nothing needed") && !env.contains("QT_QUICK_BACKEND"));
+        assert!(env.contains("Nothing needed") && !env.contains("no_hardware_cursors"));
+        let client = std::fs::read_to_string(t.path().join("etc/simurvan/client.env")).unwrap();
+        assert!(
+            client.contains("# Nothing needed.") && !client.contains('='),
+            "{client}"
+        );
+        let txt0 = std::fs::read_to_string(t.path().join("etc/simurvan/machine.txt")).unwrap();
+        assert!(!txt0.contains("quirk"), "{txt0}");
         let txt = std::fs::read_to_string(t.path().join("etc/simurvan/machine.txt")).unwrap();
         assert!(txt.contains("gpu\tcard1\ti915\t0x8086"), "{txt}");
         assert!(
@@ -692,9 +735,28 @@ mod tests {
         );
         assert_eq!(detect(t.path()), ExitCode::SUCCESS);
         let env = std::fs::read_to_string(t.path().join("etc/simurvan/env.lua")).unwrap();
-        assert!(env.contains("hl.env(\"QT_QUICK_BACKEND\", \"software\")"));
-        assert!(env.contains("hl.env(\"GSK_RENDERER\", \"cairo\")"));
         assert!(env.contains("no_hardware_cursors = true"));
+        // Hyprland itself never draws in software: with
+        // LIBGL_ALWAYS_SOFTWARE it has no renderer (aquamarine #360).
+        for (k, _) in CLIENT_SOFTWARE {
+            assert!(!env.contains(&format!("hl.env(\"{k}\"")), "{env}");
+        }
+        let client = std::fs::read_to_string(t.path().join("etc/simurvan/client.env")).unwrap();
+        assert!(client.starts_with(MARKER_TXT), "{client}");
+        let lines: Vec<&str> = client.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            [
+                "LIBGL_ALWAYS_SOFTWARE=1",
+                "QT_QUICK_BACKEND=software",
+                "GSK_RENDERER=cairo"
+            ]
+        );
+        let txt = std::fs::read_to_string(t.path().join("etc/simurvan/machine.txt")).unwrap();
+        assert!(
+            txt.contains("quirk\tvmwgfx: clients draw in software"),
+            "{txt}"
+        );
         let lua = std::fs::read_to_string(t.path().join("etc/simurvan/monitors.lua")).unwrap();
         assert!(
             lua.contains("Virtual-1: 1280x800 px, size unknown") && !lua.contains("hl.monitor(")
@@ -719,6 +781,19 @@ mod tests {
                 .unwrap()
                 .contains("Machine layer")
         );
+    }
+
+    #[test]
+    fn a_forced_start_and_detect_use_the_same_client_set() {
+        // bin/client-env carries the same set for a start the watchdog
+        // forced into software rendering (ADR 0036).
+        let script = include_str!("../../../system/usr/share/simurvan/bin/client-env");
+        for (k, v) in CLIENT_SOFTWARE {
+            assert!(
+                script.contains(&format!("{k}={v}")),
+                "client-env lacks {k}={v}"
+            );
+        }
     }
 
     #[test]

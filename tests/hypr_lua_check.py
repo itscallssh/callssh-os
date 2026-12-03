@@ -173,6 +173,8 @@ end
 for _, p in ipairs(prints) do io.write("PRINT " .. p .. "\n") end
 local b = chords[("SUPER + B"):upper():gsub("%s+", "")]
 io.write("BIND SUPER+B " .. tostring(b) .. "\n")
+local e = chords[("SUPER + E"):upper():gsub("%s+", "")]
+io.write("BIND SUPER+E " .. tostring(e) .. "\n")
 
 local n = 0 for _ in pairs(chords) do n = n + 1 end
 if #errors > 0 then
@@ -266,8 +268,12 @@ def main():
         if any(l.startswith("PRINT ") for l in out):
             print("error: a fresh install printed: " + "; ".join(l for l in out if l.startswith("PRINT ")), file=sys.stderr)
             return 1
-        if "BIND SUPER+B /usr/share/simurvan/bin/open-app chromium" not in out:
-            print("error: SUPER+B does not open the apps section's browser", file=sys.stderr)
+        if "BIND SUPER+B /usr/share/simurvan/bin/client-env /usr/share/simurvan/bin/open-app chromium" not in out:
+            print("error: SUPER+B does not open the apps section's browser through client-env", file=sys.stderr)
+            return 1
+        # ADR 0036: apps start with the machine's client environment.
+        if "BIND SUPER+E /usr/share/simurvan/bin/client-env nautilus --new-window" not in out:
+            print("error: SUPER+E does not open Nautilus through client-env", file=sys.stderr)
             return 1
 
         # 2. The user's own files: a later layer wins (apps before keys), a
@@ -296,7 +302,7 @@ def main():
         if len(printed) != 2:
             print(f"error: only the two broken files should print: {printed}", file=sys.stderr)
             return 1
-        if "BIND SUPER+B /usr/share/simurvan/bin/open-app firefox" not in out:
+        if "BIND SUPER+B /usr/share/simurvan/bin/client-env /usr/share/simurvan/bin/open-app firefox" not in out:
             print("error: the user's apps.lua did not win over the system's", file=sys.stderr)
             return 1
         print("ok: layers load system, machine, user in order; later wins; missing silent; broken printed")
@@ -349,10 +355,15 @@ def make_machine_layer(tmp, root, simurvan):
         with open(os.path.join(conn, "edid"), "wb") as f:
             f.write(edid)
         subprocess.run([simurvan, "machine", "detect", "--root", root], check=True, capture_output=True)
-        for name, needle in (("monitors.lua", 'output = "eDP-1"'), ("env.lua", "QT_QUICK_BACKEND")):
+        for name, needle in (("monitors.lua", 'output = "eDP-1"'), ("env.lua", "no_hardware_cursors"),
+                             ("client.env", "LIBGL_ALWAYS_SOFTWARE=1")):
             with open(os.path.join(etc, name), encoding="utf-8") as f:
                 if needle not in f.read():
                     raise SystemExit(f"error: machine detect wrote no {needle} in {name}")
+        # Hyprland itself never draws in software (ADR 0036).
+        with open(os.path.join(etc, "env.lua"), encoding="utf-8") as f:
+            if "LIBGL_ALWAYS_SOFTWARE" in f.read():
+                raise SystemExit("error: env.lua (Hyprland's own environment) sets LIBGL_ALWAYS_SOFTWARE")
     else:
         print("note: no simurvan binary; the machine layer has only keyboard.lua", file=sys.stderr)
     return {n[:-4] for n in os.listdir(etc) if n.endswith(".lua")}

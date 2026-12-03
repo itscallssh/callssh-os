@@ -19,12 +19,26 @@ import qs.panels
 // Keyboard entry points are IPC calls bound in Hyprland:
 //   qs -p /usr/share/simurvan/shell ipc call shell toggle wifi
 ShellRoot {
+    id: shellRoot
+
+    // Tests only (ADR 0036): with this file the shell runs and shows no
+    // island and no rail, as on a GPU whose buffers Hyprland cannot show;
+    // /usr/share/simurvan/bin/shell-watch must then say so and restart it.
+    // Nothing creates it outside the ISO E2E test.
+    property bool drawNothing: false
+    FileView {
+        path: "/etc/simurvan/e2e/shell-draws-nothing"
+        blockLoading: true
+        printErrors: false
+        onLoaded: shellRoot.drawNothing = true
+    }
+
     Variants {
-        model: Quickshell.screens
+        model: shellRoot.drawNothing ? [] : Quickshell.screens
         Island {}
     }
     Variants {
-        model: Quickshell.screens
+        model: shellRoot.drawNothing ? [] : Quickshell.screens
         Rail {}
     }
     Variants {

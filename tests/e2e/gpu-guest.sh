@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2016,SC2329  # `A && pass || fail` is intended: pass never fails; checks are run through wait_for
+# End-to-end test of how the login screen and the desktop draw (ADR 0036),
+# started at every boot by gpu-e2e.service. State lives in /var/log/e2e
+# (@log); the case (vmware or watchdog) in /var/log/e2e/mode. Prints
+# "E2E: PASS|FAIL <name>", then "E2E-STAGE-DONE <n>" or "E2E-RESULT
+# PASS|FAIL". The runner (gpu-x86_64.sh) takes the screens asked for with
+# "E2E-SHOT <name>" and judges their pixels; it types the password after
+# "E2E-GREETER-READY" and keys after "E2E-KEYS".
+#
+#   vmware 1    on QEMU's VMware SVGA: vmwgfx bound; machine.txt names the
+#               quirk; client.env holds the software set and env.lua (for
+#               Hyprland) does not; the greeter's layer is on the screen,
+#               its qs in software, its Hyprland not; its output in the
+#               journal; the password logs in; the shell is up, in
+#               software, Hyprland not; systemd's user manager has the set;
+#               Super+E opens Nautilus in software; so does D-Bus
+#               activation; doctor says the apps draw in software
+#   watchdog 1  the greeter runs and shows nothing (test-only file): the
+#               text login on tty1 and the journal line naming the GPU
+#               within 30 s of greetd's start; the retry is remembered for
+#               this GPU; doctor says so
+#   watchdog 2  the greeter tried again in software, drew, and kept it for
+#               this GPU; doctor says so. After the login the shell shows
+#               nothing (test-only file): shell-watch says so and restarts
+#               it in software with a notification naming the GPU; then
+#               says that software drew nothing either; doctor says so
+#
+# Never run this on a real machine.
+
+set -uo pipefail
+
+STATE=/var/log/e2e
+mkdir -p "$STATE"
+FAILS=0
+B=http://10.0.2.2:8000
+SHELL_DIR=/usr/share/simurvan/shell
+
+say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; }
+pass() { say "PASS $1"; }
+fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-3000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
+finish() {
+    {
+        echo "--- journal: greeter, session, watchdogs"
+        journalctl -b --no-pager -t simurvan-greeter -t simurvan-greeter-qs -t simurvan-shell-watch -t simurvan-shell 2>&1 | tail -n 120
+        journalctl -b --no-pager -t simurvan-greeter-hyprland 2>&1 | tail -n 60
+        journalctl -b --no-pager -t simurvan-session 2>&1 | tail -n 60
+    } >>"$STATE/log"
+    if [[ -s $STATE/failed ]] || ((FAILS)); then say "E2E-RESULT FAIL"; else say "E2E-RESULT PASS"; fi
+    touch "$STATE/finished"
+    sync
+    systemctl poweroff
+    exit 0
+}
+next() { # next STAGE: the next boot runs STAGE
+    echo "$1" >"$STATE/stage"
+    sync
+    say "E2E-STAGE-DONE $(cat "$STATE/stage.now")"
+    systemctl reboot
+    exit 0
+}
+wait_for() { # wait_for SECONDS CMD...: true once CMD is
+    local end=$((SECONDS + $1))
+    shift
+    while ((SECONDS < end)); do
+        "$@" && return 0
+        sleep 1
+    done
+    "$@"
+}
+shot() { # shot NAME: the runner takes the screen; wait until it has
+    say "E2E-SHOT $1"
+    for _ in $(seq 1 60); do
+        curl -fsS -m 2 -o /dev/null "$B/shots/$1" 2>/dev/null && return 0
+        sleep 0.5
+    done
+    fail "screen $1" "the runner did not take it within 30 s"
+}
+
+environ() { tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null; }
+has_env() { environ "$1" | grep -qx -- "$2"; }
+lacks_env() { ! environ "$1" | grep -q -- "^$2="; }
+SOFT=(LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo)
+in_software() { # in_software PID: has the whole client software set
+    local v
+    for v in "${SOFT[@]}"; do has_env "$1" "$v" || return 1; done
+}
+not_in_software() { # not_in_software PID: none of it
+    local v
+    for v in "${SOFT[@]}"; do lacks_env "$1" "${v%%=*}" || return 1; done
+}
+
+gid=$(id -u greeter)
+grun=/run/user/$gid
+uid=$(id -u saman)
+urun=/run/user/$uid
+greeter_hypr() { pgrep -u greeter -x Hyprland | head -n1; }
+greeter_qs() { pgrep -u greeter -x -f "qs -p $SHELL_DIR/greeter.qml" | head -n1; }
+user_hypr() { pgrep -u saman -x Hyprland | head -n1; }
+user_qs() { pgrep -u saman -x -f "qs -p $SHELL_DIR" | head -n1; }
+greeter_layers() {
+    local sig
+    sig=$(cat "$grun/simurvan-greeter/instance" 2>/dev/null) || return 1
+    runuser -u greeter -- env XDG_RUNTIME_DIR="$grun" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl -j layers 2>/dev/null
+}
+greeter_drawn() { greeter_layers | grep -qE '"namespace": *"simurvan-greeter"'; }
+U() { # U CMD...: as saman in the session
+    local sig
+    sig=$(find "$urun/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2)
+    runuser -u saman -- env XDG_RUNTIME_DIR="$urun" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$urun/bus" HOME=/home/saman "$@"
+}
+shell_drawn() {
+    local l
+    l=$(U hyprctl -j layers 2>/dev/null)
+    grep -qE '"namespace": *"simurvan-island"' <<<"$l" && grep -qE '"namespace": *"simurvan-rail"' <<<"$l"
+}
+logged_in() { [[ -n $(user_hypr) && -n $(user_qs) ]]; }
+nautilus_pid() { U hyprctl -j clients 2>/dev/null | jq -r '.[] | select(.class == "org.gnome.Nautilus") | .pid' | head -n1; }
+nautilus_up() { [[ -n $(nautilus_pid) ]]; }
+jline() { # jline TAG REGEX: the journal's line of this boot
+    journalctl -b --no-pager -o cat -t "$1" 2>/dev/null | grep -E -- "$2" | head -n1
+}
+gpu_line() { /usr/share/simurvan/bin/client-env --gpu; }
+doctor_graphics() { "$@" simurvan doctor 2>&1 | grep -A1 -E '^\[(.ok.|warn|FAIL)\] graphics '; }
+
+mode=$(cat "$STATE/mode")
+stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
+echo "$stage" >"$STATE/stage.now"
+say "$mode, stage $stage; GPU: $(gpu_line)"
+
+# ------------------------------------------------------------- vmware 1
+if [[ $mode == vmware ]]; then
+    drivers=$(for d in /sys/class/drm/card*/device/driver; do readlink -f "$d"; done 2>/dev/null | xargs -r -n1 basename | sort -u | tr '\n' ' ')
+    if [[ $drivers == *vmwgfx* ]]; then
+        pass "QEMU's VMware SVGA is driven by vmwgfx (GPU: $(gpu_line))"
+    else
+        fail "vmwgfx bound" "drivers: $drivers; $(journalctl -k -b --no-pager 2>&1 | grep -iE 'vmwgfx|svga|drm' | tail -n 20)"
+    fi
+    journalctl -k -b --no-pager 2>&1 | grep -iE 'vmwgfx' >>"$STATE/log"
+    grep -qP '^quirk\tvmwgfx: clients draw in software' /etc/simurvan/machine.txt &&
+        pass "machine.txt names the quirk: $(grep '^quirk' /etc/simurvan/machine.txt | tr '\t' ' ')" ||
+        fail "machine.txt quirk" "$(cat /etc/simurvan/machine.txt)"
+    [[ $(grep -v '^#' /etc/simurvan/client.env | tr '\n' ' ') == "LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software GSK_RENDERER=cairo " ]] &&
+        pass "client.env: the clients' software set" || fail "client.env" "$(cat /etc/simurvan/client.env)"
+    grep -q no_hardware_cursors /etc/simurvan/env.lua && ! grep -qE 'LIBGL|QT_QUICK_BACKEND|GSK_RENDERER' /etc/simurvan/env.lua &&
+        pass "env.lua (Hyprland's own) has the cursor and none of the software set" || fail "env.lua" "$(cat /etc/simurvan/env.lua)"
+
+    if wait_for 90 greeter_drawn; then
+        pass "the greeter's layer is on the screen ($(jline simurvan-greeter 'is on the screen'))"
+    else
+        fail "greeter drawn" "$(greeter_layers); $(journalctl -b --no-pager -t simurvan-greeter -t simurvan-greeter-qs 2>&1 | tail -n 30)"
+    fi
+    [[ -z $(jline simurvan-greeter 'drew nothing') ]] && ! pgrep -x agreety >/dev/null &&
+        pass "the greeter's watchdog stayed quiet" || fail "greeter watchdog" "$(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
+    hp=$(greeter_hypr) qp=$(greeter_qs)
+    [[ -n $qp ]] && in_software "$qp" && pass "the greeter (qs) draws in software" ||
+        fail "greeter in software" "pid $qp: $(environ "$qp" | grep -E 'LIBGL|QT_|GSK|SIMURVAN')"
+    [[ -n $hp ]] && not_in_software "$hp" && pass "the greeter's Hyprland does not" ||
+        fail "greeter's Hyprland" "pid $hp: $(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
+    has_env "$qp" "HOME=$grun/simurvan-greeter/home" && pass "the greeter has a home of its own ($grun/simurvan-greeter/home)" ||
+        fail "greeter HOME" "$(environ "$qp" | grep '^HOME=')"
+    nh=$(journalctl -b --no-pager -o cat -t simurvan-greeter-hyprland 2>/dev/null | wc -l)
+    nq=$(journalctl -b --no-pager -o cat -t simurvan-greeter-qs 2>/dev/null | wc -l)
+    ((nh > 0 && nq > 0)) && pass "the greeter's Hyprland ($nh lines) and qs ($nq lines) write to the journal" ||
+        fail "greeter journal" "hyprland $nh lines, qs $nq lines"
+    sleep 3   # the lights fade in
+    shot greeter-vmware
+    say "E2E-GREETER-READY"
+    if wait_for 120 logged_in && wait_for 60 shell_drawn; then
+        pass "the password logs in; the island and the rail are on the screen"
+    else
+        fail "login" "$(pgrep -a -u saman -f 'Hyprland|qs'); $(journalctl -b --no-pager -t simurvan-session 2>&1 | tail -n 30)"
+    fi
+    hp=$(user_hypr) qp=$(user_qs)
+    [[ -n $qp ]] && in_software "$qp" && pass "the shell draws in software" ||
+        fail "shell in software" "pid $qp: $(environ "$qp" | grep -E 'LIBGL|QT_|GSK|SIMURVAN')"
+    [[ -n $hp ]] && not_in_software "$hp" && pass "the desktop's Hyprland does not" ||
+        fail "desktop Hyprland" "pid $hp: $(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
+    senv=$(U systemctl --user show-environment 2>&1)
+    grep -qx LIBGL_ALWAYS_SOFTWARE=1 <<<"$senv" && grep -qx GSK_RENDERER=cairo <<<"$senv" &&
+        pass "systemd's user manager (and so D-Bus activation) has the software set" || fail "systemd env" "$senv"
+    [[ -z $(jline simurvan-shell-watch 'drew nothing') ]] && pass "the shell's watchdog stayed quiet ($(jline simurvan-shell-watch 'is on the screen'))" ||
+        fail "shell watchdog" "$(journalctl -b --no-pager -t simurvan-shell-watch 2>&1)"
+
+    say "E2E-KEYS {super-e}"
+    if wait_for 60 nautilus_up; then
+        np=$(nautilus_pid)
+        pass "Super+E opened Nautilus: a window in hyprctl clients (pid $np)"
+        in_software "$np" && pass "Nautilus draws in software" || fail "Nautilus in software" "$(environ "$np" | grep -E 'LIBGL|QT_|GSK')"
+        kill "$np"
+        wait_for 20 bash -c '! kill -0 "$1" 2>/dev/null' _ "$np"
+    else
+        fail "Super+E opens Nautilus" "$(U hyprctl -j clients 2>&1 | head -c 1500); $(journalctl -b --no-pager -t simurvan-session 2>&1 | grep -i nautilus | tail -n 10)"
+    fi
+    out=$(U gdbus call --session --dest org.freedesktop.FileManager1 --object-path /org/freedesktop/FileManager1 \
+        --method org.freedesktop.FileManager1.ShowFolders "['file:///home/saman']" "" 2>&1)
+    if wait_for 60 nautilus_up; then
+        np=$(nautilus_pid)
+        pass "D-Bus activation (FileManager1.ShowFolders) opened Nautilus (pid $np)"
+        in_software "$np" && pass "the D-Bus-started Nautilus draws in software" ||
+            fail "D-Bus Nautilus in software" "$(environ "$np" | grep -E 'LIBGL|QT_|GSK')"
+    else
+        fail "D-Bus activation opens Nautilus" "$out; $(U hyprctl -j clients 2>&1 | head -c 1500)"
+    fi
+    shot desktop-vmware
+    d=$(doctor_graphics)
+    grep -q '^\[ ok \] graphics .*apps draw in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
+    finish
+fi
+
+# ----------------------------------------------------------- watchdog 1
+if [[ $stage == 1 ]]; then
+    gpu=$(gpu_line)
+    agreety_up() { pgrep -x agreety >/dev/null; }
+    if wait_for 90 agreety_up; then
+        ap=$(pgrep -x agreety | head -n1)
+        tty=$(ps -o tty= -p "$ap" | tr -d ' ')
+        [[ $tty == tty1 ]] && pass "the greeter drew nothing: the text login took tty1" || fail "text login on tty1" "agreety on '$tty'"
+    else
+        fail "text login" "no agreety; $(journalctl -b --no-pager -t simurvan-greeter 2>&1 | tail -n 20)"
+    fi
+    line=$(journalctl -b --no-pager -o short-monotonic -t simurvan-greeter 2>/dev/null | grep -F "the graphical login drew nothing (GPU: $gpu)" | head -n1)
+    at=$(sed -n 's/^\[ *\([0-9.]*\)\].*/\1/p' <<<"$line")
+    start=$(systemctl show greetd -p ExecMainStartTimestampMonotonic --value)
+    if [[ -n $at && -n $start ]]; then
+        after=$(awk -v a="$at" -v s="$start" 'BEGIN { printf "%.1f", a - s / 1000000 }')
+        awk -v d="$after" 'BEGIN { exit !(d <= 30) }' &&
+            pass "the journal says it, naming the GPU, $after s after greetd started: ${line#*: }" ||
+            fail "journal line within 30 s" "$after s: $line"
+    else
+        fail "journal line" "line '$line', greetd start '$start'; $(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
+    fi
+    [[ -z $(greeter_hypr) ]] && pass "the greeter's Hyprland was stopped" || fail "greeter Hyprland stopped" "$(pgrep -a -u greeter)"
+    [[ $(cat /var/lib/simurvan/greeter/drew-nothing 2>/dev/null) == "$gpu" ]] &&
+        pass "the next start's retry is remembered for this GPU" || fail "drew-nothing" "$(ls -la /var/lib/simurvan/greeter; cat /var/lib/simurvan/greeter/* 2>&1)"
+    shot text-login
+    d=$(doctor_graphics)
+    grep -q '^\[warn\] graphics .*login screen drew nothing at its last start' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics" "$d"
+    rm -f /etc/simurvan/e2e/greeter-draws-nothing
+    : >/etc/simurvan/e2e/shell-draws-nothing
+    next 2
+fi
+
+# ----------------------------------------------------------- watchdog 2
+gpu=$(gpu_line)
+if wait_for 90 greeter_drawn; then
+    pass "the greeter is on the screen again ($(jline simurvan-greeter 'is on the screen'))"
+else
+    fail "greeter drawn" "$(greeter_layers); $(journalctl -b --no-pager -t simurvan-greeter 2>&1 | tail -n 20)"
+fi
+[[ -n $(jline simurvan-greeter "drew nothing at its last start \\(GPU: .*\\); trying once more with software rendering") ]] &&
+    [[ -n $(jline simurvan-greeter 'drew with software rendering; kept for this GPU') ]] &&
+    pass "the journal: retried in software, drew, kept for this GPU" || fail "retry journal" "$(journalctl -b --no-pager -t simurvan-greeter 2>&1)"
+hp=$(greeter_hypr) qp=$(greeter_qs)
+[[ -n $qp ]] && in_software "$qp" && pass "the retried greeter draws in software" || fail "retry in software" "$(environ "$qp" | grep -E 'LIBGL|QT_|GSK|SIMURVAN')"
+[[ -n $hp ]] && not_in_software "$hp" && pass "its Hyprland does not" || fail "retry Hyprland" "$(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
+[[ $(cat /var/lib/simurvan/greeter/software 2>/dev/null) == "$gpu" && ! -e /var/lib/simurvan/greeter/drew-nothing ]] &&
+    pass "software rendering kept for this GPU ($gpu)" || fail "software kept" "$(ls -la /var/lib/simurvan/greeter; cat /var/lib/simurvan/greeter/* 2>&1)"
+d=$(doctor_graphics)
+grep -q '^\[warn\] graphics .*login screen draws in software' <<<"$d" && pass "doctor: $(head -n1 <<<"$d")" || fail "doctor graphics (greeter)" "$d"
+sleep 3
+shot greeter-software
+# The shell's own watchdog is next: the login screen's memory would start
+# this session in software already (bin/session), so it is forgotten
+# first, as doctor's hint says to.
+rm -f /var/lib/simurvan/greeter/software
+say "E2E-GREETER-READY"
+if wait_for 120 logged_in; then
+    pass "the password logs in"
+else
+    fail "login" "$(pgrep -a -u saman); $(journalctl -b --no-pager -t simurvan-session 2>&1 | tail -n 20)"
+fi
+first=$(user_qs)
+said() { [[ -n $(jline simurvan-shell-watch 'the desktop shell drew nothing \(GPU: .*\); restarting it with software rendering') ]]; }
+if wait_for 75 said; then
+    age=$(ps -o etimes= -p "$(user_hypr)" | tr -d ' ')
+    ((age <= 45)) && pass "the shell drew nothing: shell-watch said so ${age} s after the desktop started: $(jline simurvan-shell-watch 'restarting')" ||
+        fail "shell-watch in time" "${age} s"
+else
+    fail "shell-watch" "$(journalctl -b --no-pager -t simurvan-shell-watch -t simurvan-session 2>&1 | tail -n 30)"
+fi
+restarted() { local p; p=$(user_qs); [[ -n $p && $p != "$first" ]] && in_software "$p"; }
+wait_for 20 restarted && pass "the shell was started again, in software (pid $first, then $(user_qs))" ||
+    fail "shell restarted in software" "first $first now $(user_qs): $(environ "$(user_qs)" | grep -E 'LIBGL|QT_|GSK')"
+hp=$(user_hypr)
+[[ -n $hp ]] && not_in_software "$hp" && pass "the desktop's Hyprland still does not draw in software" || fail "desktop Hyprland" "$(environ "$hp" | grep -E 'LIBGL|QT_QUICK|GSK')"
+notified() { U makoctl list 2>/dev/null | grep -q 'The desktop shell drew nothing'; }
+wait_for 10 notified && pass "a notification names it: $(U makoctl list 2>/dev/null | grep -o 'With this GPU ([^)]*)' | head -n1)" ||
+    fail "notification" "$(U makoctl list 2>&1 | head -c 1500)"
+either() { [[ -n $(jline simurvan-shell-watch 'drew nothing in software rendering either') ]]; }
+wait_for 60 either && pass "then: software drew nothing either, and it says so" ||
+    fail "second watch" "$(journalctl -b --no-pager -t simurvan-shell-watch 2>&1)"
+st=$(cat /home/saman/.local/state/simurvan/shell-drew-nothing 2>/dev/null)
+grep -qxF "gpu	$gpu" <<<"$st" && grep -qx 'result	nothing' <<<"$st" && pass "kept for doctor: $(tr '\t\n' ' ;' <<<"$st")" || fail "shell state" "$st"
+d=$(doctor_graphics runuser -u saman -- env HOME=/home/saman)
+grep -q '^\[warn\] graphics .*desktop shell drew nothing, in software too' <<<"$d" && pass "doctor (as saman): $(head -n1 <<<"$d")" || fail "doctor graphics (shell)" "$d"
+! pgrep -x agreety >/dev/null && pass "no text login on this boot" || fail "text login" "agreety is running"
+rm -f /etc/simurvan/e2e/shell-draws-nothing
+finish

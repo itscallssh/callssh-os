@@ -4,14 +4,36 @@
 # when it exists, Hyprland itself otherwise.
 # Its output goes to the journal (journalctl -t simurvan-session), not to
 # the console, where it would show between the login and the desktop.
-# VMware's GPU (vmwgfx): Qt and GTK draw in software (as in bin/greeter;
-# the machine layer, /etc/simurvan/env.lua, says the same to Hyprland).
-for d in "${SIMURVAN_SYS:-/sys}"/class/drm/card*/device/driver; do
+#
+# Hyprland's clients get this machine's client environment through
+# /usr/share/simurvan/bin/client-env (ADR 0036), never Hyprland itself. It
+# is handed to systemd's user manager and to D-Bus activation here, before
+# anything can start Nautilus or a portal that way. Software rendering is
+# forced for this session on VMware's GPU (vmwgfx) where `simurvan machine
+# detect` has not run yet, and where the login screen or this person's
+# shell found that the GPU draws nothing and software rendering does
+# (/var/lib/simurvan/greeter/software; ~/.local/state/simurvan/
+# shell-drew-nothing, written by bin/shell-watch), for this GPU only.
+SYS=${SIMURVAN_SYS:-/sys}
+LIB=${SIMURVAN_GREETER_LIB:-/var/lib/simurvan/greeter}
+CLIENT_ENV=${SIMURVAN_CLIENT_ENV_CMD:-/usr/share/simurvan/bin/client-env}
+
+for d in "$SYS"/class/drm/card*/device/driver; do
     if [[ $(readlink -- "$d" 2>/dev/null) == */vmwgfx ]]; then
-        export QT_QUICK_BACKEND=software GSK_RENDERER=cairo
+        export SIMURVAN_CLIENT_SOFTWARE=1
         break
     fi
 done
+gpu=$("$CLIENT_ENV" --gpu 2>/dev/null)
+kept=$(cat -- "$LIB/software" 2>/dev/null)
+[[ -n $kept && $kept == "$gpu" ]] && export SIMURVAN_CLIENT_SOFTWARE=1
+shell_state=${XDG_STATE_HOME:-$HOME/.local/state}/simurvan/shell-drew-nothing
+if [[ -n $gpu ]] && grep -qxF "gpu	$gpu" "$shell_state" 2>/dev/null &&
+    grep -qx 'result	software' "$shell_state"; then
+    export SIMURVAN_CLIENT_SOFTWARE=1
+fi
+"$CLIENT_ENV" --push >/dev/null 2>&1
+
 run=(Hyprland)
 command -v start-hyprland >/dev/null && run=(start-hyprland)
 if command -v systemd-cat >/dev/null; then

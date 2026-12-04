@@ -61,6 +61,17 @@ jobs:
       - run: bash tests/repo_hygiene_test.sh
       # NVIDIA's 580 legacy driver recipes (ADR 0042 H2b), short of makepkg.
       - run: bash tests/nvidia_580xx_test.sh
+      # [simurvan-nonfree] (ADR 0043): GitHub only, never mirrored, the
+      # set only for the snapshot's linux; the Packages workflow builds it
+      # on main only, so this is its check on pull requests.
+      # Its tools (PyYAML, zstd), installed only if the runner image lacks
+      # them, so a runner image change can't turn this red.
+      - run: |
+          if ! python3 -c 'import yaml' 2>/dev/null || ! command -v zstd >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-yaml zstd
+          fi
+      - run: bash tests/nonfree_test.sh
       - run: bash tests/console_font_test.sh
       - run: bash tests/qmp_shots_test.sh
       # The E2E's pixel judges (ADR 0036) against real screens of earlier

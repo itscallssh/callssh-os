@@ -460,14 +460,15 @@ login_screen() {
     pacman -Qi quickshell 2>/dev/null | grep -q 'Simurvan build' && ! grep -q 'was built against Qt' <<<"$qslog" &&
         pass "Simurvan's Quickshell, built for this Qt ($(pacman -Q quickshell | cut -d' ' -f2), Qt $(pacman -Q qt6-base | cut -d' ' -f2))" ||
         fail "quickshell build" "$(pacman -Qi quickshell | grep -E '^(Version|Description|Depends)'); $(grep 'built against' <<<"$qslog")"
-    # ADR 0038: Simurvan's Hyprland (the vmwgfx handle release) is the one
+    # ADR 0038, 0040: Simurvan's Hyprland (the vmwgfx handle release, the
+    # background first frame) is the one
     # installed, whole, and the one this desktop runs on.
     local hypid hyexe
     hypid=$(pgrep -u saman -x Hyprland | head -n1)
     hyexe=$(readlink -f "/proc/${hypid:-0}/exe" 2>/dev/null)
     if pacman -Qi hyprland 2>/dev/null | grep -q 'Simurvan build' && pacman -Qkk hyprland >/dev/null 2>&1 &&
-        grep -aq '\[simurvan\] linux-dmabuf' /usr/bin/Hyprland && [[ $hyexe == /usr/bin/Hyprland ]]; then
-        pass "Simurvan's Hyprland runs the desktop ($(pacman -Q hyprland | cut -d' ' -f2), vmwgfx handle release built in)"
+        grep -aq '\[simurvan\] linux-dmabuf' /usr/bin/Hyprland && grep -aq '\[simurvan\] first frame' /usr/bin/Hyprland && [[ $hyexe == /usr/bin/Hyprland ]]; then
+        pass "Simurvan's Hyprland runs the desktop ($(pacman -Q hyprland | cut -d' ' -f2), vmwgfx handle release and background first frame built in)"
     else
         fail "hyprland build" "$(pacman -Qi hyprland 2>&1 | grep -E '^(Version|Description)'); exe: ${hyexe:-none} (pid ${hypid:-none}); $(pacman -Qkk hyprland 2>&1 | tail -n 3)"
     fi

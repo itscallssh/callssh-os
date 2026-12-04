@@ -1,17 +1,22 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Simurvan's build of Hyprland (ADR 0038): Hyprland's own release, built
-# on Simurvan's Arch snapshot with one patch of Simurvan's, and served from
-# the [simurvan] repository, which pacman reads before Arch's.
+# on Simurvan's Arch snapshot with two patches of Simurvan's, and served
+# from the [simurvan] repository, which pacman reads before Arch's.
 #
-# The patch (vmwgfx-dmabuf-handles.patch, with simurvan-drm-handles.hpp):
+# The first patch (vmwgfx-dmabuf-handles.patch, with simurvan-drm-handles.hpp):
 # on VMware's vmwgfx, the handle Hyprland gets when it test-imports a
 # client's dmabuf can be a TTM surface handle that GEM_CLOSE refuses, and
 # Hyprland then refused every buffer a GPU client drew (Hyprland issue
 # 16175, aquamarine issue 360). It is released with DRM_VMW_UNREF_SURFACE
 # instead, on vmwgfx only. Every other driver runs Hyprland's code as is.
 #
+# The second (first-frame-background.patch, ADR 0040): the buffer Hyprland
+# attaches only so that a modeset can happen was scanned out all zero, a
+# black frame before its first frame (between the boot screen and the login
+# screen). It is painted misc:background_color first.
+#
 # The version is the snapshot's Hyprland with Arch's pkgrel and one more
-# number: 0.57.2-2.1 is Arch's 0.57.2-2 with this patch. When the snapshot
+# number: 0.57.2-2.2 is Arch's 0.57.2-2 with these patches. When the snapshot
 # moves to another Hyprland (or Arch rebuilds it), packaging/move-snapshot.sh
 # follows Arch's pkgrel or stops for a new pkgver here (the patch is then
 # checked against the new source by tests/hyprland_patch_test.sh).
@@ -22,8 +27,8 @@
 
 pkgname=hyprland
 pkgver=0.57.2
-pkgrel=2.1
-pkgdesc='Dynamic tiling Wayland compositor (Simurvan build: vmwgfx dmabuf handles)'
+pkgrel=2.2
+pkgdesc='Dynamic tiling Wayland compositor (Simurvan build: vmwgfx dmabuf handles, background first frame)'
 # x86_64 only: aarch64 keeps Arch Linux ARM's Hyprland for now (ADR 0038).
 arch=(x86_64)
 url='https://github.com/hyprwm/Hyprland'
@@ -88,15 +93,18 @@ optdepends=('xdg-desktop-portal-hyprland: xdg-desktop-portal backend for hyprlan
 _src="Hyprland-$pkgver"
 source=("$_src.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.gz"
         vmwgfx-dmabuf-handles.patch
-        simurvan-drm-handles.hpp)
+        simurvan-drm-handles.hpp
+        first-frame-background.patch)
 sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
             'f72dcb2d10a759947a7058190797a695c42b97f86ce2af8bb47540862fbeea1f'
-            'd6a33308ea57df86c7ef6c0f717f791515504c731e84c713dff320e53e191104')
+            'd6a33308ea57df86c7ef6c0f717f791515504c731e84c713dff320e53e191104'
+            '9ff97869d7a1a58821dfb06e8a0b78242a8998a69b7f54f20921b8e5711e519f')
 
 prepare() {
 	cd hyprland-source || return 1
 	install -m0644 "$srcdir/simurvan-drm-handles.hpp" src/protocols/SimurvanDrmHandles.hpp
 	patch -Np1 -i "$srcdir/vmwgfx-dmabuf-handles.patch"
+	patch -Np1 -i "$srcdir/first-frame-background.patch"
 	# start-hyprland asks for glaze 7; the snapshot has a newer glaze, and
 	# without one CMake would download glaze 7 while building. Take the
 	# installed one (FETCHCONTENT_FULLY_DISCONNECTED below keeps the build
@@ -124,6 +132,7 @@ build() {
 check() {
 	# The patched code is in the binary that is packaged.
 	grep -aq '\[simurvan\] linux-dmabuf' hyprland-source/build/Hyprland
+	grep -aq '\[simurvan\] first frame' hyprland-source/build/Hyprland
 }
 
 package() {

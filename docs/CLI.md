@@ -28,6 +28,7 @@
 | `simurvan project list [--file F]` | Unreleased | never; JSON, `~/` expanded |
 | `simurvan update [--dry-run] [-y] [--file F] [--add PKG...]` | Unreleased | yes, between a snapper pre/post pair; undone automatically on failure; needs root (not for `--dry-run`). `--add` installs the named packages on the machine's current Arch snapshot and upgrades nothing else; refused while an installed package has an upgrade. It also brings the machine's state facts up to date (ADR 0029), inside the same snapshot pair |
 | `simurvan state [--check]` | Unreleased | never; each state fact (ADR 0029): holds, next update, kept (the admin's), or reboot. `--check` exits 1 when one needs an update or a reboot |
+| `simurvan hardware plan [--json]` | Unreleased | never; what this machine's hardware needs by the hardware table (ADR 0042): packages, kernel arguments, module options, services, the GPU the desktop runs on, and each row that fired with what made it fire. Nothing installs it yet |
 | `simurvan rollback N`, `simurvan rollback --list` | Unreleased | yes, from the next boot; the current root is kept; needs root |
 | `simurvan apply [--dry-run]` | phase 2 | yes, snapshotted |
 

@@ -1,0 +1,1284 @@
+//! What this machine needs, read from the machine itself (ADR 0042).
+//!
+//! The hardware report ([`crate::hardware`], ADR 0025) says what works and
+//! what does not. This module says what to do about it: which packages,
+//! kernel arguments, module options and services this machine's hardware
+//! needs, and why. It is a pure function of two things:
+//!
+//! * **the table**, [`TABLE`]: `system/usr/share/simurvan/config/hardware.toml`,
+//!   embedded here when the crate is built. Each row recognises hardware
+//!   (PCI and USB ids, DMI strings, the CPU, a battery) and names what it
+//!   needs, with a reason and the sources the row was written from. It is
+//!   data, not a script: a new machine is a new row, reviewed like any
+//!   change, and every row is checked by [`Table::problems`] in the tests.
+//! * **the machine**, a directory laid out like `/` ([`plan`]'s `root`):
+//!   `/sys/bus/pci`, `/sys/bus/usb`, `/sys/class/dmi/id`,
+//!   `/sys/class/power_supply` and `/proc/cpuinfo`, read the way the
+//!   hardware report reads them, so the tests run on recorded machines
+//!   (`tests/fixtures/hardware/`).
+//!
+//! The [`Plan`] is deterministic: sorted, without duplicates, and each row
+//! that fired says what on the machine made it fire. Nothing here changes
+//! the machine; installing the plan is the installer's step (ADR 0042 H2),
+//! and the plan read again at every boot is H3's.
+//!
+//! NVIDIA's driver is chosen by the GPU's device id from NVIDIA's own lists
+//! (ADR 0042 decision 3), which supersedes ADR 0005's Intel/AMD-only scope.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// The table this build of Simurvan judges machines by (ADR 0042).
+pub const TABLE: &str = include_str!("../../../system/usr/share/simurvan/config/hardware.toml");
+
+/// The table's format version this code reads.
+const VERSION: u32 = 1;
+
+/// Why the table cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The text is not a table (TOML, or a field the format does not have).
+    #[error("hardware table: {0}")]
+    Parse(String),
+    /// The table reads, but rows are wrong (one line per problem).
+    #[error("hardware table: {}", .0.join("; "))]
+    Invalid(Vec<String>),
+}
+
+/// The whole table.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub version: u32,
+    /// Groups in which only one row may fire on a machine.
+    #[serde(default)]
+    pub exclusive: Vec<String>,
+    #[serde(rename = "row")]
+    pub rows: Vec<Row>,
+}
+
+/// One row: hardware it recognises, and what that hardware needs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub id: String,
+    /// Rows of one group classify PCI devices: each device goes to the
+    /// first row of the group that matches it.
+    #[serde(default)]
+    pub group: Option<String>,
+    pub reason: String,
+    /// Where the row's facts come from.
+    pub source: Vec<String>,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    /// Packages not in Arch's repositories, which Simurvan builds into
+    /// `[simurvan]` (ADR 0042 H2).
+    #[serde(default)]
+    pub aur: Vec<String>,
+    #[serde(default)]
+    pub cmdline: Vec<String>,
+    #[serde(default)]
+    pub modprobe: Vec<String>,
+    #[serde(default)]
+    pub services: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The row fires when any of these matches.
+    pub when: Vec<When>,
+}
+
+/// One way a row can match: every condition given must hold.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct When {
+    #[serde(default)]
+    pub arch: Vec<String>,
+    pub pci: Option<PciMatch>,
+    /// Another PCI device the machine must also have (hybrid graphics).
+    pub with_pci: Option<PciMatch>,
+    pub usb: Option<UsbMatch>,
+    pub dmi: Option<DmiMatch>,
+    pub cpu: Option<CpuMatch>,
+    /// `true`: the machine has a system battery; `false`: it has none.
+    pub battery: Option<bool>,
+}
+
+/// A PCI device. Lists that are empty do not restrict.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PciMatch {
+    pub vendor: u16,
+    /// The base class byte (`0x03`: any display controller).
+    pub class: Option<u8>,
+    #[serde(default)]
+    pub devices: Vec<u16>,
+    /// `[first, last]`, both included.
+    #[serde(default)]
+    pub ranges: Vec<[u16; 2]>,
+    /// The driver the kernel bound to the device.
+    #[serde(default)]
+    pub drivers: Vec<String>,
+}
+
+/// A USB device; no products: any product of the vendor.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsbMatch {
+    pub vendor: u16,
+    #[serde(default)]
+    pub products: Vec<u16>,
+}
+
+/// `/sys/class/dmi/id` patterns: `*` is any text, case is not counted.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DmiMatch {
+    pub sys_vendor: Option<String>,
+    pub product_name: Option<String>,
+    pub product_family: Option<String>,
+    pub product_version: Option<String>,
+    pub board_vendor: Option<String>,
+    pub board_name: Option<String>,
+}
+
+impl DmiMatch {
+    fn fields(&self) -> [(&'static str, Option<&str>); 6] {
+        [
+            ("sys_vendor", self.sys_vendor.as_deref()),
+            ("product_name", self.product_name.as_deref()),
+            ("product_family", self.product_family.as_deref()),
+            ("product_version", self.product_version.as_deref()),
+            ("board_vendor", self.board_vendor.as_deref()),
+            ("board_name", self.board_name.as_deref()),
+        ]
+    }
+}
+
+/// The CPU, from `/proc/cpuinfo`'s first processor.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuMatch {
+    /// `vendor_id`: `GenuineIntel`, `AuthenticAMD`.
+    pub vendor: Option<String>,
+    /// `cpu family`.
+    pub family: Option<u32>,
+    /// `model`, this or higher.
+    pub min_model: Option<u32>,
+    /// Every one of these flags is present.
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// None of these flags is present (`hypervisor`: a virtual machine).
+    #[serde(default)]
+    pub without_flags: Vec<String>,
+}
+
+impl Table {
+    /// The embedded table, checked.
+    ///
+    /// # Errors
+    ///
+    /// When it does not parse or [`Table::problems`] finds any (the tests
+    /// make sure the shipped table has none).
+    pub fn embedded() -> Result<Self, Error> {
+        Self::parse(TABLE)
+    }
+
+    /// A table from its text, checked.
+    ///
+    /// # Errors
+    ///
+    /// As [`Table::embedded`].
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let t: Self = toml::from_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+        let p = t.problems();
+        if p.is_empty() {
+            Ok(t)
+        } else {
+            Err(Error::Invalid(p))
+        }
+    }
+
+    /// Everything wrong with the table, one line each; empty when it is
+    /// sound. A row that could only be wrong on some machine is wrong here:
+    /// a kernel argument given two values by two rows, a package both
+    /// official and to be built, a row that gives nothing.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one check after another, each with its own message"
+    )]
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.version != VERSION {
+            out.push(format!(
+                "version {} (this Simurvan reads {VERSION})",
+                self.version
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        let groups: BTreeSet<&str> = self
+            .rows
+            .iter()
+            .filter_map(|r| r.group.as_deref())
+            .collect();
+        for g in &self.exclusive {
+            if !groups.contains(g.as_str()) {
+                out.push(format!("exclusive group {g} has no row"));
+            }
+        }
+        let mut args: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        for r in &self.rows {
+            let id = r.id.as_str();
+            let bad = |what: String| format!("row {id}: {what}");
+            if !ids.insert(id) {
+                out.push(bad("id used twice".into()));
+            }
+            if id.is_empty()
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                out.push(bad("id is not lowercase-with-dashes".into()));
+            }
+            if r.reason.trim().is_empty() {
+                out.push(bad("no reason".into()));
+            }
+            if r.source.iter().all(|s| s.trim().is_empty()) {
+                out.push(bad("no source".into()));
+            }
+            if r.packages.is_empty()
+                && r.aur.is_empty()
+                && r.cmdline.is_empty()
+                && r.modprobe.is_empty()
+                && r.services.is_empty()
+                && r.note.is_none()
+            {
+                out.push(bad("gives nothing (no package, setting or note)".into()));
+            }
+            if r.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
+                out.push(bad("empty note".into()));
+            }
+            for p in r.packages.iter().chain(&r.aur) {
+                if p.is_empty()
+                    || !p.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || "@._+-".contains(c)
+                    })
+                {
+                    out.push(bad(format!("package name {p:?}")));
+                }
+            }
+            for p in &r.aur {
+                if r.packages.contains(p) {
+                    out.push(bad(format!("{p} is both in packages and aur")));
+                }
+            }
+            for a in &r.cmdline {
+                if a.is_empty() || a.contains(char::is_whitespace) {
+                    out.push(bad(format!("kernel argument {a:?}")));
+                    continue;
+                }
+                let (k, v) = a.split_once('=').unwrap_or((a.as_str(), ""));
+                match args.get(k) {
+                    Some((other, ov)) if *ov != v => out.push(bad(format!(
+                        "kernel argument {k} is {v:?} here and {ov:?} in row {other}"
+                    ))),
+                    _ => {
+                        args.insert(k, (id, v));
+                    }
+                }
+            }
+            for m in &r.modprobe {
+                let ok = (m.starts_with("options ") || m.starts_with("blacklist "))
+                    && m.split_whitespace().count() >= 2
+                    && !m.contains('\n');
+                if !ok {
+                    out.push(bad(format!(
+                        "modprobe line {m:?} (options … or blacklist …)"
+                    )));
+                }
+            }
+            for s in &r.services {
+                let ok = [".service", ".timer", ".socket", ".path"]
+                    .iter()
+                    .any(|x| s.len() > x.len() && s.ends_with(x));
+                if !ok || s.contains(char::is_whitespace) || s.contains('/') {
+                    out.push(bad(format!("unit {s:?}")));
+                }
+            }
+            if r.when.is_empty() {
+                out.push(bad("no [[row.when]]".into()));
+            }
+            for (n, w) in r.when.iter().enumerate() {
+                let bad = |what: &str| format!("row {id}: when #{}: {what}", n + 1);
+                if w.pci.is_none()
+                    && w.usb.is_none()
+                    && w.dmi.is_none()
+                    && w.cpu.is_none()
+                    && w.battery.is_none()
+                {
+                    out.push(bad("matches no hardware (only arch, or nothing)"));
+                }
+                if w.with_pci.is_some() && w.pci.is_none() {
+                    out.push(bad("with_pci without pci"));
+                }
+                for a in &w.arch {
+                    if !matches!(a.as_str(), "x86_64" | "aarch64") {
+                        out.push(bad(&format!("arch {a:?}")));
+                    }
+                }
+                for p in w.pci.iter().chain(w.with_pci.as_ref()) {
+                    for [a, b] in &p.ranges {
+                        if a > b {
+                            out.push(bad(&format!("range [{a:#06x}, {b:#06x}] is backwards")));
+                        }
+                    }
+                    let mut seen = BTreeSet::new();
+                    for d in &p.devices {
+                        if !seen.insert(d) {
+                            out.push(bad(&format!("device {d:#06x} listed twice")));
+                        }
+                    }
+                }
+                if let Some(d) = &w.dmi {
+                    if d.fields().iter().all(|(_, v)| v.is_none()) {
+                        out.push(bad("dmi with no field"));
+                    }
+                    if d.fields().iter().any(|(_, v)| v.is_some_and(str::is_empty)) {
+                        out.push(bad("dmi with an empty pattern"));
+                    }
+                }
+                if let Some(c) = &w.cpu
+                    && c.vendor.is_none()
+                    && c.family.is_none()
+                    && c.min_model.is_none()
+                    && c.flags.is_empty()
+                    && c.without_flags.is_empty()
+                {
+                    out.push(bad("cpu with no condition"));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The machine as the table reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// `x86_64` or `aarch64`.
+    pub arch: String,
+    pub pci: Vec<crate::hardware::Pci>,
+    /// PCI slots whose `boot_vga` is 1: the firmware's boot display.
+    pub boot_vga: Vec<String>,
+    /// USB devices as `(vendor, product)`, sorted, once each.
+    pub usb: Vec<(u16, u16)>,
+    /// `/sys/class/dmi/id` fields that are there, trimmed.
+    pub dmi: BTreeMap<String, String>,
+    pub cpu: Option<Cpu>,
+    pub battery: bool,
+}
+
+/// `/proc/cpuinfo`'s first processor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cpu {
+    pub vendor: String,
+    pub family: Option<u32>,
+    pub model: Option<u32>,
+    pub flags: BTreeSet<String>,
+}
+
+const DMI_FIELDS: [&str; 6] = [
+    "sys_vendor",
+    "product_name",
+    "product_family",
+    "product_version",
+    "board_vendor",
+    "board_name",
+];
+
+/// The first processor of a `/proc/cpuinfo` text.
+pub fn cpu(cpuinfo: &str) -> Option<Cpu> {
+    let mut c = Cpu::default();
+    let mut any = false;
+    for l in cpuinfo.lines() {
+        if l.trim().is_empty() {
+            if any {
+                break; // the first processor's block ends
+            }
+            continue;
+        }
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        any = true;
+        match k {
+            "vendor_id" => v.clone_into(&mut c.vendor),
+            "cpu family" => c.family = v.parse().ok(),
+            "model" => c.model = v.parse().ok(),
+            "flags" => c.flags = v.split_whitespace().map(str::to_owned).collect(),
+            _ => {}
+        }
+    }
+    (any && !c.vendor.is_empty()).then_some(c)
+}
+
+/// Read the machine under `root` (`/` on a real one).
+pub fn facts(root: &Path, arch: &str) -> Facts {
+    let pci = crate::hardware::pci(root);
+    let boot_vga = pci
+        .iter()
+        .filter(|d| {
+            std::fs::read_to_string(
+                root.join("sys/bus/pci/devices")
+                    .join(&d.slot)
+                    .join("boot_vga"),
+            )
+            .is_ok_and(|s| s.trim() == "1")
+        })
+        .map(|d| d.slot.clone())
+        .collect();
+    let usb: BTreeSet<(u16, u16)> = crate::hardware::usb(root)
+        .iter()
+        .map(|u| (u.vendor, u.product))
+        .collect();
+    let dmi = DMI_FIELDS
+        .iter()
+        .filter_map(|f| {
+            let v = std::fs::read_to_string(root.join("sys/class/dmi/id").join(f)).ok()?;
+            Some(((*f).to_owned(), v.trim().to_owned()))
+        })
+        .collect();
+    let cpu = std::fs::read_to_string(root.join("proc/cpuinfo"))
+        .ok()
+        .and_then(|t| cpu(&t));
+    Facts {
+        arch: arch.to_owned(),
+        pci,
+        boot_vga,
+        usb: usb.into_iter().collect(),
+        dmi,
+        cpu,
+        battery: crate::hardware::power(root).is_some(),
+    }
+}
+
+/// A row that fired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Fired {
+    pub row: String,
+    pub reason: String,
+    /// What on the machine made it fire, e.g. `pci 0000:01:00.0 [10de:1f91]`.
+    pub because: Vec<String>,
+}
+
+/// What this machine needs (ADR 0042). Every list is sorted, once each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    /// From Arch's official repositories.
+    pub packages: Vec<String>,
+    /// To be built into `[simurvan]` first (ADR 0042 H2).
+    pub aur: Vec<String>,
+    pub cmdline: Vec<String>,
+    pub modprobe: Vec<String>,
+    pub services: Vec<String>,
+    /// The PCI slot of the GPU the desktop runs on: on a laptop with an
+    /// NVIDIA GPU beside an Intel or AMD one, the Intel or AMD one;
+    /// otherwise the firmware's boot display, else the first GPU.
+    pub primary_gpu: Option<String>,
+    /// The rows that fired, in the table's order.
+    pub fired: Vec<Fired>,
+    /// `(row, note)`: what the owner should know, in the table's order.
+    pub notes: Vec<(String, String)>,
+}
+
+impl Plan {
+    /// The plan as text: one `kind<TAB>value` line each, under a comment;
+    /// what `simurvan hardware plan` prints.
+    pub fn render(&self) -> String {
+        let mut s = String::from("# Simurvan hardware plan (ADR 0042): what this machine needs\n");
+        if let Some(g) = &self.primary_gpu {
+            let _ = writeln!(s, "primary-gpu\t{g}");
+        }
+        for (kind, list) in [
+            ("package", &self.packages),
+            ("aur", &self.aur),
+            ("cmdline", &self.cmdline),
+            ("modprobe", &self.modprobe),
+            ("service", &self.services),
+        ] {
+            for v in list {
+                let _ = writeln!(s, "{kind}\t{v}");
+            }
+        }
+        for f in &self.fired {
+            let _ = writeln!(s, "row\t{}\t{}\t{}", f.row, f.because.join("; "), f.reason);
+        }
+        for (row, n) in &self.notes {
+            let _ = writeln!(s, "note\t{row}\t{n}");
+        }
+        s
+    }
+}
+
+const DISPLAY: u8 = 0x03;
+
+fn base_class(d: &crate::hardware::Pci) -> u8 {
+    u8::try_from(d.class >> 16).unwrap_or(0)
+}
+
+impl PciMatch {
+    fn matches(&self, d: &crate::hardware::Pci) -> bool {
+        d.vendor == self.vendor
+            && self.class.is_none_or(|c| base_class(d) == c)
+            && (self.devices.is_empty() && self.ranges.is_empty()
+                || self.devices.contains(&d.device)
+                || self
+                    .ranges
+                    .iter()
+                    .any(|[a, b]| (*a..=*b).contains(&d.device)))
+            && (self.drivers.is_empty()
+                || d.driver
+                    .as_deref()
+                    .is_some_and(|x| self.drivers.iter().any(|w| w == x)))
+    }
+}
+
+/// `pattern` with `*` as any text, against `text`, ASCII case not counted.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.to_ascii_lowercase(), text.to_ascii_lowercase());
+    let parts: Vec<&str> = p.split('*').collect();
+    let [first, middle @ .., last] = parts.as_slice() else {
+        return p == t; // no `*` at all
+    };
+    let Some(mut rest) = t.strip_prefix(first) else {
+        return false;
+    };
+    for m in middle {
+        let Some(i) = rest.find(m) else {
+            return false;
+        };
+        rest = &rest[i + m.len()..];
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+fn pci_word(d: &crate::hardware::Pci) -> String {
+    format!("pci {} [{:04x}:{:04x}]", d.slot, d.vendor, d.device)
+}
+
+/// Whether `w` holds on `m`: `None` when it does not, otherwise what made
+/// it hold and the PCI devices it took (`pci`, not `with_pci`).
+fn holds<'a>(
+    w: &When,
+    m: &'a Facts,
+    free: &dyn Fn(&crate::hardware::Pci) -> bool,
+) -> Option<(Vec<String>, Vec<&'a crate::hardware::Pci>)> {
+    let mut because = Vec::new();
+    if !w.arch.is_empty() && !w.arch.contains(&m.arch) {
+        return None;
+    }
+    if let Some(b) = w.battery {
+        if b != m.battery {
+            return None;
+        }
+        because.push(if b { "battery" } else { "no battery" }.to_owned());
+    }
+    let mut took = Vec::new();
+    if let Some(p) = &w.pci {
+        took = m.pci.iter().filter(|d| p.matches(d) && free(d)).collect();
+        if took.is_empty() {
+            return None;
+        }
+        because.extend(took.iter().map(|d| pci_word(d)));
+    }
+    if let Some(p) = &w.with_pci {
+        let others: Vec<_> = m
+            .pci
+            .iter()
+            .filter(|d| p.matches(d) && !took.iter().any(|t| t.slot == d.slot))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        because.extend(others.iter().map(|d| format!("with {}", pci_word(d))));
+    }
+    if let Some(u) = &w.usb {
+        let hit: Vec<_> = m
+            .usb
+            .iter()
+            .filter(|(v, p)| *v == u.vendor && (u.products.is_empty() || u.products.contains(p)))
+            .collect();
+        if hit.is_empty() {
+            return None;
+        }
+        because.extend(hit.iter().map(|(v, p)| format!("usb [{v:04x}:{p:04x}]")));
+    }
+    if let Some(d) = &w.dmi {
+        for (field, pat) in d.fields() {
+            let Some(pat) = pat else { continue };
+            let have = m.dmi.get(field)?;
+            if !glob(pat, have) {
+                return None;
+            }
+            because.push(format!("dmi {field}={have}"));
+        }
+    }
+    if let Some(c) = &w.cpu {
+        let have = m.cpu.as_ref()?;
+        if c.vendor.as_ref().is_some_and(|v| *v != have.vendor)
+            || c.family.is_some_and(|f| have.family != Some(f))
+            || c.min_model
+                .is_some_and(|n| have.model.is_none_or(|x| x < n))
+            || c.flags.iter().any(|f| !have.flags.contains(f))
+            || c.without_flags.iter().any(|f| have.flags.contains(f))
+        {
+            return None;
+        }
+        let mut word = format!("cpu {}", have.vendor);
+        if c.family.is_some() || c.min_model.is_some() {
+            let _ = write!(
+                word,
+                " family {} model {}",
+                have.family.unwrap_or_default(),
+                have.model.unwrap_or_default()
+            );
+        }
+        because.push(word);
+    }
+    Some((because, took))
+}
+
+/// The plan for the machine `m` by `table`.
+pub fn plan_for(table: &Table, m: &Facts) -> Plan {
+    // Per group, which PCI slots a row of it already took.
+    let mut taken: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    // Exclusive groups: the row that won, and the devices it left out.
+    let mut won: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut plan = Plan::default();
+    let (mut packages, mut aur, mut cmdline, mut modprobe, mut services) = (
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    let mut left_out: Vec<(String, String)> = Vec::new();
+    for r in &table.rows {
+        let group = r.group.as_deref();
+        let held: BTreeSet<String> = group
+            .and_then(|g| taken.get(g))
+            .cloned()
+            .unwrap_or_default();
+        let free = |d: &crate::hardware::Pci| !held.contains(&d.slot);
+        let mut because: Vec<String> = Vec::new();
+        let mut took: Vec<String> = Vec::new();
+        for w in &r.when {
+            if let Some((b, t)) = holds(w, m, &free) {
+                for x in b {
+                    if !because.contains(&x) {
+                        because.push(x);
+                    }
+                }
+                took.extend(t.iter().map(|d| d.slot.clone()));
+            }
+        }
+        if because.is_empty() {
+            continue;
+        }
+        if let Some(g) = group {
+            taken.entry(g).or_default().extend(took.iter().cloned());
+            if table.exclusive.iter().any(|e| e == g) {
+                if let Some(first) = won.get(g) {
+                    left_out.push((
+                        r.id.clone(),
+                        format!(
+                            "{} would need row {}, but only one row of {g} is installed ({first} came first): it stays without its driver",
+                            because.join(", "),
+                            r.id
+                        ),
+                    ));
+                    continue;
+                }
+                won.insert(g, r.id.as_str());
+            }
+        }
+        packages.extend(r.packages.iter().cloned());
+        aur.extend(r.aur.iter().cloned());
+        cmdline.extend(r.cmdline.iter().cloned());
+        modprobe.extend(r.modprobe.iter().cloned());
+        services.extend(r.services.iter().cloned());
+        plan.fired.push(Fired {
+            row: r.id.clone(),
+            reason: r.reason.clone(),
+            because,
+        });
+        if let Some(n) = &r.note {
+            plan.notes.push((r.id.clone(), n.clone()));
+        }
+    }
+    plan.notes.extend(left_out);
+    plan.packages = packages.into_iter().collect();
+    plan.aur = aur.into_iter().collect();
+    plan.cmdline = cmdline.into_iter().collect();
+    plan.modprobe = modprobe.into_iter().collect();
+    plan.services = services.into_iter().collect();
+    plan.primary_gpu = primary_gpu(m);
+    plan
+}
+
+/// The GPU the desktop runs on (see [`Plan::primary_gpu`]).
+fn primary_gpu(m: &Facts) -> Option<String> {
+    let gpus: Vec<&crate::hardware::Pci> =
+        m.pci.iter().filter(|d| base_class(d) == DISPLAY).collect();
+    let mesa = gpus.iter().find(|d| matches!(d.vendor, 0x8086 | 0x1002));
+    let nvidia = gpus.iter().any(|d| d.vendor == 0x10de);
+    if m.battery
+        && nvidia
+        && let Some(g) = mesa
+    {
+        return Some(g.slot.clone());
+    }
+    gpus.iter()
+        .find(|d| m.boot_vga.contains(&d.slot))
+        .or_else(|| gpus.first())
+        .map(|d| d.slot.clone())
+}
+
+/// The plan for the machine under `root` by the embedded table.
+///
+/// # Errors
+///
+/// When the embedded table is unusable (never for a tested build).
+pub fn plan(root: &Path, arch: &str) -> Result<Plan, Error> {
+    Ok(plan_for(&Table::embedded()?, &facts(root, arch)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        let t = Table::embedded();
+        assert!(t.is_ok(), "{t:?}");
+        t.unwrap_or(Table {
+            version: 0,
+            exclusive: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    /// The plan of a fixture's machine (format: [`crate::fake::machine`]).
+    fn plan_of(fixture: &str, arch: &str) -> Plan {
+        let Ok(t) = tempfile::tempdir() else {
+            return Plan::default();
+        };
+        let built = crate::fake::machine(t.path(), fixture);
+        assert!(built.is_ok(), "{built:?}");
+        let p = plan(t.path(), arch);
+        assert!(p.is_ok(), "{p:?}");
+        p.unwrap_or_default()
+    }
+
+    fn file(name: &str) -> Plan {
+        plan_of(&crate::fake::fixture(name), "x86_64")
+    }
+
+    fn rows(p: &Plan) -> Vec<&str> {
+        p.fired.iter().map(|f| f.row.as_str()).collect()
+    }
+
+    fn strs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    const NVIDIA_ARGS: [&str; 2] = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"];
+
+    #[test]
+    fn the_shipped_table_is_sound() {
+        let t = table();
+        assert_eq!(t.problems(), Vec::<String>::new());
+        assert!(t.rows.len() >= 15, "{} rows", t.rows.len());
+        // Every package the table installs is named once per row.
+        for r in &t.rows {
+            let set: BTreeSet<_> = r.packages.iter().collect();
+            assert_eq!(set.len(), r.packages.len(), "row {}", r.id);
+        }
+    }
+
+    #[test]
+    fn nvidia_rows_never_overlap() {
+        // The legacy list is all below Turing's first id, so a device is
+        // never both; the open row starts exactly there.
+        let t = table();
+        let row = |id: &str| t.rows.iter().find(|r| r.id == id).cloned();
+        let legacy = row("nvidia-maxwell-pascal-volta");
+        let open = row("nvidia-turing-and-newer");
+        let ids: Vec<u16> = legacy
+            .iter()
+            .flat_map(|r| &r.when)
+            .filter_map(|w| w.pci.as_ref())
+            .flat_map(|p| p.devices.clone())
+            .collect();
+        assert_eq!(
+            ids.len(),
+            160,
+            "NVIDIA 580.196.07 lists 160 ids below 0x1e00"
+        );
+        assert!(ids.iter().all(|d| *d < 0x1e00));
+        let ranges: Vec<[u16; 2]> = open
+            .iter()
+            .flat_map(|r| &r.when)
+            .filter_map(|w| w.pci.as_ref())
+            .flat_map(|p| p.ranges.clone())
+            .collect();
+        assert_eq!(ranges, [[0x1e00, 0xffff]]);
+    }
+
+    /// One NVIDIA GPU alone on a desktop: the row that takes it.
+    fn nvidia_row(device: u16, arch: &str) -> Vec<String> {
+        let p = plan_of(
+            &format!("pci 0000:01:00.0 0300 10de:{device:04x} nouveau\n"),
+            arch,
+        );
+        p.fired.into_iter().map(|f| f.row).collect()
+    }
+
+    #[test]
+    fn nvidia_generations_by_device_id() {
+        let open = ["nvidia-turing-and-newer"];
+        let legacy = ["nvidia-maxwell-pascal-volta"];
+        let nouveau = ["nvidia-nouveau"];
+        for (id, want, what) in [
+            (0x1e02, &open[..], "TITAN RTX, Turing's first id"),
+            (0x1f91, &open, "GTX 1650 Mobile, Turing TU117"),
+            (0x2520, &open, "RTX 3060 Laptop, Ampere"),
+            (0x2684, &open, "RTX 4090, Ada"),
+            (0x2b85, &open, "RTX 5090, Blackwell"),
+            (0x2e12, &open, "GB10 on x86_64 (the id is the open list's)"),
+            (0x3f00, &open, "an id newer than the table: newest-safe"),
+            (0x1380, &legacy, "GTX 750 Ti, Maxwell"),
+            (0x17c2, &legacy, "GTX TITAN X, Maxwell GM200"),
+            (0x1b80, &legacy, "GTX 1080, Pascal"),
+            (0x1d01, &legacy, "GT 1030, Pascal"),
+            (0x1d81, &legacy, "TITAN V, Volta"),
+            (0x1180, &nouveau, "GTX 680, Kepler"),
+            (0x1184, &nouveau, "GTX 770, Kepler"),
+            (0x0de1, &nouveau, "GT 430, Fermi"),
+            (
+                0x1d60,
+                &nouveau,
+                "an unknown id below Turing: never a guess",
+            ),
+            (
+                0x1dff,
+                &nouveau,
+                "the last id below Turing, not on NVIDIA's list",
+            ),
+        ] {
+            assert_eq!(nvidia_row(id, "x86_64"), want, "{id:#06x} {what}");
+        }
+        // aarch64: N1X and GB10 are the placeholder; others are nouveau.
+        assert_eq!(nvidia_row(0x2e03, "aarch64"), ["nvidia-n1x"]);
+        assert_eq!(nvidia_row(0x2e12, "aarch64"), ["nvidia-n1x"]);
+        assert_eq!(nvidia_row(0x2684, "aarch64"), ["nvidia-nouveau"]);
+        // NVIDIA's HDMI sound function is not a GPU.
+        let p = plan_of("pci 0000:01:00.1 0403 10de:22bb snd_hda_intel\n", "x86_64");
+        assert!(p.fired.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn intel_tiger_lake_laptop() {
+        let p = file("laptop-intel-gen12.txt");
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        assert!(p.aur.is_empty() && p.cmdline.is_empty() && p.modprobe.is_empty());
+        assert_eq!(strs(&p.services), ["thermald.service"]);
+        assert_eq!(rows(&p), ["intel-microcode", "intel-thermald", "intel-gpu"]);
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
+        assert!(p.notes.is_empty(), "{:?}", p.notes);
+        let gpu = &p.fired[2];
+        assert_eq!(gpu.because, ["pci 0000:00:02.0 [8086:9a49]"]);
+        assert_eq!(
+            p.fired[1].because,
+            ["battery", "cpu GenuineIntel family 6 model 140"]
+        );
+    }
+
+    #[test]
+    fn intel_haswell_laptop_gets_the_older_va_driver() {
+        let p = file("laptop-intel-haswell.txt");
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-ucode",
+                "libva-intel-driver",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(
+            rows(&p),
+            ["intel-microcode", "intel-thermald", "intel-gpu-gen7"]
+        );
+        assert!(!p.packages.iter().any(|x| x == "intel-media-driver"));
+    }
+
+    #[test]
+    fn amd_apu_laptop() {
+        let p = file("laptop-amd-apu.txt");
+        assert_eq!(strs(&p.packages), ["amd-ucode", "vulkan-radeon"]);
+        assert_eq!(rows(&p), ["amd-microcode", "amd-gpu"]);
+        assert!(p.services.is_empty() && p.cmdline.is_empty());
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:c4:00.0"));
+    }
+
+    #[test]
+    fn intel_laptop_with_nvidia_turing_keeps_the_intel_gpu_primary() {
+        let p = file("laptop-intel-nvidia-turing.txt");
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
+        assert_eq!(
+            rows(&p),
+            [
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu",
+                "nvidia-turing-and-newer",
+                "nvidia-hybrid"
+            ]
+        );
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
+        let hybrid = &p.fired[4];
+        assert_eq!(
+            hybrid.because,
+            [
+                "battery",
+                "pci 0000:01:00.0 [10de:1f91]",
+                "with pci 0000:00:02.0 [8086:3e9b]"
+            ]
+        );
+        // The older recorded laptop (Tiger Lake, RTX 3060, Ampere): the same
+        // driver, and no CPU line in that recording, so no microcode.
+        let q = file("laptop-intel-nvidia.txt");
+        assert_eq!(
+            rows(&q),
+            ["intel-gpu", "nvidia-turing-and-newer"],
+            "no battery recorded: no hybrid row"
+        );
+    }
+
+    #[test]
+    fn desktop_nvidia_pascal_needs_the_legacy_driver_built() {
+        let p = file("desktop-nvidia-pascal.txt");
+        assert_eq!(strs(&p.packages), ["amd-ucode", "linux-headers"]);
+        assert_eq!(strs(&p.aur), ["nvidia-580xx-dkms", "nvidia-580xx-utils"]);
+        assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
+        assert_eq!(rows(&p), ["amd-microcode", "nvidia-maxwell-pascal-volta"]);
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(p.notes.len(), 1);
+        assert!(p.notes[0].1.contains("[simurvan]"), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn desktop_nvidia_kepler_stays_on_nouveau() {
+        let p = file("desktop-nvidia-kepler.txt");
+        assert_eq!(strs(&p.packages), ["intel-ucode"]);
+        assert!(p.aur.is_empty() && p.cmdline.is_empty(), "{p:?}");
+        assert_eq!(rows(&p), ["intel-microcode", "nvidia-nouveau"]);
+        assert!(p.notes[0].1.contains("nouveau"));
+    }
+
+    #[test]
+    fn desktop_nvidia_blackwell() {
+        let p = file("desktop-nvidia-blackwell.txt");
+        assert_eq!(
+            strs(&p.packages),
+            ["amd-ucode", "nvidia-open", "nvidia-utils", "vulkan-radeon"]
+        );
+        assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
+        assert_eq!(
+            rows(&p),
+            ["amd-microcode", "amd-gpu", "nvidia-turing-and-newer"]
+        );
+        // A desktop: the screen is where the firmware showed its own.
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:01:00.0"));
+        assert!(!rows(&p).contains(&"nvidia-hybrid"));
+    }
+
+    #[test]
+    fn virtual_machines_get_no_gpu_driver() {
+        for name in ["qemu-q35-ovmf.txt", "qemu-virtio-gpu.txt"] {
+            let p = file(name);
+            assert_eq!(
+                p,
+                Plan {
+                    primary_gpu: p.primary_gpu.clone(),
+                    ..Plan::default()
+                },
+                "{name}"
+            );
+        }
+        assert_eq!(
+            file("qemu-virtio-gpu.txt").primary_gpu.as_deref(),
+            Some("0000:00:01.0")
+        );
+    }
+
+    #[test]
+    fn microsoft_surface() {
+        let p = file("surface-laptop-3.txt");
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(
+            rows(&p),
+            [
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu",
+                "microsoft-surface"
+            ]
+        );
+        assert_eq!(
+            p.fired[3].because,
+            [
+                "dmi sys_vendor=Microsoft Corporation",
+                "dmi product_name=Surface Laptop 3"
+            ]
+        );
+        assert_eq!(p.notes.len(), 1);
+        assert_eq!(p.notes[0].0, "microsoft-surface");
+    }
+
+    #[test]
+    fn framework_laptop() {
+        let p = file("framework-13-intel.txt");
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "framework-system",
+                "intel-media-driver",
+                "intel-ucode",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(
+            rows(&p),
+            [
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu",
+                "framework"
+            ]
+        );
+        assert_eq!(p.fired[3].because, ["dmi sys_vendor=Framework"]);
+    }
+
+    #[test]
+    fn asus_rog_by_its_name_or_by_its_keyboard() {
+        let p = plan_of(
+            "dmi sys_vendor ASUSTeK COMPUTER INC.\ndmi product_family ROG Zephyrus G14\n",
+            "x86_64",
+        );
+        assert_eq!(rows(&p), ["asus-rog"]);
+        assert_eq!(strs(&p.packages), ["asusctl"]);
+        let p = plan_of("usb 1-3:1.0 03/01/01 0b05:19b6 usbhid\n", "x86_64");
+        assert_eq!(p.fired[0].because, ["usb [0b05:19b6]"]);
+        // An ASUS that is neither: nothing.
+        let p = plan_of(
+            "dmi sys_vendor ASUSTeK COMPUTER INC.\ndmi product_family Vivobook\n",
+            "x86_64",
+        );
+        assert!(p.fired.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn an_old_amd_gpu_on_radeon_gets_no_vulkan() {
+        let p = plan_of(
+            "pci 0000:01:00.0 0300 1002:6798 radeon\npci 0000:05:00.0 0300 1002:1681 amdgpu\n",
+            "x86_64",
+        );
+        // Each GPU is classified on its own: the old card by radeon, the
+        // other by amdgpu.
+        assert_eq!(rows(&p), ["amd-gpu-radeon-driver", "amd-gpu"]);
+        assert_eq!(strs(&p.packages), ["vulkan-radeon"]);
+        assert_eq!(p.fired[0].because, ["pci 0000:01:00.0 [1002:6798]"]);
+        assert_eq!(p.fired[1].because, ["pci 0000:05:00.0 [1002:1681]"]);
+    }
+
+    #[test]
+    fn two_nvidia_drivers_never_both() {
+        // A Turing card and a Pascal card: one driver only, the first row;
+        // the plan says which GPU it leaves out.
+        let p = plan_of(
+            "pci 0000:01:00.0 0300 10de:1e07 nouveau\npci 0000:02:00.0 0300 10de:1b80 nouveau\n",
+            "x86_64",
+        );
+        assert_eq!(rows(&p), ["nvidia-turing-and-newer"]);
+        assert_eq!(p.aur, Vec::<String>::new());
+        assert_eq!(p.notes.len(), 1);
+        assert_eq!(p.notes[0].0, "nvidia-maxwell-pascal-volta");
+        assert!(p.notes[0].1.contains("0000:02:00.0"), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn the_plan_is_the_same_every_time() {
+        let a = file("laptop-intel-nvidia-turing.txt");
+        let b = file("laptop-intel-nvidia-turing.txt");
+        assert_eq!(a, b);
+        assert_eq!(a.render(), b.render());
+        let text = a.render();
+        assert!(text.starts_with("# Simurvan hardware plan (ADR 0042)"));
+        assert!(text.contains("\nprimary-gpu\t0000:00:02.0\n"), "{text}");
+        assert!(text.contains("\npackage\tnvidia-open\n"));
+        assert!(text.contains("\ncmdline\tnvidia_drm.modeset=1\n"));
+        assert!(text.contains("\nrow\tnvidia-turing-and-newer\tpci 0000:01:00.0 [10de:1f91]\t"));
+        assert!(serde_json::to_string(&a).is_ok_and(|j| j.contains("\"primary_gpu\"")));
+    }
+
+    #[test]
+    fn a_bad_table_is_refused_with_every_reason() {
+        let t = Table::parse(
+            r#"
+version = 1
+exclusive = ["nope"]
+[[row]]
+id = "A"
+reason = ""
+source = []
+packages = ["Bad Name"]
+aur = ["Bad Name"]
+cmdline = ["x=1"]
+modprobe = ["install foo /bin/true"]
+services = ["foo"]
+[[row.when]]
+arch = ["riscv64"]
+[row.when.pci]
+vendor = 0x10de
+ranges = [[0x2000, 0x1000]]
+devices = [1, 1]
+[[row]]
+id = "b"
+reason = "r"
+source = ["s"]
+cmdline = ["x=2"]
+[[row.when]]
+battery = true
+[row.when.dmi]
+"#,
+        );
+        assert!(matches!(t, Err(Error::Invalid(_))), "not refused: {t:?}");
+        let all = match t {
+            Err(Error::Invalid(p)) => p.join("\n"),
+            _ => String::new(),
+        };
+        for want in [
+            "exclusive group nope has no row",
+            "row A: id is not lowercase-with-dashes",
+            "row A: no reason",
+            "row A: no source",
+            "row A: package name \"Bad Name\"",
+            "row A: Bad Name is both in packages and aur",
+            "row A: modprobe line",
+            "row A: unit \"foo\"",
+            "row A: when #1: arch \"riscv64\"",
+            "row A: when #1: range [0x2000, 0x1000] is backwards",
+            "row A: when #1: device 0x0001 listed twice",
+            "row b: kernel argument x is \"2\" here and \"1\" in row A",
+            "row b: when #1: dmi with no field",
+        ] {
+            assert!(all.contains(want), "missing {want:?} in:\n{all}");
+        }
+        // A field the format does not have is refused too.
+        assert!(matches!(
+            Table::parse("version = 1\nrow = []\ncolour = 1\n"),
+            Err(Error::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn modprobe_and_services_reach_the_plan() {
+        // The shipped table has no modprobe row yet; a table of one shows
+        // the way through.
+        let t = Table::parse(
+            r#"
+version = 1
+[[row]]
+id = "t"
+reason = "r"
+source = ["s"]
+modprobe = ["options snd_hda_intel power_save=0"]
+services = ["b.service", "a.service"]
+[[row.when]]
+[row.when.usb]
+vendor = 0x046d
+"#,
+        );
+        assert!(t.is_ok(), "{t:?}");
+        let Ok(t) = t else { return };
+        let m = Facts {
+            usb: vec![(0x046d, 0xc52b)],
+            ..Facts::default()
+        };
+        let p = plan_for(&t, &m);
+        assert_eq!(strs(&p.modprobe), ["options snd_hda_intel power_save=0"]);
+        assert_eq!(strs(&p.services), ["a.service", "b.service"]);
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob("Surface*", "Surface Laptop 3"));
+        assert!(glob("*ROG*", "ROG Zephyrus G14"));
+        assert!(glob("asus*", "ASUSTeK COMPUTER INC."));
+        assert!(glob("Framework", "Framework"));
+        assert!(!glob("Framework", "Framework Computer"));
+        assert!(!glob("*TUF*", "Vivobook"));
+        assert!(glob("a*b*c", "a-b-b-c"));
+        assert!(!glob("a*bc", "abc-"));
+        assert!(!glob("ab*ba", "aba"));
+    }
+
+    #[test]
+    fn cpuinfo_first_processor() {
+        let c = cpu(
+            "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 140\nflags\t\t: fpu vme hypervisor\n\nprocessor\t: 1\nvendor_id\t: Other\n",
+        );
+        assert_eq!(
+            c.map(|c| (c.vendor, c.family, c.model, c.flags.contains("hypervisor"))),
+            Some(("GenuineIntel".into(), Some(6), Some(140), true))
+        );
+        // aarch64's cpuinfo has no vendor_id: no CPU rows fire.
+        assert_eq!(
+            cpu("processor\t: 0\nBogoMIPS\t: 48.00\nCPU implementer\t: 0x41\n"),
+            None
+        );
+        assert_eq!(cpu(""), None);
+    }
+}

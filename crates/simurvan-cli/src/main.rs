@@ -140,6 +140,25 @@ enum Command {
     /// The running desktop's screens.
     #[command(subcommand)]
     Monitors(MonitorsCmd),
+    /// What this machine's hardware needs (ADR 0042).
+    #[command(subcommand)]
+    Hardware(HardwareCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum HardwareCmd {
+    /// Print what this machine's hardware needs by Simurvan's hardware
+    /// table: packages, kernel arguments, module options, services, the
+    /// GPU the desktop runs on, and each table row that fired with what
+    /// made it fire. Reads /sys and /proc only; installs nothing.
+    Plan {
+        /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Read ROOT/sys and ROOT/proc (tests).
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -318,9 +337,35 @@ fn main() -> ExitCode {
         Command::Machine(MachineCmd::GpuModules { root }) => machine::gpu_modules(&root),
         Command::State { check } => sys_cmds::state(check),
         Command::Monitors(MonitorsCmd::Apply { dry_run }) => machine::apply(dry_run),
+        Command::Hardware(HardwareCmd::Plan { json, root }) => hardware_plan(&root, json),
     }
 }
 
+/// `simurvan hardware plan`: the plan of ADR 0042 for this machine.
+fn hardware_plan(root: &Path, json: bool) -> ExitCode {
+    use simurvan_install_core::hardware_plan;
+    let plan = match hardware_plan::plan(root, std::env::consts::ARCH) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+    };
+    let text = if json {
+        match serde_json::to_string_pretty(&plan) {
+            Ok(j) => j + "\n",
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(EXIT_FAILED);
+            }
+        }
+    } else {
+        plan.render()
+    };
+    // A reader that stops early is not an error.
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
+    ExitCode::SUCCESS
+}
 fn load_theme(name: &str) -> Result<simurvan_theme::Theme, ExitCode> {
     match simurvan_theme::builtin(name) {
         Some(Ok(t)) => Ok(t),

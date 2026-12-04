@@ -13,7 +13,7 @@ Template: copy [0000-template.md](0000-template.md).
 | [0002](0002-rust-core.md) | Rust for the core and CLI | accepted |
 | [0003](0003-single-config-file.md) | One validated TOML file describes the machine | accepted |
 | [0004](0004-own-package-repo.md) | Our own pacman repo with release channels | accepted; the pinning is done by date, see [0012](0012-dated-arch-snapshots.md); stable by promotion, see [0013](0013-stable-channel-by-promotion.md) |
-| [0005](0005-hardware-scope.md) | Intel/AMD only until 1.0-beta | accepted |
+| [0005](0005-hardware-scope.md) | Intel/AMD only until 1.0-beta | accepted; its Intel/AMD-only scope for graphics drivers superseded by [0042](0042-the-machine-says-what-it-needs.md) (NVIDIA by generation) |
 | [0006](0006-snapshot-before-change.md) | Snapshot before every system change | accepted |
 | [0007](0007-iso-installer-uses-archinstall.md) | The ISO installer drives archinstall | accepted; to be superseded by [0022](0022-native-installer.md) (own installer) when ROADMAP phase 1B is done |
 | [0008](0008-rollback-by-subvolume-swap.md) | Undo updates in place; roll back by swapping the root subvolume | accepted |
@@ -50,3 +50,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0039](0039-faster-install-measured-per-step.md) | A faster install, measured step by step | accepted |
 | [0040](0040-one-night-from-boot-screen-to-login.md) | One night from the boot screen to the login screen | accepted |
 | [0041](0041-the-boot-screen-hands-its-frame-on.md) | The boot screen hands its last frame on, to the desktop | proposed |
+| [0042](0042-the-machine-says-what-it-needs.md) | The machine says what it needs: a hardware table as data, matched against `/sys` | accepted (2026-12-04, Saman); H1 (the table, the matcher, `simurvan hardware plan`) done; installing the plan is H2, the per-boot check H3, more makers' rows H4 |

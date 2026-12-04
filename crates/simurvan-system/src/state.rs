@@ -43,6 +43,84 @@ pub const CMDLINE_PARAMS: &[&str] = &[
     "vt.default_blu=39",
 ];
 
+/// The install's record of the hardware plan (ADR 0042 H2a).
+pub const HARDWARE_RECORD: &str = "/var/lib/simurvan/hardware-plan.json";
+
+/// The kernel arguments of the hardware plan's rows the install left for
+/// the first boot with a network (ADR 0045: `later` and `pending` in
+/// [`HARDWARE_RECORD`]) whose packages are all installed now, sorted, each
+/// once. `simurvan-hardware-later` installs those packages through
+/// `simurvan update --add`, and this fact then writes the row's arguments
+/// in the same update (its snapshot pair, health check and undo): the row
+/// applied whole. A row whose packages are not all there gives none, so no
+/// driver's argument is ever written for a driver that is not installed.
+pub fn hardware_params<E: Exec>(m: &Machine<E>) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(m.path(HARDWARE_RECORD)) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let installed = installed_names(m);
+    let strs = |x: &serde_json::Value| -> Vec<String> {
+        x.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = std::collections::BTreeSet::new();
+    for row in v["rows"].as_array().into_iter().flatten() {
+        if row["later"] != true || row["status"] != "pending" {
+            continue;
+        }
+        let pkgs: Vec<String> = strs(&row["packages"])
+            .into_iter()
+            .chain(strs(&row["nonfree"]))
+            .collect();
+        if pkgs.is_empty() || !pkgs.iter().all(|p| installed.contains(p)) {
+            continue;
+        }
+        for a in strs(&row["cmdline"]) {
+            if !a.is_empty() && !a.contains(char::is_whitespace) {
+                out.insert(a);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The names in pacman's local database (`%NAME%` of each `desc`).
+fn installed_names<E: Exec>(m: &Machine<E>) -> std::collections::BTreeSet<String> {
+    let Ok(dirs) = std::fs::read_dir(m.path("/var/lib/pacman/local")) else {
+        return std::collections::BTreeSet::new();
+    };
+    dirs.flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("desc")).ok())
+        .filter_map(|d| {
+            let mut l = d.lines();
+            while let Some(x) = l.next() {
+                if x == "%NAME%" {
+                    return l.next().map(|n| n.trim().to_owned());
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+/// Every parameter the entries must carry: [`CMDLINE_PARAMS`] and
+/// [`hardware_params`].
+fn wanted<E: Exec>(m: &Machine<E>) -> Vec<String> {
+    CMDLINE_PARAMS
+        .iter()
+        .map(|p| (*p).to_owned())
+        .chain(hardware_params(m))
+        .collect()
+}
+
 /// The unit trimming SSDs weekly (`util-linux`).
 pub const FSTRIM_TIMER: &str = "fstrim.timer";
 const FSTRIM_UNIT: &str = "/usr/lib/systemd/system/fstrim.timer";
@@ -153,6 +231,7 @@ pub fn check<E: Exec>(m: &Machine<E>) -> Vec<Report> {
 
 /// The parameters of [`CMDLINE_PARAMS`] `cmdline` lacks, leaving out those
 /// whose key it has with another value (the admin's).
+#[cfg(test)]
 fn missing<'a>(cmdline: &str) -> Vec<&'a str> {
     let words: Vec<&str> = cmdline.split_whitespace().collect();
     CMDLINE_PARAMS
@@ -164,6 +243,22 @@ fn missing<'a>(cmdline: &str) -> Vec<&'a str> {
                 .iter()
                 .any(|w| *w == key || w.split_once('=').is_some_and(|(k, _)| k == key))
         })
+        .collect()
+}
+
+/// The parameters of `wanted` that `cmdline` lacks, leaving out those whose
+/// key it has with another value (the admin's).
+fn missing_of(cmdline: &str, wanted: &[String]) -> Vec<String> {
+    let words: Vec<&str> = cmdline.split_whitespace().collect();
+    wanted
+        .iter()
+        .filter(|p| {
+            let key = p.split_once('=').map_or(p.as_str(), |(k, _)| k);
+            !words
+                .iter()
+                .any(|w| *w == key || w.split_once('=').is_some_and(|(k, _)| k == key))
+        })
+        .cloned()
         .collect()
 }
 
@@ -190,11 +285,18 @@ fn cmdline_status<E: Exec>(m: &Machine<E>) -> Status {
         Ok(c) => c,
         Err(e) => return Status::Differs(format!("the Limine config cannot be read: {e}")),
     };
+    let want = wanted(m);
     let lacking: Vec<String> = config
         .entries
         .iter()
-        .filter(|e| !missing(&e.cmdline).is_empty())
-        .map(|e| format!("{} lacks {}", e.title, missing(&e.cmdline).join(" ")))
+        .filter(|e| !missing_of(&e.cmdline, &want).is_empty())
+        .map(|e| {
+            format!(
+                "{} lacks {}",
+                e.title,
+                missing_of(&e.cmdline, &want).join(" ")
+            )
+        })
         .collect();
     if !lacking.is_empty() {
         return Status::Differs(lacking.join("; "));
@@ -207,7 +309,7 @@ fn cmdline_status<E: Exec>(m: &Machine<E>) -> Status {
         .into_iter()
         .collect();
     let running = std::fs::read_to_string(m.path("/proc/cmdline")).unwrap_or_default();
-    let not_running = missing(&running);
+    let not_running = missing_of(&running, &want);
     if !not_running.is_empty() {
         return Status::Reboot(format!("{} after the next boot", not_running.join(" ")));
     }
@@ -378,10 +480,11 @@ pub fn converge<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
 fn converge_cmdline<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     let now = limine::read_config(m)?;
     let mut next = now.clone();
+    let want = wanted(m);
     for e in &mut next.entries {
-        for p in missing(&e.cmdline) {
+        for p in missing_of(&e.cmdline, &want) {
             e.cmdline.push(' ');
-            e.cmdline.push_str(p);
+            e.cmdline.push_str(&p);
         }
     }
     if next == now {
@@ -597,6 +700,57 @@ mod tests {
         assert!(matches!(status(&m, "cmdline"), Some(Status::Reboot(_))));
         assert_eq!(status(&m, "fstrim"), Some(Status::Holds));
         assert!(m.exec.done());
+    }
+
+    /// The install's record with one row left for the first boot (ADR
+    /// 0045), NVIDIA's, and one applied; `installed` in pacman's database.
+    fn hardware_record(root: &Path, installed: &[&str]) {
+        let rec = root.join(HARDWARE_RECORD.trim_start_matches('/'));
+        let _ = std::fs::create_dir_all(rec.parent().unwrap_or(root));
+        let _ = std::fs::write(
+            &rec,
+            r#"{"format":4,"rows":[
+              {"row":"intel-gpu","status":"applied","later":false,"packages":["intel-media-driver"],"nonfree":[],"cmdline":["i915.x=1"]},
+              {"row":"nvidia-turing-and-newer","status":"pending","later":true,"packages":["nvidia-open","nvidia-utils"],"nonfree":[],"cmdline":["nvidia_drm.fbdev=1","nvidia_drm.modeset=1"]},
+              {"row":"own","status":"pending","later":false,"packages":["x"],"nonfree":[],"cmdline":["own.y=1"]}]}"#,
+        );
+        for n in installed {
+            let d = root.join(format!("var/lib/pacman/local/{n}-1-1"));
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("desc"), format!("%NAME%\n{n}\n\n%VERSION%\n1-1\n"));
+        }
+    }
+
+    #[test]
+    fn a_row_left_for_the_first_boot_gets_its_arguments_once_its_driver_is_installed() {
+        let full = full_cmdline();
+        let t = setup(&full, &full, true);
+        assert!(t.is_some(), "test machine");
+        let Some(t) = t else { return };
+        let m = machine(t.path(), Script::default());
+        // Waiting: its driver is not installed, so no argument for it.
+        hardware_record(t.path(), &["nvidia-open"]);
+        assert_eq!(hardware_params(&m), Vec::<String>::new());
+        assert_eq!(status(&m, "cmdline"), Some(Status::Holds));
+        assert_eq!(converge(&m).ok(), Some(Vec::new()));
+        // simurvan-hardware-later installed it: the same update writes the
+        // row's arguments, in every entry, and nothing of the other rows.
+        hardware_record(t.path(), &["nvidia-open", "nvidia-utils"]);
+        assert_eq!(
+            hardware_params(&m),
+            ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+        );
+        assert!(matches!(status(&m, "cmdline"), Some(Status::Differs(_))));
+        assert_eq!(converge(&m).ok().map(|d| d.len()), Some(1));
+        for p in ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"] {
+            assert!(all_entries_have(&m, p), "{p}");
+        }
+        assert!(!all_entries_have(&m, "i915.x=1") && !all_entries_have(&m, "own.y=1"));
+        assert!(matches!(status(&m, "cmdline"), Some(Status::Reboot(_))));
+        assert_eq!(converge(&m).ok(), Some(Vec::new()), "once");
+        // No record, or one that is not JSON: nothing beyond Simurvan's own.
+        let _ = std::fs::write(m.path(HARDWARE_RECORD), "not json");
+        assert_eq!(hardware_params(&m), Vec::<String>::new());
     }
 
     #[test]

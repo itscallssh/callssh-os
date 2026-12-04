@@ -22,7 +22,9 @@
 #
 # Writes root.tar.zst (the root without /boot and without the files LIVE
 # holds byte for byte), boot.tar.zst, shared.list (those files, by
-# SHA-256, copied from the live system at install) and packages.txt.
+# SHA-256, copied from the live system at install) and packages.txt; and,
+# through iso/driver-cache.sh, the driver cache in TREE/simurvan/drivers
+# (ADR 0045).
 set -Eeuo pipefail
 shopt -s inherit_errexit
 
@@ -65,6 +67,10 @@ for f in "${own_files[@]}"; do
     nv=$(pacman -Qp -- "$f") || die "cannot read $f"
     grep -qxF -- "$nv" "$out/packages.txt" || die "the image does not have $nv"
 done
+
+# The driver cache (ADR 0045): what the hardware table can give and the
+# image lacks, from the same snapshot, beside the image on the medium.
+"$HERE/driver-cache.sh" "$tgt" "$tree" "$installer" "$conf"
 
 # What each machine makes for itself at install (steps::unpack): its pacman
 # keyring and machine id. The cache and logs of this build, the initramfs

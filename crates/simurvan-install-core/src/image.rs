@@ -240,6 +240,13 @@ impl<E: Exec> std::fmt::Debug for Found<'_, E> {
 }
 
 impl<E: Exec> Found<'_, E> {
+    /// The medium's root, as seen from the live system (its driver cache,
+    /// ADR 0045, is read from there while the image holds it mounted).
+    #[must_use]
+    pub fn medium_root(&self) -> &Path {
+        self.medium.root()
+    }
+
     /// The image's directory, as seen from the live system.
     #[must_use]
     pub fn dir(&self) -> PathBuf {

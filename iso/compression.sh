@@ -47,3 +47,43 @@ iso_profile_sfs() {
     # shellcheck disable=SC2016  # expanded by the inner bash
     [[ $(bash -c 'declare -A file_permissions; source "$1"; echo "${airootfs_image_tool_options[*]}"' _ "$f") == "${SFS_OPTS[*]}" ]]
 }
+
+# iso_size_check PROFILE BYTES MARGIN_MIB: whether an ISO of BYTES may be
+# kept (ADR 0045). A release ISO must be under GitHub's 2 GiB (2048 MiB)
+# limit for one release file by at least MARGIN_MIB (iso/driver-cache.conf),
+# so a snapshot move that grows it fails the build while there is still
+# room to decide what to drop; a fast one must fit the 3 GiB stick of its
+# medium test (2900 MiB, ADR 0037). Prints the verdict with the room left;
+# returns 1 when it may not be kept.
+iso_size_check() {
+    local profile=$1 bytes=$2 margin=${3:-}
+    local mib=$((bytes >> 20)) limit
+    case $profile in
+        release)
+            [[ $margin =~ ^[0-9]+$ ]] || { printf 'iso: no margin given for a release ISO\n' >&2; return 1; }
+            limit=2048
+            if ((bytes >= limit << 20)); then
+                printf "the ISO is %s bytes (%s MiB): over GitHub's 2 GiB limit for a release file\n" "$bytes" "$mib"
+                return 1
+            fi
+            if ((bytes > (limit - margin) << 20)); then
+                printf "the ISO is %s MiB: %s MiB under GitHub's 2 GiB limit, less than the %s MiB margin (iso/driver-cache.conf, ADR 0045); make room before it grows past the limit\n" \
+                    "$mib" "$(((limit << 20) - bytes >> 20))" "$margin"
+                return 1
+            fi
+            printf "the ISO is %s MiB (release compression), %s MiB under GitHub's 2 GiB limit (margin %s MiB)\n" \
+                "$mib" "$(((limit << 20) - bytes >> 20))" "$margin"
+            ;;
+        fast)
+            if ((bytes >= 2900 << 20)); then
+                printf "the fast ISO is %s bytes: over the 2900 MiB its medium test's 3 GiB stick holds\n" "$bytes"
+                return 1
+            fi
+            printf 'the ISO is %s MiB (fast compression)\n' "$mib"
+            ;;
+        *)
+            printf 'iso: unknown profile "%s"\n' "$profile" >&2
+            return 1
+            ;;
+    esac
+}

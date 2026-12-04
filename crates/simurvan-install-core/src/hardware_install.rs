@@ -56,8 +56,10 @@ pub const MODPROBE: &str = "/etc/modprobe.d/simurvan-hardware.conf";
 /// [`RECORD`]'s format. 2 (ADR 0042 H2b): the packages of Simurvan's own
 /// repository are `simurvan` in each row and in the plan (1 called them
 /// `aur`). 3 (ADR 0043): `nonfree` in each row, the plan and the decision,
-/// and `nonfree_repo`.
-pub const FORMAT: u32 = 3;
+/// and `nonfree_repo`. 4 (ADR 0045): `later` in each row (the first boot
+/// with a network installs it) and in the decision, and `cached` (what came
+/// from the medium's driver cache).
+pub const FORMAT: u32 = 4;
 /// The repository a row's `nonfree` packages come from (ADR 0043).
 pub const NONFREE_REPO: &str = "simurvan-nonfree";
 
@@ -84,6 +86,10 @@ pub struct RowOutcome {
     /// Why it is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// Pending only until the first boot with a network (ADR 0045):
+    /// `simurvan-hardware-later` installs its packages from the machine's
+    /// own snapshot then, and the row is applied whole.
+    pub later: bool,
     pub packages: Vec<String>,
     pub simurvan: Vec<String>,
     /// From `[simurvan-nonfree]` (ADR 0043).
@@ -102,6 +108,16 @@ impl RowOutcome {
         if self.applied() {
             self.status = PENDING;
             self.why = Some(why);
+        }
+    }
+
+    /// Pending for `why`, and installed on the first boot with a network
+    /// (ADR 0045): only for a row whose packages that can reach (Arch's
+    /// snapshot, `[simurvan-nonfree]`), never one of `[simurvan]`.
+    fn pend_later(&mut self, why: String) {
+        if self.applied() {
+            self.pend(why);
+            self.later = self.simurvan.is_empty();
         }
     }
 
@@ -178,10 +194,18 @@ pub struct Decision {
     /// `[simurvan-nonfree]` as the install read it; `None` when no row
     /// needed it, or it was not read.
     pub nonfree_repo: Option<NonfreeRepo>,
-    /// The packages the install added to the base set's pacstrap
-    /// transaction: those of `packages` the base set lacks, then `nonfree`
-    /// (empty with the system image).
+    /// The packages the install added to the base set: with pacstrap,
+    /// those of `packages` the base set lacks, then `nonfree`, in its one
+    /// transaction; with the system image, those of `packages` the image
+    /// lacks, from the medium's driver cache (ADR 0045).
     pub added: Vec<String>,
+    /// Every package the install took from the medium's driver cache (ADR
+    /// 0045): `added` and the dependencies the image lacked, once
+    /// installed. Empty with pacstrap.
+    pub cached: Vec<String>,
+    /// The packages of the rows left for the first boot with a network
+    /// (ADR 0045), each once: Arch's and `[simurvan-nonfree]`'s.
+    pub later: Vec<String>,
     /// The applied rows' kernel arguments.
     pub cmdline: Vec<String>,
     /// The kernel command line written into the boot entry, once written.
@@ -229,6 +253,8 @@ impl Decision {
             nonfree: Vec::new(),
             nonfree_repo: None,
             added: Vec::new(),
+            cached: Vec::new(),
+            later: Vec::new(),
             cmdline: Vec::new(),
             kernel_cmdline: None,
             modprobe: Vec::new(),
@@ -261,6 +287,7 @@ impl Decision {
                     because: f.because.clone(),
                     status: PENDING,
                     why: Some("the row is not in this table".into()),
+                    later: false,
                     packages: Vec::new(),
                     simurvan: Vec::new(),
                     nonfree: Vec::new(),
@@ -280,13 +307,21 @@ impl Decision {
             if !r.simurvan.is_empty() {
                 o.pend(simurvan_pending(r));
             } else if !r.nonfree.is_empty() {
+                // Whatever kept it (no network, no build for this linux
+                // yet, the image): the first boot with a network tries.
                 if let Err(why) = (check.nonfree)(&missing, &r.nonfree) {
-                    o.pend(stays_on_nouveau(r, why));
+                    o.pend_later(stays_on_nouveau(r, why));
                 }
             } else if !missing.is_empty()
                 && let Err(why) = (check.arch)(&missing)
             {
-                o.pend(why);
+                // With the image, what the driver cache lacks comes from
+                // the snapshot on the first boot with a network (ADR 0045);
+                // with pacstrap, pacman itself refused the row.
+                match source {
+                    Source::Image => o.pend_later(stays_on_nouveau(r, why)),
+                    Source::Pacstrap => o.pend(why),
+                }
             }
             d.rows.push(o);
         }
@@ -303,19 +338,54 @@ impl Decision {
     }
 
     /// Every applied row becomes pending, for `why`: the base set alone.
-    pub fn fall_back(&mut self, why: &str) {
+    /// With `later` (a download or the driver cache failed, not pacman
+    /// refusing the set), the rows that have packages are left for the
+    /// first boot with a network (ADR 0045).
+    pub fn fall_back(&mut self, why: &str, later: bool) {
         for o in &mut self.rows {
             if o.gives() {
-                o.pend(format!("fell back to the base set: {why}"));
+                let why = format!("fell back to the base set: {why}");
+                if later && !(o.packages.is_empty() && o.nonfree.is_empty()) {
+                    o.pend_later(why);
+                } else {
+                    o.pend(why);
+                }
             }
         }
         self.fallback.push(why.to_owned());
         self.packages.clear();
         self.nonfree.clear();
         self.added.clear();
+        self.cached.clear();
         self.cmdline.clear();
         self.modprobe.clear();
         self.services.clear();
+        self.later = self.later_packages();
+    }
+
+    /// The rows that needed what was added to the image (from the driver
+    /// cache, ADR 0045) become pending for `why`, left for the first boot
+    /// with a network; a row the image itself holds (`base`) stays
+    /// applied, since nothing of it was in the failed transaction.
+    pub fn fall_back_added(&mut self, why: &str, base: &[String]) {
+        for o in &mut self.rows {
+            if o.applied() && o.packages.iter().any(|p| !base.contains(p)) {
+                o.pend_later(format!("fell back to the image: {why}"));
+            }
+        }
+        self.fallback.push(why.to_owned());
+        self.cached.clear();
+        self.recompute(base);
+    }
+
+    /// The packages of the rows left for the first boot, each once.
+    fn later_packages(&self) -> Vec<String> {
+        sorted(
+            self.rows
+                .iter()
+                .filter(|o| !o.applied() && o.later)
+                .flat_map(|o| o.packages.iter().chain(&o.nonfree).cloned()),
+        )
     }
 
     /// After the packages are in: an applied row with a package the new
@@ -335,7 +405,7 @@ impl Decision {
                 .map(String::as_str)
                 .collect();
             if !gone.is_empty() {
-                o.pend(format!(
+                o.pend_later(format!(
                     "{} not installed on the new system",
                     gone.join(", ")
                 ));
@@ -363,8 +433,17 @@ impl Decision {
                 .chain(&self.nonfree)
                 .cloned()
                 .collect(),
-            Source::Image => Vec::new(),
+            Source::Image => self
+                .packages
+                .iter()
+                .filter(|p| !base.contains(p))
+                .cloned()
+                .collect(),
         };
+        if self.added.is_empty() {
+            self.cached.clear();
+        }
+        self.later = self.later_packages();
     }
 
     /// The applied rows' module lines as one file, [`MODPROBE`], under a
@@ -422,6 +501,12 @@ impl Decision {
             let what = gives_words(o);
             if o.applied() {
                 out.push(format!("{}: {what} ({})", o.row, one_line(&o.reason)));
+            } else if o.later {
+                out.push(format!(
+                    "{}: pending until the first boot with a network, {} ({what} installs then, on its own)",
+                    o.row,
+                    o.why.as_deref().unwrap_or("not applied")
+                ));
             } else {
                 out.push(format!(
                     "{}: pending, {} ({what} not installed)",
@@ -454,6 +539,7 @@ fn outcome(r: &Row, because: &[String]) -> RowOutcome {
         because: because.to_vec(),
         status: APPLIED,
         why: None,
+        later: false,
         packages: sorted(r.packages.iter().cloned()),
         simurvan: sorted(r.simurvan.iter().cloned()),
         nonfree: sorted(r.nonfree.iter().cloned()),
@@ -603,13 +689,32 @@ pub fn not_in_image(missing: &[String]) -> String {
     )
 }
 
+/// Why a package comes on the first boot (ADR 0045): the image does not
+/// hold it, nor the medium's driver cache (`lacking`: what the cache
+/// lacks of the row's closure, or why the cache cannot be used).
+pub fn not_in_cache(missing: &[String], lacking: &str) -> String {
+    format!(
+        "{} not in this medium's driver cache ({lacking})",
+        missing.join(", ")
+    )
+}
+
 /// What the installer shows before the install: the decision with the
 /// availability it can know without touching anything. With the system
 /// image, a package counts as there when the base set names it (the image
-/// is built from that list), and a `[simurvan-nonfree]` package never does;
-/// without, every package of the snapshot and of `[simurvan-nonfree]`
-/// counts (the install checks them against both, and says why a row waits).
-pub fn preview(table: &Table, plan: Plan, arch: &str, image: bool, base: &[String]) -> Decision {
+/// is built from that list) or the medium's driver cache has it and what it
+/// needs (`cache`, ADR 0045), and a `[simurvan-nonfree]` package never does
+/// (the first boot with a network brings what does not); without, every
+/// package of the snapshot and of `[simurvan-nonfree]` counts (the install
+/// checks them against both, and says why a row waits).
+pub fn preview(
+    table: &Table,
+    plan: Plan,
+    arch: &str,
+    image: bool,
+    base: &[String],
+    cache: Option<&crate::driver_cache::Index>,
+) -> Decision {
     if image {
         Decision::decide(
             table,
@@ -618,7 +723,13 @@ pub fn preview(table: &Table, plan: Plan, arch: &str, image: bool, base: &[Strin
             Source::Image,
             base,
             &mut Checks {
-                arch: &mut |m| Err(not_in_image(m)),
+                arch: &mut |m| match cache {
+                    Some(c) => c
+                        .files_for(m)
+                        .map(|_| ())
+                        .map_err(|lack| not_in_cache(m, &format!("it lacks {}", lack.join(", ")))),
+                    None => Err(not_in_cache(m, "this medium has none")),
+                },
                 nonfree: &mut |_, nf| Err(nonfree_not_in_image(nf)),
             },
         )
@@ -812,10 +923,10 @@ mod tests {
         assert!(d.nonfree.is_empty() && d.added.is_empty() && d.cmdline.is_empty());
         assert!(d.modprobe_conf().is_none() && d.services.is_empty());
         assert!(d.summary()[1].starts_with(
-            "nvidia-maxwell-pascal-volta: pending, no build for this install's linux"
+            "nvidia-maxwell-pascal-volta: pending until the first boot with a network, no build for this install's linux"
         ));
         assert!(d.summary()[1].ends_with(
-            "(nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
+            "(nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)"
         ));
     }
 
@@ -862,8 +973,12 @@ mod tests {
             "x86_64",
             true,
             &base(),
+            None,
         );
         assert_eq!(p.rows[1].status, "pending");
+        // ADR 0045: the first boot with a network brings it.
+        assert!(p.rows[1].later);
+        assert_eq!(strs(&p.later), ["nvidia-580xx", "nvidia-580xx-utils"]);
         assert_eq!(
             p.rows[1].why.as_deref(),
             Some(
@@ -878,8 +993,10 @@ mod tests {
             "x86_64",
             false,
             &base(),
+            None,
         );
         assert_eq!(p.rows[1].status, "applied");
+        assert!(!p.rows[1].later && p.later.is_empty());
     }
 
     #[test]
@@ -948,6 +1065,8 @@ vendor = 0x046d
             d.rows[1].why.as_deref(),
             Some("nvidia-580xx not installed on the new system")
         );
+        assert!(d.rows[1].later);
+        assert_eq!(strs(&d.later), ["nvidia-580xx", "nvidia-580xx-utils"]);
         assert!(d.nonfree.is_empty() && d.cmdline.is_empty());
     }
 
@@ -966,7 +1085,7 @@ vendor = 0x046d
             )
         );
         let v: serde_json::Value = serde_json::from_str(&d.to_json()).unwrap_or_default();
-        assert_eq!(v["format"], 3);
+        assert_eq!(v["format"], FORMAT);
         assert_eq!(v["nonfree"][0], "nvidia-580xx");
         assert_eq!(v["nonfree_repo"]["linux"], "7.3.6.arch1-1");
         assert_eq!(v["nonfree_repo"]["in_pacman_conf"], true);
@@ -1021,9 +1140,11 @@ vendor = 0x046d
         assert_eq!(
             d.rows[3].why.as_deref(),
             Some(
-                "nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing"
+                "nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing; the GPU stays on the kernel's nouveau driver"
             )
         );
+        // Each waiting row is left for the first boot (ADR 0045).
+        assert!(d.rows.iter().skip(1).all(|o| o.later));
         assert_eq!(strs(&d.packages), ["intel-ucode"]);
         assert_eq!(
             d.added,
@@ -1038,8 +1159,165 @@ vendor = 0x046d
             "x86_64",
             true,
             &base(),
+            None,
         );
         assert_eq!(status(&p), status(&d));
+    }
+
+    /// The driver cache of an ISO built by `iso/driver-cache.sh` with
+    /// `iso/driver-cache.conf` (ADR 0045): every package the table names
+    /// but those left out, each needing itself (a dependency the image
+    /// lacks would be listed beside it).
+    fn cache_index() -> crate::driver_cache::Index {
+        let leave_out = crate::driver_cache::leave_out();
+        let mut ix = crate::driver_cache::Index {
+            snapshot: "2026/11/29".into(),
+            ..Default::default()
+        };
+        for p in table().arch_packages("x86_64") {
+            if leave_out.contains(&p) || base().contains(&p) {
+                continue;
+            }
+            ix.files
+                .insert(p.clone(), format!("{p}-1-1-x86_64.pkg.tar.zst"));
+            ix.needs.insert(p.clone(), vec![p.clone()]);
+        }
+        ix
+    }
+
+    #[test]
+    fn with_the_driver_cache_an_offline_install_gets_all_but_what_it_leaves_out() {
+        let ix = cache_index();
+        let d = Decision::decide(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            Source::Image,
+            &base(),
+            &mut Checks {
+                arch: &mut |m| {
+                    ix.files_for(m)
+                        .map(|_| ())
+                        .map_err(|l| not_in_cache(m, &format!("it lacks {}", l.join(", "))))
+                },
+                nonfree: &mut |_, nf| Err(nonfree_not_in_image(nf)),
+            },
+        );
+        assert_eq!(
+            status(&d),
+            [
+                ("intel-microcode", "applied"),
+                ("intel-thermald", "applied"),
+                ("intel-gpu-gen8-to-gen11", "applied"),
+                ("nvidia-turing-and-newer", "pending"),
+                ("nvidia-hybrid", "pending"),
+            ]
+        );
+        assert_eq!(
+            d.rows[3].why.as_deref(),
+            Some(
+                "nvidia-open, nvidia-utils not in this medium's driver cache (it lacks nvidia-open, nvidia-utils); the GPU stays on the kernel's nouveau driver"
+            )
+        );
+        // nvidia-prime needs nvidia-utils, so the cache leaves it out too
+        // (iso/driver-cache.conf) and the hybrid row waits with NVIDIA's.
+        assert!(d.rows[3].later && d.rows[4].later && !d.rows[2].later);
+        // What the image lacks comes from the cache; NVIDIA's driver, its
+        // prime-run and its arguments wait for the first boot.
+        assert_eq!(
+            strs(&d.added),
+            ["intel-media-driver", "thermald", "vulkan-intel"]
+        );
+        assert_eq!(
+            strs(&d.later),
+            ["nvidia-open", "nvidia-prime", "nvidia-utils"]
+        );
+        assert_eq!(d.cmdline, Vec::<String>::new());
+        assert_eq!(strs(&d.services), ["thermald.service"]);
+        assert!(
+            d.summary().iter().any(|l| l.starts_with(
+                "nvidia-turing-and-newer: pending until the first boot with a network, nvidia-open, nvidia-utils not in this medium's driver cache"
+            ) && l.ends_with("(nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)")),
+            "{:?}",
+            d.summary()
+        );
+        // The preview reads the same cache and says the same.
+        let p = preview(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            true,
+            &base(),
+            Some(&ix),
+        );
+        assert_eq!(status(&p), status(&d));
+        assert_eq!(p.later, d.later);
+    }
+
+    #[test]
+    fn a_failed_cache_install_demotes_only_the_rows_that_needed_it() {
+        let ix = cache_index();
+        let mut d = Decision::decide(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            Source::Image,
+            &base(),
+            &mut Checks {
+                arch: &mut |m| ix.files_for(m).map(|_| ()).map_err(|l| l.join(", ")),
+                nonfree: &mut |_, nf| Err(nonfree_not_in_image(nf)),
+            },
+        );
+        d.fall_back_added("pacman refused", &base());
+        assert_eq!(
+            status(&d),
+            [
+                ("intel-microcode", "applied"),
+                ("intel-thermald", "pending"),
+                ("intel-gpu-gen8-to-gen11", "pending"),
+                ("nvidia-turing-and-newer", "pending"),
+                ("nvidia-hybrid", "pending"),
+            ]
+        );
+        assert!(d.rows.iter().skip(1).all(|o| o.later));
+        assert!(d.added.is_empty() && d.services.is_empty() && d.cached.is_empty());
+        assert_eq!(strs(&d.packages), ["intel-ucode"]);
+        assert_eq!(d.fallback, ["pacman refused"]);
+    }
+
+    #[test]
+    fn a_failed_cache_or_download_leaves_the_rows_for_the_first_boot_and_a_refusal_does_not() {
+        let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
+        d.fall_back("downloading the hardware packages failed", true);
+        assert!(d.rows.iter().all(|o| o.status == "pending" && o.later));
+        assert_eq!(
+            strs(&d.later),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
+        d.fall_back("pacstrap failed: conflicting files", false);
+        assert!(d.rows.iter().all(|o| !o.later) && d.later.is_empty());
+        // pacman refusing a row is not something a network fixes.
+        let r = Decision::decide(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            Source::Pacstrap,
+            &base(),
+            &mut Checks {
+                arch: &mut |_| Err("refused by pacman: x".into()),
+                nonfree: &mut |_, _| Ok(()),
+            },
+        );
+        assert!(r.rows.iter().all(|o| !o.later));
     }
 
     #[test]
@@ -1082,7 +1360,10 @@ vendor = 0x046d
     #[test]
     fn falling_back_leaves_the_base_set_and_says_why() {
         let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
-        d.fall_back("pacstrap with the hardware packages failed: conflicting files");
+        d.fall_back(
+            "pacstrap with the hardware packages failed: conflicting files",
+            false,
+        );
         assert!(d.rows.iter().all(|o| o.status == "pending"));
         assert!(d.packages.is_empty() && d.added.is_empty() && d.cmdline.is_empty());
         assert!(d.services.is_empty() && d.modprobe_conf().is_none());
@@ -1276,6 +1557,8 @@ vendor = 0x046d
             ("nonfree_repo", ".nonfree_repo == null"),
             ("added", "(.added | length) == 0"),
             ("kernel_cmdline", "(.kernel_cmdline | type)"),
+            ("cached", "(.cached | length) == 0"),
+            ("later", "(.later | length) == 0"),
         ] {
             assert!(v.get(field).is_some(), "the record has no {field}");
             assert!(
@@ -1283,6 +1566,14 @@ vendor = 0x046d
                 "tests/e2e/iso-guest.sh must check {check}"
             );
         }
+        assert!(
+            guest.contains("'^\\[ ok \\] hardware +the hardware plan is on this machine'"),
+            "tests/e2e/iso-guest.sh must check doctor's hardware check"
+        );
+        assert!(
+            guest.contains("! systemctl is-enabled --quiet simurvan-hardware-later.timer"),
+            "tests/e2e/iso-guest.sh must check that nothing waits for the first boot"
+        );
         assert!(v["plan"].get("nonfree").is_some());
         assert!(guest.contains("(.plan.nonfree | length) == 0"));
         assert!(
@@ -1300,8 +1591,11 @@ vendor = 0x046d
         assert!(j.ends_with("}\n"));
         assert_eq!(j, pacstrap_with(&d).to_json(), "byte for byte");
         let v: serde_json::Value = serde_json::from_str(&j).unwrap_or_default();
-        assert_eq!(v["format"], 3);
+        assert_eq!(v["format"], 4);
         assert_eq!(v["source"], "pacstrap");
+        assert_eq!(v["rows"][3]["later"], false);
+        assert_eq!(v["later"].as_array().map(Vec::len), Some(0));
+        assert_eq!(v["cached"].as_array().map(Vec::len), Some(0));
         assert_eq!(v["arch"], "x86_64");
         assert_eq!(v["table_sha256"].as_str().map(str::len), Some(64));
         assert_eq!(v["plan"]["primary_gpu"], "0000:00:02.0");

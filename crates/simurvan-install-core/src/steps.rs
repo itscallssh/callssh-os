@@ -640,6 +640,56 @@ fn decide_pacstrap<E: Exec>(
     }
 }
 
+/// The timer that installs, on the first boot with a network, the rows
+/// the install left for later (ADR 0045).
+pub const HARDWARE_LATER_TIMER: &str = "simurvan-hardware-later.timer";
+
+/// Install `added` from the medium's driver cache into the new system at
+/// `mnt` (ADR 0045): each file the packages need, with its signature,
+/// copied into the new system's own cache and checked against the signed
+/// manifest, then one `pacman -U` in the new system that requires every
+/// package's signature and reads no repository. Returns the packages
+/// installed from the cache. Nothing is half done: pacman's transaction is
+/// whole or nothing, and a file that is not as built stops it before.
+fn from_cache<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    mnt: &str,
+    c: &crate::driver_cache::Cache,
+    added: &[String],
+    progress: &mut dyn FnMut(Event),
+) -> Result<Vec<String>, String> {
+    use crate::driver_cache::{CONF_PATH, PACMAN_CONF, PKG_DIR};
+    let files = c
+        .index
+        .files_for(added)
+        .map_err(|lack| format!("the cache lacks {}", lack.join(", ")))?;
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    let list: Vec<String> = files.iter().map(|(_, f)| f.clone()).collect();
+    let bytes = c.copy(&list, &m.path(&format!("{mnt}{PKG_DIR}")))?;
+    progress(Event::Note(format!(
+        "hardware: {} packages ({} MiB) from the medium's driver cache, checked: {}",
+        names.len(),
+        bytes >> 20,
+        names.join(", ")
+    )));
+    write(m, env, STEPS[6], CONF_PATH, PACMAN_CONF).map_err(|e| e.to_string())?;
+    let paths: Vec<String> = list.iter().map(|f| format!("{PKG_DIR}/{f}")).collect();
+    let mut args = vec![
+        "pacman",
+        "--config",
+        CONF_PATH,
+        "-U",
+        "--noconfirm",
+        "--needed",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let r = chroot(m, env, STEPS[6], &args);
+    let _ = std::fs::remove_file(m.path(&format!("{mnt}{CONF_PATH}")));
+    r.map_err(|e| why(&e))?;
+    Ok(names)
+}
+
 /// The table and the plan this machine gets, or why there is none.
 pub type Hardware = Result<(crate::hardware_plan::Table, crate::hardware_plan::Plan), String>;
 
@@ -664,7 +714,12 @@ pub fn hardware_preview<E: Exec>(m: &Machine<E>, env: &Env) -> Vec<String> {
     match hardware_plan(m, arch) {
         Ok((t, p)) => {
             let base = packages(m, env).unwrap_or_default();
-            crate::hardware_install::preview(&t, p, arch, image, &base).summary()
+            // The driver cache as the medium lists it (ADR 0045); the
+            // install checks it against the signed manifest before use.
+            let cache = image
+                .then(|| crate::driver_cache::peek(&m.path(crate::medium::BOOTMNT)))
+                .flatten();
+            crate::hardware_install::preview(&t, p, arch, image, &base, cache.as_ref()).summary()
         }
         Err(why) => crate::hardware_install::Decision::unavailable(
             arch,
@@ -1655,7 +1710,9 @@ fn install_steps<E: Exec>(
                 why(&e)
             );
             progress(Event::Note(format!("hardware: {why}")));
-            hwd.fall_back(&why);
+            // A download that failed: the first boot with a network tries
+            // again (ADR 0045).
+            hwd.fall_back(&why, true);
             nonfree_conf = None;
             download(m, env, mnt, &fr, None, &base)?;
         }
@@ -1669,8 +1726,11 @@ fn install_steps<E: Exec>(
     if let Some(f) = &found {
         unpack(m, env, mnt, f, progress)?;
         // Nothing is downloaded with the image (ADR 0027): a row applies
-        // when the image already holds all its packages.
+        // when the image already holds all its packages, or the medium's
+        // driver cache holds what the image lacks (ADR 0045); the rest is
+        // left for the first boot with a network.
         let held: Vec<String> = hwi::installed_names(&m.path(mnt)).into_iter().collect();
+        let cache = crate::driver_cache::open_at(m, f.medium_root());
         hwd = match hw {
             Ok((t, p)) => Decision::decide(
                 t,
@@ -1679,12 +1739,30 @@ fn install_steps<E: Exec>(
                 Source::Image,
                 &held,
                 &mut hwi::Checks {
-                    arch: &mut |miss| Err(hwi::not_in_image(miss)),
+                    arch: &mut |miss| match &cache {
+                        Ok(Some(c)) => c.index.files_for(miss).map(|_| ()).map_err(|lack| {
+                            hwi::not_in_cache(miss, &format!("it lacks {}", lack.join(", ")))
+                        }),
+                        Ok(None) => Err(hwi::not_in_cache(miss, "this medium has none")),
+                        Err(e) => Err(hwi::not_in_cache(miss, &format!("not used: {e}"))),
+                    },
                     nonfree: &mut |_, nf| Err(hwi::nonfree_not_in_image(nf)),
                 },
             ),
             Err(why) => Decision::unavailable(arch, Source::Image, why),
         };
+        if let (Ok(Some(c)), false) = (&cache, hwd.added.is_empty()) {
+            match from_cache(m, env, mnt, c, &hwd.added, progress) {
+                Ok(names) => hwd.cached = names,
+                Err(e) => {
+                    // The base system is unpacked and whole; the rows wait
+                    // for the first boot, which downloads them.
+                    let why = format!("installing from the driver cache failed ({e})");
+                    progress(Event::Note(format!("hardware: {why}")));
+                    hwd.fall_back_added(&why, &held);
+                }
+            }
+        }
     } else {
         let pkgs = hwi::pacstrap_list(&base, &hwd);
         let mut args = Vec::new();
@@ -1707,7 +1785,7 @@ fn install_steps<E: Exec>(
                 why(&e)
             );
             progress(Event::Note(format!("hardware: {why}")));
-            hwd.fall_back(&why);
+            hwd.fall_back(&why, false);
             let mut args = vec!["-K", mnt];
             args.extend(base.iter().map(String::as_str));
             run(m, STEPS[6], "pacstrap", &args)?;
@@ -2110,6 +2188,21 @@ fn install_steps<E: Exec>(
             simurvan_system::state::FSTRIM_TIMER,
         ],
     )?;
+    // The rows left for the first boot with a network (ADR 0045): their
+    // timer, which installs them once a network is there. A refusal is a
+    // note: the rows stay pending and doctor names them.
+    if !hwd.later.is_empty()
+        && let Err(e) = chroot(
+            m,
+            env,
+            STEPS[9],
+            &["systemctl", "enable", HARDWARE_LATER_TIMER],
+        )
+    {
+        let why = format!("enabling {HARDWARE_LATER_TIMER} failed: {}", why(&e));
+        progress(Event::Note(format!("hardware: {why}")));
+        hwd.fallback.push(why);
+    }
     // The plan's services (ADR 0042 H2a): only units the new system has,
     // and a refusal is a note, never a failed install.
     if !hwd.services.is_empty() {
@@ -3490,6 +3583,280 @@ mod install_tests {
         (t, seen, events, v)
     }
 
+    /// An install from the image (ADR 0027) on a recorded Intel laptop
+    /// with a Turing GPU, the medium carrying a driver cache (ADR 0045)
+    /// without NVIDIA's packages (`tamper`: one file of it not as built).
+    /// `exec` gets the test's root and answers the rest; the image holds
+    /// `held`.
+    fn cache_install(
+        exec: impl FnOnce(&Path) -> Script,
+        held: &[&str],
+        tamper: bool,
+    ) -> Option<(
+        tempfile::TempDir,
+        Vec<String>,
+        Vec<Event>,
+        serde_json::Value,
+    )> {
+        let t = tempfile::tempdir().ok()?;
+        setup(t.path());
+        let built = crate::fake::machine(
+            t.path(),
+            &crate::fake::fixture("laptop-intel-nvidia-turing.txt"),
+        );
+        assert!(built.is_ok(), "{built:?}");
+        installed(t.path(), held);
+        let unit = t.path().join("mnt/usr/lib/systemd/system/thermald.service");
+        assert!(std::fs::create_dir_all(unit.parent()?).is_ok());
+        assert!(std::fs::write(&unit, "[Unit]\n").is_ok());
+        let md = t.path().join("run/archiso/bootmnt");
+        let put = |rel: &str, b: &[u8]| {
+            let p = md.join(rel);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(&md)).is_ok());
+            assert!(std::fs::write(p, b).is_ok());
+        };
+        put("simurvan/image/root.tar.zst", b"root");
+        put("simurvan/image/boot.tar.zst", b"boot");
+        put("simurvan/image/shared.list", b"");
+        put("arch/x86_64/airootfs.sfs", b"sfs");
+        let mut ix = crate::driver_cache::Index {
+            snapshot: "2026/11/29".into(),
+            ..Default::default()
+        };
+        for (top, deps) in [
+            ("intel-media-driver", &["intel-gmmlib"][..]),
+            ("nvidia-prime", &[][..]),
+            ("thermald", &[][..]),
+            ("vulkan-intel", &[][..]),
+        ] {
+            let mut list = vec![top.to_owned()];
+            list.extend(deps.iter().map(|d| (*d).to_owned()));
+            for n in &list {
+                let f = format!("{n}-1-1-x86_64.pkg.tar.zst");
+                put(&format!("simurvan/drivers/{f}"), f.as_bytes());
+                put(&format!("simurvan/drivers/{f}.sig"), b"sig");
+                ix.files.insert(n.clone(), f);
+            }
+            list.sort();
+            ix.needs.insert(top.to_owned(), list);
+        }
+        put("simurvan/drivers/index.txt", ix.render().as_bytes());
+        let manifest = crate::medium::write_manifest(&md).unwrap_or_default();
+        put("simurvan/medium.sha256", manifest.as_bytes());
+        put("simurvan/medium.sha256.sig", b"sig");
+        if tamper {
+            put(
+                "simurvan/drivers/thermald-1-1-x86_64.pkg.tar.zst",
+                b"changed",
+            );
+        }
+        let key = t.path().join("usr/local/share/simurvan/medium/key.gpg");
+        assert!(std::fs::create_dir_all(key.parent()?).is_ok());
+        assert!(std::fs::write(&key, b"key").is_ok());
+        let c = confirmed()?;
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: crate::firmware::keeps(t.path(), exec(t.path()), OWN_ESP),
+        };
+        let mut events = Vec::new();
+        let env = Env {
+            arch: "x86_64".into(),
+            ..Env::default()
+        };
+        let r = install(&m, &env, &c, &mut |e| events.push(e));
+        assert!(r.is_ok(), "{r:?}");
+        let rec = std::fs::read_to_string(t.path().join("mnt/var/lib/simurvan/hardware-plan.json"))
+            .unwrap_or_default();
+        let v = serde_json::from_str(&rec).unwrap_or_default();
+        let seen = m.exec.seen();
+        Some((t, seen, events, v))
+    }
+
+    const VALIDSIG: &str = "[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 x\n";
+    const FROM_CACHE: &str =
+        "arch-chroot /mnt pacman --config /var/tmp/simurvan-drivers.conf -U --noconfirm --needed ";
+    const CACHED: [&str; 5] = [
+        "intel-gmmlib",
+        "intel-media-driver",
+        "nvidia-prime",
+        "thermald",
+        "vulkan-intel",
+    ];
+
+    #[test]
+    fn an_offline_install_takes_the_drivers_from_the_cache_and_leaves_nvidia_for_the_first_boot() {
+        let Some((t, seen, events, v)) = cache_install(
+            |root| {
+                let root = root.to_owned();
+                script()
+                    .ok("gpgv", VALIDSIG)
+                    .ok("gpgv", VALIDSIG)
+                    .effect(FROM_CACHE, move || installed(&root, &CACHED))
+            },
+            &["intel-ucode", "amd-ucode"],
+            false,
+        ) else {
+            return;
+        };
+        let u = seen.iter().find(|c| c.starts_with(FROM_CACHE));
+        assert_eq!(
+            u.map(|c| c.trim_start_matches(FROM_CACHE)),
+            Some(
+                "/var/cache/pacman/pkg/intel-gmmlib-1-1-x86_64.pkg.tar.zst /var/cache/pacman/pkg/intel-media-driver-1-1-x86_64.pkg.tar.zst /var/cache/pacman/pkg/nvidia-prime-1-1-x86_64.pkg.tar.zst /var/cache/pacman/pkg/thermald-1-1-x86_64.pkg.tar.zst /var/cache/pacman/pkg/vulkan-intel-1-1-x86_64.pkg.tar.zst"
+            ),
+            "{seen:?}"
+        );
+        // Each file with its signature in the new system's own cache.
+        for n in CACHED {
+            let f = t.path().join(format!(
+                "mnt/var/cache/pacman/pkg/{n}-1-1-x86_64.pkg.tar.zst"
+            ));
+            assert!(f.is_file() && f.with_extension("zst.sig").is_file(), "{n}");
+        }
+        // The configuration does not stay behind.
+        assert!(!t.path().join("mnt/var/tmp/simurvan-drivers.conf").exists());
+        // Nothing is downloaded; NVIDIA's row waits for the first boot.
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.starts_with("pacstrap") || c.contains("pacman-fetch")),
+            "{seen:?}"
+        );
+        assert_eq!(v["source"], "image");
+        assert_eq!(v["rows"][3]["row"], "nvidia-turing-and-newer");
+        assert_eq!(v["rows"][3]["status"], "pending");
+        assert_eq!(v["rows"][3]["later"], true);
+        assert_eq!(v["rows"][2]["status"], "applied", "{v}");
+        assert_eq!(
+            v["later"],
+            serde_json::json!(["nvidia-open", "nvidia-utils"])
+        );
+        assert_eq!(
+            v["added"],
+            serde_json::json!([
+                "intel-media-driver",
+                "nvidia-prime",
+                "thermald",
+                "vulkan-intel"
+            ]),
+            "{v}"
+        );
+        assert_eq!(v["cached"], serde_json::json!(CACHED));
+        assert_eq!(v["enabled"], serde_json::json!(["thermald.service"]));
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| !l.contains("nvidia"))
+        );
+        assert!(
+            seen.iter()
+                .any(|c| c == "arch-chroot /mnt systemctl enable simurvan-hardware-later.timer"),
+            "{seen:?}"
+        );
+        assert!(
+            notes(&events).iter().any(|n| n.starts_with(
+                "5 packages (0 MiB) from the medium's driver cache, checked: intel-gmmlib, intel-media-driver"
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_cache_install_leaves_the_base_system_whole_and_the_rows_for_the_first_boot() {
+        // pacman refuses (a signature, a file): the image is installed as
+        // it is, every row with packages waits for the network.
+        let Some((_t, seen, events, v)) = cache_install(
+            |_| {
+                script()
+                    .ok("gpgv", VALIDSIG)
+                    .ok("gpgv", VALIDSIG)
+                    .fail(FROM_CACHE, "error: thermald: signature is unknown trust")
+            },
+            &["intel-ucode", "amd-ucode"],
+            false,
+        ) else {
+            return;
+        };
+        assert!(seen.iter().any(|c| c.starts_with(FROM_CACHE)));
+        assert!(
+            v["rows"].as_array().is_some_and(|r| r
+                .iter()
+                .skip(1)
+                .all(|o| o["status"] == "pending" && o["later"] == true)),
+            "{v}"
+        );
+        assert_eq!(
+            v["rows"][0]["status"], "applied",
+            "intel-ucode is in the image: {v}"
+        );
+        assert!(v["cached"].as_array().is_some_and(Vec::is_empty));
+        assert!(
+            v["fallback"][0]
+                .as_str()
+                .is_some_and(|f| f.starts_with("installing from the driver cache failed")),
+            "{v}"
+        );
+        assert!(
+            v["enabled"].as_array().is_some_and(Vec::is_empty),
+            "no thermald.service without thermald"
+        );
+        assert!(
+            seen.iter()
+                .any(|c| c == "arch-chroot /mnt systemctl enable simurvan-hardware-later.timer")
+        );
+        assert!(
+            notes(&events)
+                .iter()
+                .any(|n| n.contains("thermald: signature is unknown trust")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_cache_file_not_as_built_is_never_installed() {
+        let Some((t, seen, _events, v)) = cache_install(
+            |_| script().ok("gpgv", VALIDSIG).ok("gpgv", VALIDSIG),
+            &["intel-ucode", "amd-ucode"],
+            true,
+        ) else {
+            return;
+        };
+        assert!(!seen.iter().any(|c| c.starts_with(FROM_CACHE)), "{seen:?}");
+        assert!(
+            !t.path()
+                .join("mnt/var/cache/pacman/pkg/thermald-1-1-x86_64.pkg.tar.zst")
+                .exists()
+        );
+        assert!(
+            v["fallback"][0]
+                .as_str()
+                .is_some_and(|f| f.contains("not as built")),
+            "{v}"
+        );
+        assert_eq!(v["rows"][1]["later"], true);
+    }
+
+    #[test]
+    fn a_medium_whose_signature_fails_installs_nothing_from_its_cache() {
+        // The image's own check passes; the cache's check of the same
+        // manifest does not (gpgv answers nothing): the rows wait.
+        let Some((_t, seen, _events, v)) = cache_install(
+            |_| script().ok("gpgv", VALIDSIG),
+            &["intel-ucode", "amd-ucode"],
+            false,
+        ) else {
+            return;
+        };
+        assert!(!seen.iter().any(|c| c.starts_with(FROM_CACHE)), "{seen:?}");
+        assert!(
+            v["rows"][3]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("not in this medium's driver cache (not used: ")),
+            "{v}"
+        );
+        assert_eq!(v["later"].as_array().map(Vec::len), Some(6), "{v}");
+    }
+
     const TURING: [&str; 7] = [
         "intel-media-driver",
         "intel-ucode",
@@ -3780,7 +4147,7 @@ mod install_tests {
         assert!(straps[0].ends_with(" nvidia-580xx nvidia-580xx-utils"));
         // Applied and kept: the record says from where, for which linux, and
         // that updates arrive.
-        assert_eq!(v["format"], 3);
+        assert_eq!(v["format"], crate::hardware_install::FORMAT);
         assert_eq!(v["rows"][1]["status"], "applied");
         assert_eq!(v["nonfree"][0], "nvidia-580xx");
         assert_eq!(
@@ -3832,7 +4199,7 @@ mod install_tests {
 
     #[test]
     fn a_pascal_desktop_without_a_build_for_this_linux_waits_and_says_so() {
-        let (_seen, events, v) = pascal_pending(|s| {
+        let (seen, events, v) = pascal_pending(|s| {
             s.ok(&format!("{REPO_SH} --print-nonfree"), NONFREE_SECTION)
                 .ok("pacman --config", "")
                 .fail(
@@ -3843,7 +4210,15 @@ mod install_tests {
         let why = "no build for this install's linux in [simurvan-nonfree] yet (pacman: unable to satisfy dependency 'linux=7.3.7.arch1-1' required by nvidia-580xx); the GPU stays on the kernel's nouveau driver";
         assert_eq!(v["rows"][1]["why"], why);
         assert!(notes(&events).iter().any(|n| *n
-            == format!("nvidia-maxwell-pascal-volta: pending, {why} (nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)")), "{events:?}");
+            == format!("nvidia-maxwell-pascal-volta: pending until the first boot with a network, {why} (nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)")), "{events:?}");
+        // ADR 0045: the first boot with a network tries again.
+        assert_eq!(v["rows"][1]["later"], true);
+        assert_eq!(v["later"][0], "nvidia-580xx");
+        assert!(
+            seen.iter()
+                .any(|c| c == "arch-chroot /mnt systemctl enable simurvan-hardware-later.timer"),
+            "{seen:?}"
+        );
     }
 
     #[test]

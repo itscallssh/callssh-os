@@ -195,6 +195,24 @@ impl Table {
         Self::parse(TABLE)
     }
 
+    /// Every package of Arch's repositories a row can give on `arch`
+    /// (`packages`, not `simurvan` nor `nonfree`), sorted, each once: what
+    /// the ISO's driver cache is made from (ADR 0045).
+    #[must_use]
+    pub fn arch_packages(&self, arch: &str) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| {
+                r.when
+                    .iter()
+                    .any(|w| w.arch.is_empty() || w.arch.iter().any(|a| a == arch))
+            })
+            .flat_map(|r| r.packages.iter().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// A table from its text, checked.
     ///
     /// # Errors

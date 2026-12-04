@@ -51,3 +51,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0040](0040-one-night-from-boot-screen-to-login.md) | One night from the boot screen to the login screen | accepted |
 | [0041](0041-the-boot-screen-hands-its-frame-on.md) | The boot screen hands its last frame on, to the desktop | proposed |
 | [0042](0042-the-machine-says-what-it-needs.md) | The machine says what it needs: a hardware table as data, matched against `/sys` | accepted (2026-12-04, Saman); H1 (the table, the matcher, `simurvan hardware plan`) done; installing the plan is H2, the per-boot check H3, more makers' rows H4 |
+| [0043](0043-simurvan-nonfree.md) | [simurvan-nonfree]: proprietary drivers in their own repository, GitHub only | accepted (2026-12-04, Saman: option B); ADR 0042 H2d |

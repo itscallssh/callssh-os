@@ -12,7 +12,9 @@
 #   arch       the machine's architecture: "x86_64", "aarch64"
 #   pci        a PCI device: vendor, and optionally class (the base class
 #              byte: 0x03 is any display controller), devices (exact ids),
-#              ranges ([first, last], inclusive), drivers (the bound one)
+#              ranges ([first, last], inclusive), drivers (the bound one);
+#              vendor may be left out only with drivers: any device the
+#              kernel bound that driver to (ADR 0044)
 #   with_pci   another PCI device, matched the same way (hybrid graphics)
 #   usb        a USB device: vendor, and optionally products
 #   dmi        /sys/class/dmi/id: sys_vendor, product_name,
@@ -45,6 +47,14 @@
 # Every row says where its facts come from (`source`). A row nobody can
 # justify with an official package, or with a kernel or module option we
 # are sure of, is not here: ADR 0042 lists those as later work (H4).
+#
+# The table is held to the snapshot's kernel (ADR 0044): every PCI id the
+# kernel's display, NPU, Wi-Fi, Bluetooth, camera, sensor hub and
+# Thunderbolt drivers bind, and every id NVIDIA's open modules support, is
+# taken by a row or by a reasoned decision in
+# packaging/hardware-coverage/coverage.toml, and each row installs the
+# firmware packages its driver loads (packaging/hardware-coverage/linux.tsv,
+# made from the kernel by packaging/hardware-coverage.sh).
 
 version = 1
 exclusive = ["nvidia-driver"]
@@ -197,15 +207,105 @@ devices = [
     0x0d26, 0x0d2a, 0x0d2b, 0x0d2e,
 ]
 
+# PowerVR graphics Intel sold under its own vendor id (GMA 500, 600, 3600,
+# 3650): the kernel drives them with gma500_gfx, not i915, and no Intel
+# driver of Mesa's or Intel's media driver knows them. Without this row the
+# last row of the group would take them (found by the coverage test,
+# ADR 0044). A closed list: the line ended in 2012.
+
 [[row]]
-id = "intel-gpu"
+id = "intel-gpu-gma500"
 group = "intel-gpu"
-reason = "an Intel GPU, Gen8 (Broadwell) or newer: Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver"
+reason = "Intel GMA 500/600/3600/3650 (PowerVR SGX inside, driven by the kernel's gma500_gfx): a framebuffer only; no Mesa 3D, Vulkan or VA-API driver exists for it"
+source = ["linux 7.3.6.arch1-1 gma500_gfx modules.alias (packaging/hardware-coverage/linux.tsv)"]
+note = "this Intel GMA (PowerVR) graphics has no 3D driver on Linux: the login screen and the desktop draw in software (ADR 0036) and will be slow"
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+devices = [
+    # Poulsbo (GMA 500)
+    0x8108, 0x8109,
+    # Moorestown, Oaktrail (GMA 600)
+    0x4100, 0x4101, 0x4102, 0x4103, 0x4104, 0x4105, 0x4106, 0x4107,
+    0x4108,
+    # Cedarview (GMA 3600, 3650)
+    0x0be0, 0x0be1, 0x0be2, 0x0be3, 0x0be4, 0x0be5, 0x0be6, 0x0be7,
+    0x0be8, 0x0be9, 0x0bea, 0x0beb, 0x0bec, 0x0bed, 0x0bee, 0x0bef,
+]
+
+# Gen8 to Gen11 is i915's list less xe's: xe takes Gen12 (Tiger Lake) and
+# newer (drivers/gpu/drm/xe/xe_pci.c, v7.3), so the ids i915 binds and xe
+# does not, without the older rows above, are exactly Broadwell to Jasper
+# Lake. A closed list; the coverage test checks it against the kernel.
+
+[[row]]
+id = "intel-gpu-gen8-to-gen11"
+group = "intel-gpu"
+reason = "an Intel GPU from Gen8 (Broadwell) to Gen11 (Ice Lake, Jasper Lake): Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver; Intel's VPL runtime starts at Gen12"
 source = [
+    "linux 7.3.6.arch1-1 modules.alias: i915's ids less xe's (packaging/hardware-coverage/linux.tsv)",
     "https://github.com/intel/media-driver (README: Broadwell and newer)",
     "https://wiki.archlinux.org/title/Hardware_video_acceleration",
 ]
 packages = ["intel-media-driver", "vulkan-intel"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+devices = [
+    # Broadwell (gen8)
+    0x1602, 0x1606, 0x160a, 0x160b, 0x160d, 0x160e, 0x1612, 0x1616,
+    0x161a, 0x161b, 0x161d, 0x161e, 0x1622, 0x1626, 0x162a, 0x162b,
+    0x162d, 0x162e, 0x1632, 0x1636, 0x163a, 0x163b, 0x163d, 0x163e,
+    # Cherry View / Braswell (gen8)
+    0x22b0, 0x22b1, 0x22b2, 0x22b3,
+    # Skylake (gen9)
+    0x1902, 0x1906, 0x190a, 0x190b, 0x190e, 0x1912, 0x1913, 0x1915,
+    0x1916, 0x1917, 0x191a, 0x191b, 0x191d, 0x191e, 0x1921, 0x1923,
+    0x1926, 0x1927, 0x192a, 0x192b, 0x192d, 0x1932, 0x193a, 0x193b,
+    0x193d,
+    # Broxton / Apollo Lake (gen9)
+    0x0a84, 0x1a84, 0x1a85, 0x5a84, 0x5a85,
+    # Gemini Lake (gen9)
+    0x3184, 0x3185,
+    # Kaby Lake, Amber Lake (gen9)
+    0x5902, 0x5906, 0x5908, 0x590a, 0x590b, 0x590e, 0x5912, 0x5913,
+    0x5915, 0x5916, 0x5917, 0x591a, 0x591b, 0x591c, 0x591d, 0x591e,
+    0x5921, 0x5923, 0x5926, 0x5927, 0x593b, 0x87c0, 0x87ca,
+    # Coffee Lake, Whiskey Lake (gen9)
+    0x3e90, 0x3e91, 0x3e92, 0x3e93, 0x3e94, 0x3e96, 0x3e98, 0x3e99,
+    0x3e9a, 0x3e9b, 0x3e9c, 0x3ea0, 0x3ea1, 0x3ea2, 0x3ea3, 0x3ea4,
+    0x3ea5, 0x3ea6, 0x3ea7, 0x3ea8, 0x3ea9,
+    # Comet Lake (gen9)
+    0x9b21, 0x9b41, 0x9ba2, 0x9ba4, 0x9ba5, 0x9ba8, 0x9baa, 0x9bac,
+    0x9bc2, 0x9bc4, 0x9bc5, 0x9bc6, 0x9bc8, 0x9bca, 0x9bcc, 0x9be6,
+    0x9bf6,
+    # Ice Lake (gen11)
+    0x8a50, 0x8a51, 0x8a52, 0x8a53, 0x8a54, 0x8a56, 0x8a57, 0x8a58,
+    0x8a59, 0x8a5a, 0x8a5b, 0x8a5c, 0x8a5d, 0x8a70, 0x8a71,
+    # Elkhart Lake (gen11)
+    0x4541, 0x4551, 0x4555, 0x4557, 0x4570, 0x4571,
+    # Jasper Lake (gen11)
+    0x4e51, 0x4e55, 0x4e57, 0x4e61, 0x4e71,
+]
+
+# Every other Intel display device is Gen12 or newer: Tiger Lake to Meteor
+# Lake and Arrow Lake (i915 drives them; xe too when forced), Lunar Lake,
+# Battlemage and Panther Lake (xe binds them by default on 7.3), and what
+# comes after.
+
+[[row]]
+id = "intel-gpu"
+group = "intel-gpu"
+reason = "an Intel GPU, Gen12 (Tiger Lake) or newer, Lunar Lake, Arrow Lake, Battlemage and Panther Lake included: Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver, and Intel's VPL runtime (vpl-gpu-rt) for Quick Sync encoding and decoding in programs that use oneVPL"
+source = [
+    "https://github.com/intel/media-driver (README: Broadwell and newer)",
+    "https://wiki.archlinux.org/title/Hardware_video_acceleration",
+    "Arch vpl-gpu-rt 26.3.5-1 on snapshot 2026/11/29: 'Intel VPL runtime implementation for Intel GPUs (Tiger Lake and newer)'",
+    "linux v7.3 drivers/gpu/drm/xe/xe_pci.c (LNL, BMG, PTL, NVL-S bound by default)",
+]
+packages = ["intel-media-driver", "vpl-gpu-rt", "vulkan-intel"]
 [[row.when]]
 [row.when.pci]
 vendor = 0x8086
@@ -509,6 +609,171 @@ ranges = [[0x1e00, 0xffff]]
 [row.when.with_pci]
 vendor = 0x1002
 class = 0x03
+
+# ------------------------------------------------------------------ NPUs
+#
+# The kernel drives both makers' NPUs (intel_vpu, amdxdna) and their
+# firmware is in parts of linux-firmware the base set installs. Their user
+# space is in Arch's extra, but it is large and nothing on Simurvan's
+# desktop uses an NPU yet, so the rows say how to get it instead of
+# installing it on every such machine. The ids are the kernel's own list
+# (packaging/hardware-coverage/linux.tsv): a new NPU is a new id there, and
+# the coverage test asks for it here.
+
+[[row]]
+id = "intel-npu"
+reason = "an Intel NPU (Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake and later): the kernel's intel_vpu driver with its firmware (intel/vpu/ in linux-firmware-intel, in the base set)"
+source = [
+    "linux 7.3.6.arch1-1 intel_vpu modules.alias and modinfo firmware (packaging/hardware-coverage/linux.tsv)",
+    "https://docs.kernel.org/accel/introduction.html",
+    "Arch intel-npu-driver 1.39.1-1 on snapshot 2026/11/29: depends on level-zero-loader and opencv",
+]
+note = "the NPU works with the kernel's driver; programs reach it through Intel's Level Zero NPU driver, which is not installed by default (it brings OpenCV, about 130 MB): `sudo pacman -S intel-npu-driver` (and openvino-intel-npu-plugin for OpenVINO)"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x8086
+devices = [0x643e, 0x7d1d, 0xad1d, 0xb03e, 0xd71d, 0xfd3e]
+
+[[row]]
+id = "amd-npu"
+reason = "an AMD NPU (XDNA, Ryzen AI: Phoenix, Hawk Point, Strix Point and later): the kernel's amdxdna driver with its firmware (amdnpu/ in linux-firmware-amd, in the base set)"
+source = [
+    "linux 7.3.6.arch1-1 amdxdna modules.alias and modinfo firmware (packaging/hardware-coverage/linux.tsv)",
+    "https://docs.kernel.org/accel/amdxdna/amdnpu.html",
+    "Arch xrt 1:2.25.0-2 and xrt-plugin-amdxdna 1:2.21.75-2 on snapshot 2026/11/29",
+]
+note = "the NPU works with the kernel's driver; programs reach it through AMD's XRT runtime, which is not installed by default (it brings Boost and Protobuf): `sudo pacman -S xrt-plugin-amdxdna`"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x1022
+devices = [0x1502, 0x17f0, 0x17f2, 0x17f3, 0x1b0b, 0x1b0c]
+
+# --------------------------------------------------------------- Cameras
+#
+# The built-in cameras of Intel laptops since Skylake are not USB cameras:
+# the sensor sits behind the CPU's image processing unit (IPU3, IPU6, IPU7)
+# and the kernel's drivers give raw sensor data only. libcamera turns it
+# into pictures (its ipu3 pipeline; for IPU6 and IPU7 its simple pipeline
+# with the software ISP, both built into Arch's libcamera), and PipeWire's
+# libcamera plugin offers the camera to programs.
+
+[[row]]
+id = "intel-ipu-camera"
+reason = "a built-in camera behind Intel's IPU3 or IPU6 (Skylake to Meteor Lake and Arrow Lake laptops): libcamera makes pictures of the sensor's raw data, and pipewire-libcamera offers the camera to programs through PipeWire; the IPU firmware (intel/ipu/) is in linux-firmware-intel, in the base set"
+source = [
+    "linux 7.3.6.arch1-1 ipu3_cio2 and intel_ipu6 modules.alias (packaging/hardware-coverage/linux.tsv); Documentation/admin-guide/media/ipu6-isys.rst (v7.3): raw capture",
+    "libcamera v0.7.2 src/libcamera/pipeline/simple/simple.cpp: supportedDevices intel-ipu6 with the software ISP; meson.build: ipu3 and simple built on x86_64",
+    "Arch libcamera 0.7.2-4 and pipewire-libcamera 1:1.6.12-1 on snapshot 2026/11/29",
+]
+packages = ["libcamera", "pipewire-libcamera"]
+note = "the built-in camera works only when the kernel has a driver for its sensor, and on IPU6 its picture is made in software (lower quality than on Windows); programs that use cameras through PipeWire see it, programs that open /dev/video directly do not"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x8086
+devices = [
+    # IPU3 CIO2 (Skylake, Kaby Lake)
+    0x9d32,
+    # IPU6 (Tiger Lake, Jasper Lake, Alder Lake, Raptor Lake, Meteor Lake, Arrow Lake)
+    0x462e, 0x465d, 0x4e19, 0x7d19, 0x9a19, 0xa75d,
+]
+
+[[row]]
+id = "intel-ipu7-camera"
+reason = "a built-in camera behind Intel's IPU7 (Lunar Lake, Panther Lake): the kernel's driver is still in staging (drivers/staging/media/ipu7, v7.3), libcamera's simple pipeline lists it with the software ISP; installed as for IPU6, with a weaker promise"
+source = [
+    "linux 7.3.6.arch1-1 intel_ipu7 modules.alias (packaging/hardware-coverage/linux.tsv); drivers/staging/media/ipu7/TODO (v7.3)",
+    "libcamera v0.7.2 src/libcamera/pipeline/simple/simple.cpp: supportedDevices intel-ipu7 with the software ISP",
+    "Arch libcamera 0.7.2-4 and pipewire-libcamera 1:1.6.12-1 on snapshot 2026/11/29",
+]
+packages = ["libcamera", "pipewire-libcamera"]
+note = "Lunar Lake and Panther Lake cameras (IPU7) run on a kernel driver that is still in staging: the camera may not work at all, and when it does its picture is made in software; nothing here has been tried on such a laptop"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x8086
+devices = [0x645d, 0xb05d]
+
+# --------------------------------------------------------------- Sensors
+
+[[row]]
+id = "sensor-hub"
+reason = "an Intel Integrated Sensor Hub or AMD Sensor Fusion Hub (accelerometer, light sensor, lid angle on laptops and 2-in-1s): iio-sensor-proxy reads them and serves them on D-Bus (monitor-sensor); its own udev rule starts it when a sensor is there, nothing to enable"
+source = [
+    "linux 7.3.6.arch1-1 intel_ish_ipc and amd_sfh modules.alias (packaging/hardware-coverage/linux.tsv)",
+    "Arch iio-sensor-proxy 3.9-1 on snapshot 2026/11/29: 80-iio-sensor-proxy.rules (SYSTEMD_WANTS=iio-sensor-proxy.service)",
+]
+packages = ["iio-sensor-proxy"]
+note = "the sensors are read (monitor-sensor shows them), but Simurvan's desktop does not turn the screen or set the brightness from them yet"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x8086
+devices = [
+    0x02fc, 0x06fc, 0x0aa2, 0x1aa2, 0x22d8, 0x31a2, 0x34fc, 0x43fc,
+    0x4bb3, 0x4d45, 0x51fc, 0x54fc, 0x5aa2, 0x6e78, 0x7745, 0x7a78,
+    0x7af8, 0x7e45, 0x7f78, 0x9d35, 0x9dfc, 0xa0fc, 0xa135, 0xa37c,
+    0xa845, 0xd354, 0xe345, 0xe445,
+]
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x1022
+devices = [0x15e4, 0x164a]
+
+# ---------------------------------------------------- Thunderbolt and USB4
+
+[[row]]
+id = "thunderbolt"
+reason = "a Thunderbolt or USB4 host (Thunderbolt 3 to 5, USB4 on Intel and AMD): bolt (boltctl) lists, authorizes and remembers Thunderbolt devices, which the firmware's security level otherwise leaves unconnected; its own udev rule starts it, nothing to enable"
+source = [
+    "https://wiki.archlinux.org/title/Thunderbolt#User_device_authorization",
+    "https://docs.kernel.org/admin-guide/thunderbolt.html",
+    "Arch bolt 0.9.11-3 on snapshot 2026/11/29: 90-bolt.rules (SYSTEMD_WANTS=bolt.service)",
+]
+packages = ["bolt"]
+note = "a Thunderbolt dock or device that does not connect may wait for authorization: `boltctl list`, then `boltctl enroll <uuid>` once"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+# Whatever the kernel's thunderbolt driver took: its own list of Intel
+# controllers and every USB4 host by class (0x0c0340), any maker.
+drivers = ["thunderbolt"]
+
+# ----------------------------------------------------------------- Wi-Fi
+#
+# Wi-Fi needs the kernel and its firmware, and the base set installs every
+# part of linux-firmware the Wi-Fi drivers load (Intel BE200/BE201 on
+# iwlwifi, MediaTek MT7925 on mt7925e, Qualcomm WCN7850 on ath12k, Realtek
+# RTL8922AE on rtw89 included), except Marvell's: linux-firmware-marvell is
+# an optional part linux-firmware does not pull. The coverage test checks
+# this for every Wi-Fi driver of the kernel.
+
+[[row]]
+id = "marvell-wifi"
+reason = "a Marvell Wi-Fi card (mwifiex_pcie: 88W8766, 88W8897, 88W8997, as in the Surface Pro 4 to 7 and Surface Book; mwl8k: older 88W8366, 88W8687): its firmware is in linux-firmware-marvell, which the base set's linux-firmware does not pull"
+source = [
+    "linux 7.3.6.arch1-1 mwifiex_pcie and mwl8k modules.alias and modinfo firmware (packaging/hardware-coverage/linux.tsv)",
+    "Arch linux-firmware 20261124-1 on snapshot 2026/11/29: linux-firmware-marvell is an optional dependency",
+]
+packages = ["linux-firmware-marvell"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x11ab
+devices = [
+    # mwifiex_pcie
+    0x2b30, 0x2b38, 0x2b42,
+    # mwl8k
+    0x2a0a, 0x2a0c, 0x2a24, 0x2a2b, 0x2a30, 0x2a40, 0x2a41, 0x2a42,
+    0x2a43, 0x2b36,
+]
+[[row.when]]
+[row.when.pci]
+# 88W8997 also under Marvell's other vendor id.
+vendor = 0x1b4b
+devices = [0x2b42]
 
 # ------------------------------------------------------- Makers' machines
 

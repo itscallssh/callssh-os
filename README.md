@@ -51,6 +51,7 @@ is a system with a core:
 | Desktop config in sections (`monitors`, `apps`, `keys`, `bar`, ...), each read from three layers: `/usr/share/simurvan`, `/etc/simurvan`, `~/.config/simurvan`; screens scaled from their real size ([CONFIG.md](docs/CONFIG.md), ADR 0028) | 🧪 alpha, VM only |
 | Chini / Lajvard themes with contrast tests, `simurvan theme` | ✅ tokens and app configs, see [DESIGN.md](docs/DESIGN.md) |
 | Installer ISO (guided whole-disk install) | 🧪 alpha, VM only, see [ISO.md](docs/ISO.md) |
+| Hardware table: drivers, firmware and tools chosen by device id, held to the snapshot's kernel (`simurvan hardware plan`, ADR 0042, 0044) | 🧪 alpha: matched on recorded ids, not verified on real hardware, see [HARDWARE.md](docs/HARDWARE.md) |
 
 ## Roadmap
 
@@ -97,8 +98,10 @@ Moving the repository to the `simurvan` organization is covered in
 
 ## Requirements
 
-Arch Linux · UEFI boot · btrfs root filesystem · Intel or AMD graphics
-(NVIDIA support comes later, see [ADR 0005](docs/adr/0005-hardware-scope.md)).
+Arch Linux · UEFI boot · btrfs root filesystem · Intel, AMD or NVIDIA
+graphics: what each machine gets, and what is verified, is in
+[HARDWARE.md](docs/HARDWARE.md) (ADR 0042 superseded
+[ADR 0005](docs/adr/0005-hardware-scope.md)'s Intel/AMD-only scope).
 
 ## Contributing
 

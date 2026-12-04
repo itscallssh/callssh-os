@@ -34,6 +34,8 @@ pub mod disks;
 pub mod events;
 pub mod firmware;
 pub mod hardware;
+#[cfg(test)]
+mod hardware_coverage;
 pub mod hardware_install;
 pub mod hardware_plan;
 pub mod image;

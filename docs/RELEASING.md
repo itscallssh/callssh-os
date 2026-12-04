@@ -33,7 +33,7 @@ image in `zstd -19`, under GitHub's 2 GiB limit for a release file.
 ## Moving the Arch snapshot (ADR 0012)
 
 Mondays (or Actions → Move snapshot → Run, with a day) the Move snapshot
-workflow does steps 1 and 2 below, writes the aarch64 lock for the same day
+workflow does steps 1 and 2 below (the hardware coverage data included), writes the aarch64 lock for the same day
 (`aarch64-snapshot.sh lock`, ADR 0017) and pushes a `snapshot/<day>` branch;
 open its draft pull request by hand if Actions may not. The aarch64 copy
 must move at least every 45 days (`simurvan doctor`, `arch-snapshot`).
@@ -53,7 +53,12 @@ was skipped.
    `pkgrel=<Arch's>.1`; if the day has another Hyprland version, move
    `packaging/hyprland` to it first (source, checksum, the patch checked by
    `tests/hyprland_patch_test.sh`; ADR 0038). `packaging/move-snapshot.sh`
-   does the pkgrels and stops at a new Hyprland. CI and
+   does the pkgrels and stops at a new Hyprland. Then run
+   `packaging/hardware-coverage.sh` (ADR 0044; the workflow does): it reads
+   the new day's `linux` into `packaging/hardware-coverage/linux.tsv`, and
+   the coverage test fails until every new driver, id or firmware part has
+   a row of the hardware table or a decision in
+   `packaging/hardware-coverage/coverage.toml`. CI and
    the ISO end-to-end test install and update from that day; only a green
    run is merged.
 3. After the merge the Packages workflow publishes `simurvan-snapshot` with

@@ -3585,7 +3585,7 @@ mod install_tests {
         assert_eq!(v["plan"]["primary_gpu"], "0000:00:02.0");
         // And the journal: the plan at the start, what was done at the end.
         assert!(events.iter().any(|e| matches!(e, Event::Note(n) if n
-            == "hardware plan (ADR 0042): intel-microcode, intel-thermald, intel-gpu, nvidia-turing-and-newer, nvidia-hybrid")), "{events:?}");
+            == "hardware plan (ADR 0042): intel-microcode, intel-thermald, intel-gpu-gen8-to-gen11, nvidia-turing-and-newer, nvidia-hybrid")), "{events:?}");
         let n = notes(&events);
         assert_eq!(n.len(), 5, "{n:?}");
         assert!(n[3].starts_with("nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel"));

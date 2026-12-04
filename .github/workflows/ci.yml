@@ -72,6 +72,15 @@ jobs:
             sudo apt-get install -y -qq python3-yaml zstd
           fi
       - run: bash tests/nonfree_test.sh
+      # The hardware coverage data's maker (ADR 0044) on a made-up kernel
+      # built here; its tools (gcc, zstd, kmod), installed only if the
+      # runner image lacks them. The real data is checked by cargo test.
+      - run: |
+          if ! command -v gcc >/dev/null || ! command -v zstd >/dev/null || ! PATH=$PATH:/usr/sbin:/sbin command -v depmod >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gcc zstd kmod
+          fi
+      - run: bash tests/hardware_coverage_test.sh
       - run: bash tests/console_font_test.sh
       - run: bash tests/qmp_shots_test.sh
       # The E2E's pixel judges (ADR 0036) against real screens of earlier

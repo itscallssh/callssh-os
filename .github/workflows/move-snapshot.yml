@@ -3,7 +3,8 @@ name: Move snapshot
 # The weekly move of the Arch snapshot (ADR 0012, 0013; docs/RELEASING.md):
 # a branch snapshot/<day> with SNAPSHOT, simurvan-snapshot's pkgver,
 # quickshell's pkgrel when Qt changed, hyprland's when Arch rebuilt it
-# (packaging/move-snapshot.sh), and the aarch64 lock for the same day
+# (packaging/move-snapshot.sh), the hardware coverage data of the day's
+# linux (packaging/hardware-coverage.sh, ADR 0044), and the aarch64 lock for the same day
 # (packaging/aarch64-snapshot.sh lock, ADR 0017), so the aarch64 copy never
 # ages past doctor's 45 days. It only
 # prepares the change: the pull request runs every test on the new day,
@@ -32,7 +33,7 @@ jobs:
     timeout-minutes: 45
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed git curl jq gnupg pacman-contrib libarchive
+      - run: pacman -Syu --noconfirm --needed git curl jq gnupg pacman-contrib libarchive kmod zstd python
       - uses: actions/checkout@v4
       - name: Move the x86_64 day
         id: day
@@ -41,6 +42,11 @@ jobs:
           bash packaging/move-snapshot.sh ${{ inputs.day }} | tee move.txt
           . packaging/snapshot.conf
           echo "day=$SNAPSHOT" >>"$GITHUB_OUTPUT"
+      # The hardware coverage data from the new day's linux (ADR 0044), so
+      # the coverage test of the pull request judges the table against the
+      # kernel it will install.
+      - name: Read the new day's kernel for the hardware coverage
+        run: bash packaging/hardware-coverage.sh | tee -a move.txt
       - name: Write the aarch64 lock for the day
         run: bash packaging/aarch64-snapshot.sh lock /tmp/a64 | tee -a move.txt
       - name: Push the branch and open the draft pull request
@@ -56,7 +62,7 @@ jobs:
             exit 0
           fi
           git checkout -b "$b"
-          git add packaging/snapshot.conf packaging/simurvan-snapshot/PKGBUILD packaging/quickshell/PKGBUILD packaging/hyprland/PKGBUILD packaging/aarch64.lock
+          git add packaging/snapshot.conf packaging/simurvan-snapshot/PKGBUILD packaging/quickshell/PKGBUILD packaging/hyprland/PKGBUILD packaging/nvidia-580xx/PKGBUILD packaging/hardware-coverage/linux.tsv packaging/aarch64.lock
           git -c user.name="simurvan snapshot" -c user.email="noreply@github.com" \
             commit -m "snapshot: move to $day (ADR 0012)" -m "$(cat move.txt)"
           git push origin "$b"

@@ -21,6 +21,9 @@ pub struct Env {
     pub mnt: String,
     /// Scratch space on the live system (RAM).
     pub work: PathBuf,
+    /// The architecture the hardware table is read for (ADR 0042): this
+    /// build's own; tests name the recorded machine's.
+    pub arch: String,
 }
 
 impl Default for Env {
@@ -29,6 +32,7 @@ impl Default for Env {
             share: PathBuf::from("/usr/local/share/simurvan"),
             mnt: "/mnt".into(),
             work: PathBuf::from("/tmp/simurvan-install"),
+            arch: std::env::consts::ARCH.to_owned(),
         }
     }
 }
@@ -330,8 +334,30 @@ fn iso_pkg<E: Exec>(m: &Machine<E>, env: &Env, prefix: &str) -> Result<PathBuf, 
 
 /// Step 5 without an image (ADR 0019): every package into the new
 /// system's own cache first, the archive behind each mirror.
-fn download<E: Exec>(m: &Machine<E>, env: &Env, mnt: &str, work: &Path) -> Result<(), Error> {
-    let pkgs = packages(m, env)?;
+fn download<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    mnt: &str,
+    fr: &str,
+    pkgs: &[String],
+) -> Result<(), Error> {
+    let fetch = env.share.join("packaging/pacman-fetch.sh");
+    let cache = format!("{mnt}/var/cache/pacman/pkg");
+    let mut args = vec![
+        fetch.to_str().unwrap_or_default(),
+        "--root",
+        fr,
+        "--cachedir",
+        &cache,
+    ];
+    args.extend(pkgs.iter().map(String::as_str));
+    run(m, STEPS[5], "bash", &args)?;
+    Ok(())
+}
+
+/// The empty root pacman-fetch and the package check resolve against: no
+/// package installed, the live system's fresh package lists.
+fn fetch_root<E: Exec>(m: &Machine<E>, work: &Path) -> Result<String, Error> {
     let fetch_root = work.join("fetch-root");
     run(
         m,
@@ -352,20 +378,132 @@ fn download<E: Exec>(m: &Machine<E>, env: &Env, mnt: &str, work: &Path) -> Resul
             &fetch_root.join("var/lib/pacman/").to_string_lossy(),
         ],
     )?;
-    let fetch = env.share.join("packaging/pacman-fetch.sh");
-    let cache = format!("{mnt}/var/cache/pacman/pkg");
-    let fr = fetch_root.to_string_lossy().into_owned();
-    let mut args = vec![
-        fetch.to_str().unwrap_or_default(),
-        "--root",
-        &fr,
-        "--cachedir",
-        &cache,
-    ];
-    args.extend(pkgs.iter().map(String::as_str));
-    run(m, STEPS[5], "bash", &args)?;
+    Ok(fetch_root.to_string_lossy().into_owned())
+}
 
-    Ok(())
+/// Whether pacman can install `pkgs` with the base set, in one transaction
+/// on an empty root (`pacman -Sp`: the packages exist in the snapshot, their
+/// dependencies resolve, nothing conflicts), without downloading anything.
+fn resolvable<E: Exec>(
+    m: &Machine<E>,
+    fr: &str,
+    base: &[String],
+    pkgs: &[String],
+) -> Result<(), String> {
+    let mut args = vec!["-Sp", "--root", fr, "--print-format", "%n", "--"];
+    args.extend(base.iter().chain(pkgs).map(String::as_str));
+    m.exec
+        .output("pacman", &args)
+        .map(|_| ())
+        .map_err(|e| first_line(&e.to_string()))
+}
+
+/// What went wrong in a step, without the step's name (the note says
+/// what it was doing), first line only.
+fn why(e: &Error) -> String {
+    match e {
+        Error::Step { message, .. } => first_line(message),
+        other => first_line(&other.to_string()),
+    }
+}
+
+/// The first line of a message, for a note.
+fn first_line(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("failed")
+        .to_owned()
+}
+
+/// What the hardware plan adds to pacstrap (ADR 0042 H2a): every row's
+/// packages checked with the base set at once, and when that is refused,
+/// row by row, so one row pacman cannot take never holds back the others,
+/// nor the base set.
+fn decide_pacstrap<E: Exec>(
+    m: &Machine<E>,
+    fr: &str,
+    hw: &Hardware,
+    arch: &str,
+    base: &[String],
+) -> crate::hardware_install::Decision {
+    use crate::hardware_install::{Decision, Source};
+    let (table, plan) = match hw {
+        Ok(tp) => tp,
+        Err(why) => return Decision::unavailable(arch, Source::Pacstrap, why),
+    };
+    // Only rows that can apply: a row waiting for [simurvan] packages
+    // (`aur`) brings none of its own either.
+    let all: Vec<String> = plan
+        .fired
+        .iter()
+        .filter_map(|f| table.rows.iter().find(|r| r.id == f.row))
+        .filter(|r| r.aur.is_empty())
+        .flat_map(|r| r.packages.iter())
+        .filter(|p| !base.contains(p))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let together = all.is_empty() || resolvable(m, fr, base, &all).is_ok();
+    Decision::decide(
+        table,
+        plan.clone(),
+        arch,
+        Source::Pacstrap,
+        base,
+        &mut |row| {
+            if together {
+                Ok(())
+            } else {
+                resolvable(m, fr, base, row).map_err(|e| format!("refused by pacman: {e}"))
+            }
+        },
+    )
+}
+
+/// The table and the plan this machine gets, or why there is none.
+pub type Hardware = Result<(crate::hardware_plan::Table, crate::hardware_plan::Plan), String>;
+
+/// The hardware plan of the machine at `m.root` (the live system: the
+/// machine being installed), by the embedded table.
+///
+/// # Errors
+///
+/// Says why the embedded table cannot be used (never for a tested build).
+pub fn hardware_plan<E: Exec>(m: &Machine<E>, arch: &str) -> Hardware {
+    let table = crate::hardware_plan::Table::embedded().map_err(|e| e.to_string())?;
+    let facts = crate::hardware_plan::facts(&m.root, arch);
+    let plan = crate::hardware_plan::plan_for(&table, &facts);
+    Ok((table, plan))
+}
+
+/// What the installer shows before the install (ADR 0042 H2a): what this
+/// machine will get, and why, row by row.
+pub fn hardware_preview<E: Exec>(m: &Machine<E>, env: &Env) -> Vec<String> {
+    let arch = env.arch.as_str();
+    let image = crate::image::present(m);
+    match hardware_plan(m, arch) {
+        Ok((t, p)) => {
+            let base = packages(m, env).unwrap_or_default();
+            crate::hardware_install::preview(&t, p, arch, image, &base).summary()
+        }
+        Err(why) => crate::hardware_install::Decision::unavailable(
+            arch,
+            crate::hardware_install::Source::Pacstrap,
+            &why,
+        )
+        .summary(),
+    }
+}
+
+/// A unit file of the new system at `root`, installed by a package or by
+/// the admin.
+fn unit_exists(root: &Path, unit: &str) -> bool {
+    !unit.contains('/')
+        && ["usr/lib/systemd/system", "etc/systemd/system"]
+            .iter()
+            .any(|d| root.join(d).join(unit).exists())
 }
 
 /// Step 6 from the image (ADR 0027 decision 3): the root, `/boot` onto the
@@ -891,6 +1029,10 @@ pub fn install<E: Exec>(
         journal.record(&Record::Refused(why.clone()));
         return Err(Error::Preflight(why));
     }
+    // ADR 0042 H2a: what this machine's hardware needs, read from the live
+    // system (the machine being installed) before anything is written. A
+    // table or machine that cannot be read costs the hardware part only.
+    let hw = hardware_plan(m, &env.arch);
     let journal = std::cell::RefCell::new(journal);
     let out = std::cell::RefCell::new(progress);
     let emit = |event: Event| {
@@ -907,9 +1049,17 @@ pub fn install<E: Exec>(
         },
     };
     let result = keeping_live_shutdown_conf(m, || {
-        install_steps(&shown, env, c, &medium, hardware.as_ref(), &mut |event| {
-            emit(event);
-        })
+        install_steps(
+            &shown,
+            env,
+            c,
+            &medium,
+            hardware.as_ref(),
+            &hw,
+            &mut |event| {
+                emit(event);
+            },
+        )
     });
     let mut journal = journal.into_inner();
     match &result {
@@ -957,9 +1107,12 @@ fn install_steps<E: Exec>(
     c: &Confirmed,
     medium: &crate::medium::Verdict,
     hardware: Option<&crate::hardware::Report>,
+    hw: &Hardware,
     progress: &mut dyn FnMut(Event),
 ) -> Result<(), Error> {
+    use crate::hardware_install::{self as hwi, Decision, Source};
     let plan = c.plan();
+    let arch = env.arch.as_str();
     let a = &plan.answers;
     let disk = plan.disk.path.as_str();
     let mnt = env.mnt.as_str();
@@ -1018,6 +1171,20 @@ fn install_steps<E: Exec>(
     } else {
         run(m, STEPS[0], "pacman", &["-Syy", "--noconfirm"])?;
     }
+    progress(Event::Note(match hw {
+        Ok((_, p)) if p.fired.is_empty() => {
+            "hardware plan (ADR 0042): no row of the table fired on this machine".into()
+        }
+        Ok((_, p)) => format!(
+            "hardware plan (ADR 0042): {}",
+            p.fired
+                .iter()
+                .map(|f| f.row.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Err(why) => format!("hardware plan (ADR 0042): none ({why}); the base set is installed"),
+    }));
 
     // 1. Nothing of the disk may be mounted (ours from an earlier run);
     // the whole disk is erased, or only Simurvan's own partitions of an
@@ -1284,14 +1451,34 @@ fn install_steps<E: Exec>(
     } else {
         None
     };
-    if let Some(f) = &found {
+    // The hardware part (ADR 0042 H2a): decided with the packages, so its
+    // packages join the base set's one download and one transaction.
+    let mut hwd = Decision::unavailable(arch, Source::Image, "not decided yet");
+    let base = if let Some(f) = &found {
         progress(Event::Note(format!(
             "the system image is as built ({} files come from the live system)",
             f.shared.len()
         )));
+        Vec::new()
     } else {
-        download(m, env, mnt, &work)?;
-    }
+        let base = packages(m, env)?;
+        let fr = fetch_root(m, &work)?;
+        hwd = decide_pacstrap(m, &fr, hw, arch, &base);
+        let all = hwi::pacstrap_list(&base, &hwd);
+        if let Err(e) = download(m, env, mnt, &fr, &all) {
+            if hwd.added.is_empty() {
+                return Err(e);
+            }
+            let why = format!(
+                "downloading the hardware packages failed ({}); the base set alone is downloaded",
+                why(&e)
+            );
+            progress(Event::Note(format!("hardware: {why}")));
+            hwd.fall_back(&why);
+            download(m, env, mnt, &fr, &base)?;
+        }
+        base
+    };
 
     // 6. The base system: unpacked from the image, or pacstrap reading the
     // new system's cache (its default without -c).
@@ -1299,13 +1486,41 @@ fn install_steps<E: Exec>(
     target_mounted(m, STEPS[6], mnt, &root, &esp)?;
     if let Some(f) = &found {
         unpack(m, env, mnt, f, progress)?;
+        // Nothing is downloaded with the image (ADR 0027): a row applies
+        // when the image already holds all its packages.
+        let held: Vec<String> = hwi::installed_names(&m.path(mnt)).into_iter().collect();
+        hwd = match hw {
+            Ok((t, p)) => Decision::decide(t, p.clone(), arch, Source::Image, &held, &mut |miss| {
+                Err(hwi::not_in_image(miss))
+            }),
+            Err(why) => Decision::unavailable(arch, Source::Image, why),
+        };
     } else {
-        let pkgs = packages(m, env)?;
+        let pkgs = hwi::pacstrap_list(&base, &hwd);
         let mut args = vec!["-K", mnt];
         args.extend(pkgs.iter().map(String::as_str));
-        run(m, STEPS[6], "pacstrap", &args)?;
+        if let Err(e) = run(m, STEPS[6], "pacstrap", &args) {
+            if hwd.added.is_empty() {
+                return Err(e);
+            }
+            // The base set alone, as it would have been without the plan:
+            // the hardware never costs the install.
+            let why = format!(
+                "pacstrap with the hardware packages failed ({}); the base set alone is installed",
+                why(&e)
+            );
+            progress(Event::Note(format!("hardware: {why}")));
+            hwd.fall_back(&why);
+            let mut args = vec!["-K", mnt];
+            args.extend(base.iter().map(String::as_str));
+            run(m, STEPS[6], "pacstrap", &args)?;
+        }
     }
     drop(found);
+    // pacman saying so is not proof: each applied row's packages must be in
+    // the new system's database, or the row waits (and its services and
+    // arguments with it).
+    hwd.verify(&hwi::installed_names(&m.path(mnt)), &base);
     let fstab = run(m, STEPS[6], "genfstab", &["-U", mnt])?;
     let fstab = unpin(&fstab);
     if !fstab
@@ -1340,6 +1555,18 @@ fn install_steps<E: Exec>(
             crate::hardware::INSTALLED_RECORD,
             &r.render(),
         )?;
+    }
+    // The plan's module lines (ADR 0042 H2a), one generated file, before
+    // step 9 builds the initramfs so modconf carries them.
+    if let Some(text) = hwd.modprobe_conf() {
+        match write(m, env, STEPS[7], hwi::MODPROBE, &text) {
+            Ok(()) => hwd.modprobe_file = Some(text),
+            Err(e) => {
+                let why = format!("{} not written: {e}", hwi::MODPROBE);
+                progress(Event::Note(format!("hardware: {why}")));
+                hwd.fallback.push(why);
+            }
+        }
     }
     write(
         m,
@@ -1667,6 +1894,33 @@ fn install_steps<E: Exec>(
             simurvan_system::state::FSTRIM_TIMER,
         ],
     )?;
+    // The plan's services (ADR 0042 H2a): only units the new system has,
+    // and a refusal is a note, never a failed install.
+    if !hwd.services.is_empty() {
+        let target_root = m.path(mnt);
+        let (have, lack): (Vec<String>, Vec<String>) = hwd
+            .services
+            .iter()
+            .cloned()
+            .partition(|u| unit_exists(&target_root, u));
+        if !lack.is_empty() {
+            let why = format!("no unit file for {}: not enabled", lack.join(", "));
+            progress(Event::Note(format!("hardware: {why}")));
+            hwd.fallback.push(why);
+        }
+        if !have.is_empty() {
+            let mut args = vec!["systemctl", "enable"];
+            args.extend(have.iter().map(String::as_str));
+            match chroot(m, env, STEPS[9], &args) {
+                Ok(_) => hwd.enabled = have,
+                Err(e) => {
+                    let why = format!("enabling {} failed: {}", have.join(", "), why(&e));
+                    progress(Event::Note(format!("hardware: {why}")));
+                    hwd.fallback.push(why);
+                }
+            }
+        }
+    }
     chroot(
         m,
         env,
@@ -1743,7 +1997,20 @@ fn install_steps<E: Exec>(
     } else {
         None
     };
-    let cmdline = cmdline(&uuid, luks.as_deref());
+    // The plan's kernel arguments (ADR 0042 H2a) after the installer's own,
+    // each once; one that would give a key a second value is refused, and
+    // the line stays the installer's.
+    let own_line = cmdline(&uuid, luks.as_deref());
+    let cmdline = match hwi::merge_cmdline(&own_line, &hwd.cmdline) {
+        Ok(l) => l,
+        Err(why) => {
+            let why = format!("kernel arguments not written: {why}");
+            progress(Event::Note(format!("hardware: {why}")));
+            hwd.fallback.push(why);
+            own_line
+        }
+    };
+    hwd.kernel_cmdline = Some(cmdline.clone());
     // Other systems on the machine go into Limine's menu (ADR 0023); one
     // that cannot be looked into is left out, never a reason to stop.
     let own = m
@@ -1768,6 +2035,17 @@ fn install_steps<E: Exec>(
     boot_entry(m, disk, &part, own.as_deref(), &plan.target, progress)?;
     // The first copy of the kernel files in @; the pacman hook keeps it current.
     chroot(m, env, STEPS[10], &["simurvan", "boot", "backup"])?;
+    // What the hardware part did, for the person (the journal) and for the
+    // new system (ADR 0042 H2a): in the factory snapshot step 11 takes.
+    for l in hwd.summary() {
+        progress(Event::Note(format!("hardware: {l}")));
+    }
+    if let Err(e) = write(m, env, STEPS[10], hwi::RECORD, &hwd.to_json()) {
+        progress(Event::Note(format!(
+            "hardware: {} not written: {e}",
+            hwi::RECORD
+        )));
+    }
 
     // 11.
     begin(11, progress);
@@ -2826,6 +3104,17 @@ mod install_tests {
                 .any(|e| matches!(e, Event::Note(n) if n.contains("1 files (0 MiB) copied"))),
             "{events:?}"
         );
+        // ADR 0042 H2a: the record is there, from the image, and this
+        // machine (no recorded hardware) gets nothing beyond the base set.
+        let rec = std::fs::read_to_string(t.path().join("mnt/var/lib/simurvan/hardware-plan.json"))
+            .unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&rec).unwrap_or_default();
+        assert_eq!(v["source"], "image", "{rec}");
+        assert_eq!(v["packages"].as_array().map(Vec::len), Some(0), "{rec}");
+        assert!(
+            !seen.iter().any(|c| c.starts_with("pacman -Sp")),
+            "{seen:?}"
+        );
         seen
     }
 
@@ -2911,6 +3200,303 @@ mod install_tests {
         let at = seen_at_sync.borrow().clone();
         assert_eq!(at.first(), Some(&false), "no sync before the mark: {at:?}");
         assert_eq!(at.last(), Some(&true), "no sync after the mark: {at:?}");
+    }
+
+    /// What pacstrap leaves in the new system's database: `names`, as the
+    /// local entries `NAME-1-1/desc`.
+    fn installed(t: &Path, names: &[&str]) {
+        for n in names {
+            let d = t.join(format!("mnt/var/lib/pacman/local/{n}-1-1"));
+            assert!(std::fs::create_dir_all(&d).is_ok());
+            assert!(std::fs::write(d.join("desc"), format!("%NAME%\n{n}\n")).is_ok());
+        }
+    }
+
+    /// An install without the image on a recorded machine (ADR 0042 H2a).
+    fn hardware_install(
+        fixture: &str,
+        exec: Script,
+        names: &[&str],
+    ) -> (
+        tempfile::TempDir,
+        Vec<String>,
+        Vec<Event>,
+        serde_json::Value,
+    ) {
+        let Ok(t) = tempfile::tempdir() else {
+            return (
+                tempfile::TempDir::new().unwrap_or_else(|_| std::process::abort()),
+                Vec::new(),
+                Vec::new(),
+                serde_json::Value::Null,
+            );
+        };
+        setup(t.path());
+        let built = crate::fake::machine(t.path(), &crate::fake::fixture(fixture));
+        assert!(built.is_ok(), "{built:?}");
+        installed(t.path(), names);
+        let unit = t.path().join("mnt/usr/lib/systemd/system/thermald.service");
+        assert!(std::fs::create_dir_all(unit.parent().unwrap_or(t.path())).is_ok());
+        assert!(std::fs::write(&unit, "[Unit]\n").is_ok());
+        let Some(c) = confirmed() else {
+            return (t, Vec::new(), Vec::new(), serde_json::Value::Null);
+        };
+        let m = Machine {
+            root: t.path().to_owned(),
+            exec: crate::firmware::keeps(t.path(), exec, OWN_ESP),
+        };
+        let mut events = Vec::new();
+        let env = Env {
+            arch: "x86_64".into(),
+            ..Env::default()
+        };
+        let r = install(&m, &env, &c, &mut |e| events.push(e));
+        assert!(r.is_ok(), "{r:?}");
+        let rec = std::fs::read_to_string(t.path().join("mnt/var/lib/simurvan/hardware-plan.json"))
+            .unwrap_or_default();
+        let v = serde_json::from_str(&rec).unwrap_or_default();
+        let seen = m.exec.seen();
+        (t, seen, events, v)
+    }
+
+    const TURING: [&str; 7] = [
+        "intel-media-driver",
+        "intel-ucode",
+        "nvidia-open",
+        "nvidia-prime",
+        "nvidia-utils",
+        "thermald",
+        "vulkan-intel",
+    ];
+
+    fn notes(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Note(n) => n.strip_prefix("hardware: "),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hardware_plan_joins_the_one_pacstrap_and_is_applied_and_kept() {
+        let (t, seen, events, v) =
+            hardware_install("laptop-intel-nvidia-turing.txt", script(), &TURING);
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        // Checked with the base set before anything is downloaded.
+        let check = seen.iter().position(|c| {
+            c.starts_with("pacman -Sp --root /")
+                && c.contains("/tmp/simurvan-install/fetch-root --print-format %n -- base linux ")
+        });
+        assert!(check.is_some(), "{seen:?}");
+        assert!(check < pos("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh"));
+        // One download and one pacstrap, each with the hardware packages once.
+        let fetches: Vec<&String> = seen
+            .iter()
+            .filter(|c| c.starts_with("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh"))
+            .collect();
+        let straps: Vec<&String> = seen.iter().filter(|c| c.starts_with("pacstrap")).collect();
+        assert_eq!((fetches.len(), straps.len()), (1, 1), "{seen:?}");
+        for line in [fetches[0], straps[0]] {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for p in TURING {
+                assert_eq!(words.iter().filter(|w| **w == p).count(), 1, "{p}: {line}");
+            }
+            assert!(line.ends_with(
+                " intel-media-driver nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel"
+            ), "{line}");
+        }
+        // The service, enabled with the others' step, before the initramfs.
+        let enable = pos("arch-chroot /mnt systemctl enable thermald.service");
+        assert!(enable.is_some(), "{seen:?}");
+        // The NVIDIA arguments in every boot entry, after the installer's.
+        let tm = Machine {
+            root: t.path().join("mnt"),
+            exec: Script::default(),
+        };
+        let cfg = simurvan_system::limine::read_config(&tm);
+        assert!(
+            cfg.as_ref()
+                .is_ok_and(
+                    |c| c.entries.iter().filter(|e| !e.cmdline.is_empty()).all(|e| e
+                        .cmdline
+                        .contains(" vt.default_blu=39 nvidia_drm.fbdev=1 nvidia_drm.modeset=1"))
+                ),
+            "{cfg:?}"
+        );
+        // No module lines in the table yet: no file.
+        assert!(
+            !t.path()
+                .join("mnt/etc/modprobe.d/simurvan-hardware.conf")
+                .exists()
+        );
+        // The record says all of it.
+        assert_eq!(v["source"], "pacstrap");
+        assert_eq!(
+            v["added"],
+            serde_json::json!([
+                "intel-media-driver",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "thermald",
+                "vulkan-intel"
+            ])
+        );
+        assert_eq!(v["enabled"], serde_json::json!(["thermald.service"]));
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("root=UUID=") && l.ends_with("nvidia_drm.modeset=1"))
+        );
+        assert_eq!(v["fallback"], serde_json::json!([]));
+        assert_eq!(v["plan"]["primary_gpu"], "0000:00:02.0");
+        // And the journal: the plan at the start, what was done at the end.
+        assert!(events.iter().any(|e| matches!(e, Event::Note(n) if n
+            == "hardware plan (ADR 0042): intel-microcode, intel-thermald, intel-gpu, nvidia-turing-and-newer, nvidia-hybrid")), "{events:?}");
+        let n = notes(&events);
+        assert_eq!(n.len(), 5, "{n:?}");
+        assert!(n[3].starts_with("nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel"));
+    }
+
+    #[test]
+    fn a_failed_hardware_transaction_installs_the_base_set_alone() {
+        let exec = script().fail(
+            "pacstrap",
+            "error: failed to commit transaction (conflicting files)",
+        );
+        let (_t, seen, events, v) =
+            hardware_install("laptop-intel-nvidia-turing.txt", exec, &["intel-ucode"]);
+        let straps: Vec<&String> = seen.iter().filter(|c| c.starts_with("pacstrap")).collect();
+        assert_eq!(straps.len(), 2, "{seen:?}");
+        assert!(straps[0].contains("nvidia-open"));
+        assert!(
+            !straps[1].contains("nvidia") && !straps[1].contains("thermald"),
+            "{}",
+            straps[1]
+        );
+        assert!(
+            !seen.iter().any(|c| c.contains("enable thermald.service")),
+            "{seen:?}"
+        );
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| !l.contains("nvidia"))
+        );
+        assert_eq!(v["packages"], serde_json::json!([]));
+        assert!(
+            v["rows"]
+                .as_array()
+                .is_some_and(|r| r.iter().all(|o| o["status"] == "pending"))
+        );
+        let why = "pacstrap with the hardware packages failed (pacstrap failed (exit 1): error: failed to commit transaction (conflicting files)); the base set alone is installed";
+        assert_eq!(v["fallback"], serde_json::json!([why]), "{v}");
+        assert!(notes(&events).contains(&why), "{events:?}");
+        assert!(
+            notes(&events)
+                .last()
+                .is_some_and(|l| l.starts_with("fell back to the base set: "))
+        );
+    }
+
+    #[test]
+    fn a_row_pacman_refuses_waits_and_the_rest_is_installed() {
+        // Together refused; then row by row: only the NVIDIA driver's row.
+        let exec = script()
+            .fail("pacman -Sp", "error: target not found: nvidia-open")
+            .ok("pacman -Sp", "")
+            .ok("pacman -Sp", "")
+            .fail("pacman -Sp", "error: target not found: nvidia-open")
+            .ok("pacman -Sp", "");
+        let names = [
+            "intel-media-driver",
+            "intel-ucode",
+            "nvidia-prime",
+            "thermald",
+            "vulkan-intel",
+        ];
+        let (_t, seen, _events, v) =
+            hardware_install("laptop-intel-nvidia-turing.txt", exec, &names);
+        assert_eq!(
+            seen.iter().filter(|c| c.starts_with("pacman -Sp")).count(),
+            5,
+            "{seen:?}"
+        );
+        let strap = seen
+            .iter()
+            .find(|c| c.starts_with("pacstrap"))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !strap.contains("nvidia-open") && !strap.contains("nvidia-utils"),
+            "{strap}"
+        );
+        assert!(
+            strap.ends_with(" intel-media-driver nvidia-prime thermald vulkan-intel"),
+            "{strap}"
+        );
+        assert_eq!(v["rows"][3]["status"], "pending");
+        assert!(
+            v["rows"][3]["why"]
+                .as_str()
+                .is_some_and(|w| w.starts_with("refused by pacman: ")),
+            "{v}"
+        );
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| !l.contains("nvidia_drm"))
+        );
+        assert_eq!(v["enabled"], serde_json::json!(["thermald.service"]));
+    }
+
+    #[test]
+    fn a_pascal_desktop_installs_without_building_and_says_it_waits() {
+        let (_t, seen, events, v) =
+            hardware_install("desktop-nvidia-pascal.txt", script(), &["amd-ucode"]);
+        assert!(
+            !seen.iter().any(|c| c.contains("580xx")
+                || c.contains("linux-headers")
+                || c.contains("makepkg")),
+            "{seen:?}"
+        );
+        assert_eq!(v["rows"][1]["row"], "nvidia-maxwell-pascal-volta");
+        assert_eq!(v["rows"][1]["status"], "pending");
+        assert!(notes(&events).iter().any(|n| n.starts_with(
+            "nvidia-maxwell-pascal-volta: pending, needs [simurvan] packages of nvidia-580xx-dkms, nvidia-580xx-utils (ADR 0042 H2b)"
+        )), "{events:?}");
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| !l.contains("nvidia"))
+        );
+    }
+
+    #[test]
+    fn a_package_pacman_did_not_install_takes_its_service_with_it() {
+        // pacstrap "succeeded", but thermald is not in the new database.
+        let names = [
+            "intel-media-driver",
+            "intel-ucode",
+            "nvidia-open",
+            "nvidia-prime",
+            "nvidia-utils",
+            "vulkan-intel",
+        ];
+        let (_t, seen, _events, v) =
+            hardware_install("laptop-intel-nvidia-turing.txt", script(), &names);
+        assert!(
+            !seen.iter().any(|c| c.contains("enable thermald.service")),
+            "{seen:?}"
+        );
+        assert_eq!(v["rows"][1]["status"], "pending");
+        assert_eq!(
+            v["rows"][1]["why"],
+            "thermald not installed on the new system"
+        );
+        assert_eq!(v["rows"][3]["status"], "applied");
     }
 
     #[test]

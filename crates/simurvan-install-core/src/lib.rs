@@ -15,6 +15,8 @@
 //! * [`hardware_plan`]: what this machine's hardware needs (packages,
 //!   kernel arguments, module options, services), from a table of data
 //!   matched against `/sys` and `/proc` (ADR 0042).
+//! * [`hardware_install`]: what of that plan an install applies, row by
+//!   row, and the record of it the new system keeps (ADR 0042 H2a).
 //! * [`regions`]: time zones by country and console keymaps, as lists
 //!   with search (ADR 0024).
 //! * [`image`]: the system image on the ISO, checked and unpacked instead
@@ -32,6 +34,7 @@ pub mod disks;
 pub mod events;
 pub mod firmware;
 pub mod hardware;
+pub mod hardware_install;
 pub mod hardware_plan;
 pub mod image;
 pub mod medium;

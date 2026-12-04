@@ -1,0 +1,961 @@
+//! The hardware plan, applied by the install (ADR 0042 H2a).
+//!
+//! [`crate::hardware_plan`] says what this machine needs; this module
+//! decides, row by row, what of it the install puts on the disk, and keeps
+//! the account of it. It is pure: what is available and what is installed
+//! come in as arguments, so every decision is tested on recorded machines
+//! (`tests/fixtures/hardware/`); [`crate::steps`] runs the commands.
+//!
+//! The rules, so that the hardware never costs an install:
+//!
+//! * **A row is applied whole or not at all.** Its packages, kernel
+//!   arguments, module lines and services go together: a service is never
+//!   enabled, nor a driver's argument written, for a package that is not
+//!   there. A row is left *pending*, with the reason, when it names
+//!   packages Simurvan has not built yet (`aur`, ADR 0042 decision 3: until
+//!   H2b they are never built at install), or when one of its packages
+//!   cannot come with this install (not in Simurvan's snapshot of Arch, not
+//!   in the system image on the medium, or refused by pacman together with
+//!   the base set).
+//! * **The base set is never put at risk.** Every failure of the hardware
+//!   part (the table, the machine unreadable, a package check, the download,
+//!   the transaction, a file, a service, a conflicting kernel argument)
+//!   falls back to the base set and says why ([`Decision::fall_back`]); it
+//!   never fails the install.
+//! * **One transaction.** Without the system image the plan's packages go
+//!   into the same `pacstrap` as the base set; with it (ADR 0027) nothing is
+//!   downloaded, so only what the image already holds counts.
+//! * **Checked after.** A package pacman said it installed but the new
+//!   system's database does not list demotes its row ([`Decision::verify`]).
+//! * **Kept.** The whole decision, the plan it came from and what was
+//!   written ([`RECORD`]) stays on the new system, for H3's check at boot,
+//!   `simurvan` and bug reports; the same lines are in the install's journal.
+
+use crate::hardware_plan::{Plan, Row, TABLE, Table};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// The decision as the new system keeps it (JSON, [`Decision::to_json`]).
+pub const RECORD: &str = "/var/lib/simurvan/hardware-plan.json";
+/// The one file the plan's module lines go to ([`Decision::modprobe_conf`]).
+pub const MODPROBE: &str = "/etc/modprobe.d/simurvan-hardware.conf";
+/// [`RECORD`]'s format.
+pub const FORMAT: u32 = 1;
+
+/// How the new system's packages reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    /// pacstrap from Simurvan's snapshot of Arch: the plan's packages join
+    /// the base set's transaction.
+    Pacstrap,
+    /// The system image on the medium (ADR 0027): nothing is downloaded,
+    /// so a package the image does not hold waits.
+    Image,
+}
+
+/// What became of one row that fired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RowOutcome {
+    pub row: String,
+    pub reason: String,
+    pub because: Vec<String>,
+    /// `applied` or `pending`.
+    pub status: &'static str,
+    /// Why it is pending.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub packages: Vec<String>,
+    pub aur: Vec<String>,
+    pub cmdline: Vec<String>,
+    pub modprobe: Vec<String>,
+    pub services: Vec<String>,
+}
+
+impl RowOutcome {
+    fn applied(&self) -> bool {
+        self.status == APPLIED
+    }
+
+    fn pend(&mut self, why: String) {
+        if self.applied() {
+            self.status = PENDING;
+            self.why = Some(why);
+        }
+    }
+
+    /// Whether the row gives anything at all (a row with only a note gives
+    /// nothing to apply).
+    fn gives(&self) -> bool {
+        !(self.packages.is_empty()
+            && self.aur.is_empty()
+            && self.cmdline.is_empty()
+            && self.modprobe.is_empty()
+            && self.services.is_empty())
+    }
+}
+
+const APPLIED: &str = "applied";
+const PENDING: &str = "pending";
+
+/// What the install does with the hardware plan, and what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Decision {
+    pub format: u32,
+    /// The SHA-256 of the table the plan was made with: the same table and
+    /// the same machine give the same plan (ADR 0042 decision 2).
+    pub table_sha256: String,
+    pub simurvan_version: String,
+    pub arch: String,
+    pub source: Source,
+    /// The plan exactly as the matcher gave it (`simurvan hardware plan
+    /// --json`), or empty when it could not be made.
+    pub plan: Plan,
+    /// Every row that fired, in the table's order.
+    pub rows: Vec<RowOutcome>,
+    /// The applied rows' packages from Arch's repositories, each once.
+    pub packages: Vec<String>,
+    /// Of those, the ones the install added to the base set's pacstrap
+    /// transaction (empty with the system image).
+    pub added: Vec<String>,
+    /// The applied rows' kernel arguments.
+    pub cmdline: Vec<String>,
+    /// The kernel command line written into the boot entry, once written.
+    pub kernel_cmdline: Option<String>,
+    /// The applied rows' module lines.
+    pub modprobe: Vec<String>,
+    /// [`MODPROBE`]'s text as written, once written.
+    pub modprobe_file: Option<String>,
+    /// The applied rows' services.
+    pub services: Vec<String>,
+    /// The services the new system has enabled.
+    pub enabled: Vec<String>,
+    /// Each time the hardware part fell back, and why. Empty: it did not.
+    pub fallback: Vec<String>,
+}
+
+/// The SHA-256 of `text`, as hex.
+fn sha256(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+fn sorted(it: impl IntoIterator<Item = String>) -> Vec<String> {
+    it.into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+impl Decision {
+    fn empty(arch: &str, source: Source, plan: Plan) -> Self {
+        Self {
+            format: FORMAT,
+            table_sha256: sha256(TABLE),
+            simurvan_version: env!("CARGO_PKG_VERSION").to_owned(),
+            arch: arch.to_owned(),
+            source,
+            plan,
+            rows: Vec::new(),
+            packages: Vec::new(),
+            added: Vec::new(),
+            cmdline: Vec::new(),
+            kernel_cmdline: None,
+            modprobe: Vec::new(),
+            modprobe_file: None,
+            services: Vec::new(),
+            enabled: Vec::new(),
+            fallback: Vec::new(),
+        }
+    }
+
+    /// Row by row, what of `plan` this install applies. `base` is the base
+    /// set (what is installed anyway); `available` answers for the packages
+    /// of one row that are not in it: `Err` with the reason when they
+    /// cannot come with this install. A row is asked about once, and only
+    /// when it has such packages.
+    pub fn decide(
+        table: &Table,
+        plan: Plan,
+        arch: &str,
+        source: Source,
+        base: &[String],
+        available: &mut dyn FnMut(&[String]) -> Result<(), String>,
+    ) -> Self {
+        let mut d = Self::empty(arch, source, plan);
+        for f in &d.plan.fired {
+            let Some(r) = table.rows.iter().find(|r| r.id == f.row) else {
+                // Never for the embedded table: the plan came from it.
+                d.rows.push(RowOutcome {
+                    row: f.row.clone(),
+                    reason: f.reason.clone(),
+                    because: f.because.clone(),
+                    status: PENDING,
+                    why: Some("the row is not in this table".into()),
+                    packages: Vec::new(),
+                    aur: Vec::new(),
+                    cmdline: Vec::new(),
+                    modprobe: Vec::new(),
+                    services: Vec::new(),
+                });
+                continue;
+            };
+            let mut o = outcome(r, &f.because);
+            if r.aur.is_empty() {
+                let missing: Vec<String> = r
+                    .packages
+                    .iter()
+                    .filter(|p| !base.contains(p))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty()
+                    && let Err(why) = available(&missing)
+                {
+                    o.pend(why);
+                }
+            } else {
+                o.pend(aur_pending(r));
+            }
+            d.rows.push(o);
+        }
+        d.recompute(base);
+        d
+    }
+
+    /// The decision when the plan could not be made at all: nothing of the
+    /// hardware is applied, the base set is installed.
+    pub fn unavailable(arch: &str, source: Source, why: &str) -> Self {
+        let mut d = Self::empty(arch, source, Plan::default());
+        d.fallback.push(format!("no hardware plan: {why}"));
+        d
+    }
+
+    /// Every applied row becomes pending, for `why`: the base set alone.
+    pub fn fall_back(&mut self, why: &str) {
+        for o in &mut self.rows {
+            if o.gives() {
+                o.pend(format!("fell back to the base set: {why}"));
+            }
+        }
+        self.fallback.push(why.to_owned());
+        self.packages.clear();
+        self.added.clear();
+        self.cmdline.clear();
+        self.modprobe.clear();
+        self.services.clear();
+    }
+
+    /// After the packages are in: an applied row with a package the new
+    /// system's database does not list (`installed`) becomes pending.
+    /// Pacman reporting success is not taken as proof.
+    pub fn verify(&mut self, installed: &BTreeSet<String>, base: &[String]) {
+        let mut demoted = false;
+        for o in &mut self.rows {
+            if !o.applied() {
+                continue;
+            }
+            let gone: Vec<&str> = o
+                .packages
+                .iter()
+                .filter(|p| !installed.contains(*p))
+                .map(String::as_str)
+                .collect();
+            if !gone.is_empty() {
+                o.pend(format!(
+                    "{} not installed on the new system",
+                    gone.join(", ")
+                ));
+                demoted = true;
+            }
+        }
+        if demoted {
+            self.recompute(base);
+        }
+    }
+
+    /// The lists of the applied rows, again.
+    fn recompute(&mut self, base: &[String]) {
+        let applied = || self.rows.iter().filter(|o| o.applied());
+        self.packages = sorted(applied().flat_map(|o| o.packages.iter().cloned()));
+        self.cmdline = sorted(applied().flat_map(|o| o.cmdline.iter().cloned()));
+        self.modprobe = sorted(applied().flat_map(|o| o.modprobe.iter().cloned()));
+        self.services = sorted(applied().flat_map(|o| o.services.iter().cloned()));
+        self.added = match self.source {
+            Source::Pacstrap => self
+                .packages
+                .iter()
+                .filter(|p| !base.contains(p))
+                .cloned()
+                .collect(),
+            Source::Image => Vec::new(),
+        };
+    }
+
+    /// The applied rows' module lines as one file, [`MODPROBE`], under a
+    /// header saying it is generated and from what; each line once, under
+    /// the first row that gives it. `None` when there are none.
+    pub fn modprobe_conf(&self) -> Option<String> {
+        if self.modprobe.is_empty() {
+            return None;
+        }
+        let mut s = String::from(
+            "# Generated by simurvan-installer from the hardware plan (ADR 0042).\n\
+             # Not for editing: it is written again from the table. Why each line is\n\
+             # here: /var/lib/simurvan/hardware-plan.json, and\n\
+             # /usr/share/simurvan/config/hardware.toml for the rows.\n",
+        );
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        for o in self.rows.iter().filter(|o| o.applied()) {
+            let lines: Vec<&str> = o
+                .modprobe
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !done.contains(l))
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            let _ = write!(s, "\n# {}: {}\n", o.row, one_line(&o.reason));
+            for l in lines {
+                done.insert(l);
+                let _ = writeln!(s, "{l}");
+            }
+        }
+        Some(s)
+    }
+
+    /// The decision as [`RECORD`] keeps it: pretty JSON, one newline at
+    /// the end.
+    pub fn to_json(&self) -> String {
+        let mut s = serde_json::to_string_pretty(self).unwrap_or_else(|e| {
+            // Never for these types; said rather than an empty file.
+            format!("{{\"format\":{FORMAT},\"error\":\"{e}\"}}")
+        });
+        s.push('\n');
+        s
+    }
+
+    /// What this machine gets and why, in a few lines a person reads: the
+    /// install's notes and the installer's *This computer* screen.
+    pub fn summary(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for o in &self.rows {
+            if !o.gives() {
+                continue;
+            }
+            let what = gives_words(o);
+            if o.applied() {
+                out.push(format!("{}: {what} ({})", o.row, one_line(&o.reason)));
+            } else {
+                out.push(format!(
+                    "{}: pending, {} ({what} not installed)",
+                    o.row,
+                    o.why.as_deref().unwrap_or("not applied")
+                ));
+            }
+        }
+        if out.is_empty() && self.fallback.is_empty() {
+            out.push("nothing beyond the base set: no row of the table needs anything here".into());
+        }
+        for f in &self.fallback {
+            out.push(format!("fell back to the base set: {f}"));
+        }
+        out
+    }
+}
+
+fn outcome(r: &Row, because: &[String]) -> RowOutcome {
+    RowOutcome {
+        row: r.id.clone(),
+        reason: r.reason.clone(),
+        because: because.to_vec(),
+        status: APPLIED,
+        why: None,
+        packages: sorted(r.packages.iter().cloned()),
+        aur: sorted(r.aur.iter().cloned()),
+        cmdline: sorted(r.cmdline.iter().cloned()),
+        modprobe: r.modprobe.clone(),
+        services: sorted(r.services.iter().cloned()),
+    }
+}
+
+/// Why a row with `aur` packages waits (ADR 0042 decision 3, H2b).
+fn aur_pending(r: &Row) -> String {
+    let mut s = format!(
+        "needs [simurvan] packages of {} (ADR 0042 H2b), never built at install",
+        r.aur.join(", ")
+    );
+    if r.group.as_deref() == Some("nvidia-driver") {
+        s.push_str("; the GPU stays on the kernel's nouveau driver");
+    }
+    s
+}
+
+/// What a row gives, in words: `intel-media-driver, vulkan-intel; kernel
+/// nvidia_drm.modeset=1; service thermald.service`.
+fn gives_words(o: &RowOutcome) -> String {
+    let mut parts = Vec::new();
+    let all: Vec<String> = o.packages.iter().chain(&o.aur).cloned().collect();
+    if !all.is_empty() {
+        parts.push(all.join(", "));
+    }
+    if !o.cmdline.is_empty() {
+        parts.push(format!("kernel {}", o.cmdline.join(" ")));
+    }
+    if !o.modprobe.is_empty() {
+        parts.push(format!("modprobe {}", o.modprobe.join(", ")));
+    }
+    if !o.services.is_empty() {
+        parts.push(format!("service {}", o.services.join(" ")));
+    }
+    parts.join("; ")
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The key of a kernel argument: `nvidia_drm.modeset` of
+/// `nvidia_drm.modeset=1`, `quiet` of `quiet`.
+fn key(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(k, _)| k)
+}
+
+/// `base` with `extra` appended: an argument already there with the same
+/// value is not repeated; one there with another value, or given two values
+/// by `extra` itself, is refused (as `Table::problems` refuses it in the
+/// table), and nothing is merged.
+///
+/// # Errors
+///
+/// Names each key given two values.
+pub fn merge_cmdline(base: &str, extra: &[String]) -> Result<String, String> {
+    let mut words: Vec<String> = base.split_whitespace().map(str::to_owned).collect();
+    let mut conflicts = Vec::new();
+    for a in extra {
+        if a.is_empty() || a.chars().any(char::is_whitespace) {
+            conflicts.push(format!("not one kernel argument: {a:?}"));
+            continue;
+        }
+        match words.iter().find(|w| key(w) == key(a)) {
+            Some(w) if w == a => {}
+            Some(w) => conflicts.push(format!("{} is {w} already, not {a}", key(a))),
+            None => words.push(a.clone()),
+        }
+    }
+    if conflicts.is_empty() {
+        Ok(words.join(" "))
+    } else {
+        Err(conflicts.join("; "))
+    }
+}
+
+/// The base set plus the plan's packages: what pacstrap installs, the base
+/// set first and as it was, then each added package once.
+pub fn pacstrap_list(base: &[String], d: &Decision) -> Vec<String> {
+    let mut out = base.to_vec();
+    for p in &d.added {
+        if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// The names of the packages installed under `root`, from pacman's local
+/// database (`%NAME%` of each `desc`).
+pub fn installed_names(root: &Path) -> BTreeSet<String> {
+    let Ok(dirs) = std::fs::read_dir(root.join("var/lib/pacman/local")) else {
+        return BTreeSet::new();
+    };
+    dirs.flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("desc")).ok())
+        .filter_map(|desc| {
+            let mut lines = desc.lines();
+            while let Some(l) = lines.next() {
+                if l == "%NAME%" {
+                    return lines.next().map(|n| n.trim().to_owned());
+                }
+            }
+            None
+        })
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Why a package is not on the system image (ADR 0027: an install from the
+/// image downloads nothing).
+pub fn not_in_image(missing: &[String]) -> String {
+    format!(
+        "{} not in the system image on this medium, and an install from the image downloads nothing",
+        missing.join(", ")
+    )
+}
+
+/// What the installer shows before the install: the decision with the
+/// availability it can know without touching anything. With the system
+/// image, a package counts as there when the base set names it (the image
+/// is built from that list); without, every package of the snapshot counts
+/// (the install checks them against it).
+pub fn preview(table: &Table, plan: Plan, arch: &str, image: bool, base: &[String]) -> Decision {
+    if image {
+        Decision::decide(table, plan, arch, Source::Image, base, &mut |m| {
+            Err(not_in_image(m))
+        })
+    } else {
+        Decision::decide(table, plan, arch, Source::Pacstrap, base, &mut |_| Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware_plan::plan;
+
+    fn table() -> Table {
+        Table::embedded().unwrap_or(Table {
+            version: 0,
+            exclusive: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    fn plan_of(fixture: &str) -> Plan {
+        let Ok(t) = tempfile::tempdir() else {
+            return Plan::default();
+        };
+        let built = crate::fake::machine(t.path(), &crate::fake::fixture(fixture));
+        assert!(built.is_ok(), "{built:?}");
+        plan(t.path(), "x86_64").unwrap_or_default()
+    }
+
+    /// The real base set, as the installer reads it.
+    fn base() -> Vec<String> {
+        crate::steps::package_list(include_str!("../../../installer/packages/base.txt"))
+    }
+
+    fn pacstrap(fixture: &str) -> Decision {
+        Decision::decide(
+            &table(),
+            plan_of(fixture),
+            "x86_64",
+            Source::Pacstrap,
+            &base(),
+            &mut |_| Ok(()),
+        )
+    }
+
+    fn strs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    fn status(d: &Decision) -> Vec<(&str, &str)> {
+        d.rows.iter().map(|o| (o.row.as_str(), o.status)).collect()
+    }
+
+    #[test]
+    fn intel_laptop_with_nvidia_turing_gets_both_drivers_in_one_transaction() {
+        let d = pacstrap("laptop-intel-nvidia-turing.txt");
+        assert_eq!(
+            status(&d),
+            [
+                ("intel-microcode", "applied"),
+                ("intel-thermald", "applied"),
+                ("intel-gpu", "applied"),
+                ("nvidia-turing-and-newer", "applied"),
+                ("nvidia-hybrid", "applied"),
+            ]
+        );
+        assert_eq!(
+            strs(&d.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        // intel-ucode is in the base set already: not added twice.
+        assert_eq!(
+            strs(&d.added),
+            [
+                "intel-media-driver",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "thermald",
+                "vulkan-intel"
+            ]
+        );
+        let list = pacstrap_list(&base(), &d);
+        assert_eq!(list.len(), base().len() + 6);
+        assert_eq!(
+            &list[..base().len()],
+            &base()[..],
+            "the base set first, as it was"
+        );
+        assert_eq!(
+            strs(&d.cmdline),
+            ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+        );
+        assert_eq!(strs(&d.services), ["thermald.service"]);
+        assert!(d.modprobe_conf().is_none(), "no row gives module lines");
+        assert_eq!(d.fallback, Vec::<String>::new());
+        assert_eq!(
+            d.summary(),
+            [
+                "intel-microcode: intel-ucode (Intel's CPU microcode updates, loaded by the boot loader before the kernel)",
+                "intel-thermald: thermald; service thermald.service (Intel laptops: thermald follows the firmware's thermal tables (DPTF) so the CPU is cooled by the firmware's rules instead of hitting its hard limit and throttling)",
+                "intel-gpu: intel-media-driver, vulkan-intel (an Intel GPU, Gen8 (Broadwell) or newer: Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver)",
+                "nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 (an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm)",
+                "nvidia-hybrid: nvidia-prime (an NVIDIA GPU beside an Intel or AMD one: the desktop stays on the integrated GPU, and prime-run starts a program on the NVIDIA GPU)",
+            ]
+        );
+    }
+
+    #[test]
+    fn pascal_waits_for_its_simurvan_package_and_stays_on_nouveau() {
+        let d = pacstrap("desktop-nvidia-pascal.txt");
+        assert_eq!(
+            status(&d),
+            [
+                ("amd-microcode", "applied"),
+                ("nvidia-maxwell-pascal-volta", "pending")
+            ]
+        );
+        let o = &d.rows[1];
+        assert_eq!(
+            o.why.as_deref(),
+            Some(
+                "needs [simurvan] packages of nvidia-580xx-dkms, nvidia-580xx-utils (ADR 0042 H2b), never built at install; the GPU stays on the kernel's nouveau driver"
+            )
+        );
+        // Nothing of the row: no headers for a DKMS build that will not
+        // happen, no NVIDIA argument for a driver that is not there.
+        assert_eq!(strs(&d.packages), ["amd-ucode"]);
+        assert_eq!(
+            d.added,
+            Vec::<String>::new(),
+            "amd-ucode is in the base set"
+        );
+        assert_eq!(d.cmdline, Vec::<String>::new());
+        assert!(
+            d.summary()[1].starts_with("nvidia-maxwell-pascal-volta: pending, needs [simurvan]")
+        );
+        assert!(d.summary()[1].ends_with(
+            "(linux-headers, nvidia-580xx-dkms, nvidia-580xx-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
+        ));
+    }
+
+    #[test]
+    fn a_qemu_virtio_machine_gets_nothing_beyond_the_base_set() {
+        for f in ["qemu-virtio-gpu.txt", "qemu-q35-ovmf.txt"] {
+            let d = pacstrap(f);
+            assert!(d.packages.is_empty(), "{f}: {:?}", d.packages);
+            assert!(d.added.is_empty() && d.cmdline.is_empty() && d.services.is_empty());
+            assert_eq!(
+                d.summary(),
+                ["nothing beyond the base set: no row of the table needs anything here"]
+            );
+            assert_eq!(pacstrap_list(&base(), &d), base());
+        }
+    }
+
+    #[test]
+    fn with_the_system_image_only_what_it_holds_is_applied() {
+        let installed: BTreeSet<String> = base().into_iter().collect();
+        let d = Decision::decide(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            Source::Image,
+            &base(),
+            &mut |m| {
+                if m.iter().all(|p| installed.contains(p)) {
+                    Ok(())
+                } else {
+                    Err(not_in_image(m))
+                }
+            },
+        );
+        assert_eq!(
+            status(&d),
+            [
+                ("intel-microcode", "applied"),
+                ("intel-thermald", "pending"),
+                ("intel-gpu", "pending"),
+                ("nvidia-turing-and-newer", "pending"),
+                ("nvidia-hybrid", "pending"),
+            ]
+        );
+        assert_eq!(
+            d.rows[3].why.as_deref(),
+            Some(
+                "nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing"
+            )
+        );
+        assert_eq!(strs(&d.packages), ["intel-ucode"]);
+        assert_eq!(
+            d.added,
+            Vec::<String>::new(),
+            "nothing is added to a transaction"
+        );
+        assert!(d.cmdline.is_empty() && d.services.is_empty());
+        // The preview says the same before the install.
+        let p = preview(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            true,
+            &base(),
+        );
+        assert_eq!(status(&p), status(&d));
+    }
+
+    #[test]
+    fn a_row_pacman_refuses_waits_and_the_others_go_on() {
+        let mut asked = Vec::new();
+        let d = Decision::decide(
+            &table(),
+            plan_of("laptop-intel-nvidia-turing.txt"),
+            "x86_64",
+            Source::Pacstrap,
+            &base(),
+            &mut |m| {
+                asked.push(m.to_vec());
+                if m.iter().any(|p| p == "nvidia-open") {
+                    Err("pacman: nvidia-open: target not found".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        // Each row asked once, only for what the base set lacks.
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert!(!asked.iter().flatten().any(|p| p == "intel-ucode"));
+        assert_eq!(d.rows[3].status, "pending");
+        assert_eq!(
+            d.rows[3].why.as_deref(),
+            Some("pacman: nvidia-open: target not found")
+        );
+        assert!(
+            d.cmdline.is_empty(),
+            "no NVIDIA argument without the driver"
+        );
+        assert!(!d.added.iter().any(|p| p.starts_with("nvidia-open")));
+        assert!(d.added.iter().any(|p| p == "intel-media-driver"));
+    }
+
+    #[test]
+    fn falling_back_leaves_the_base_set_and_says_why() {
+        let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
+        d.fall_back("pacstrap with the hardware packages failed: conflicting files");
+        assert!(d.rows.iter().all(|o| o.status == "pending"));
+        assert!(d.packages.is_empty() && d.added.is_empty() && d.cmdline.is_empty());
+        assert!(d.services.is_empty() && d.modprobe_conf().is_none());
+        assert_eq!(pacstrap_list(&base(), &d), base());
+        assert_eq!(
+            d.summary().last().map(String::as_str),
+            Some(
+                "fell back to the base set: pacstrap with the hardware packages failed: conflicting files"
+            )
+        );
+        let none = Decision::unavailable("x86_64", Source::Image, "hardware table: broken");
+        assert_eq!(
+            none.summary(),
+            ["fell back to the base set: no hardware plan: hardware table: broken"]
+        );
+    }
+
+    #[test]
+    fn a_package_missing_after_the_transaction_demotes_its_row() {
+        let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
+        let mut installed: BTreeSet<String> = base().into_iter().collect();
+        installed.extend(d.packages.iter().cloned());
+        installed.remove("thermald");
+        d.verify(&installed, &base());
+        assert_eq!(d.rows[1].status, "pending");
+        assert_eq!(
+            d.rows[1].why.as_deref(),
+            Some("thermald not installed on the new system")
+        );
+        assert_eq!(
+            d.services,
+            Vec::<String>::new(),
+            "no service for a package not there"
+        );
+        assert!(!d.packages.iter().any(|p| p == "thermald"));
+        assert_eq!(d.rows[3].status, "applied");
+    }
+
+    #[test]
+    fn kernel_arguments_merge_once_and_conflicts_are_refused() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            merge_cmdline(
+                "root=UUID=r rw quiet",
+                &args(&["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"])
+            ),
+            Ok("root=UUID=r rw quiet nvidia_drm.fbdev=1 nvidia_drm.modeset=1".into())
+        );
+        // Already there with the same value: not repeated.
+        assert_eq!(
+            merge_cmdline(
+                "quiet nvidia_drm.modeset=1",
+                &args(&["nvidia_drm.modeset=1"])
+            ),
+            Ok("quiet nvidia_drm.modeset=1".into())
+        );
+        assert_eq!(
+            merge_cmdline("quiet", &args(&["quiet", "quiet"])),
+            Ok("quiet".into())
+        );
+        assert_eq!(
+            merge_cmdline(
+                "quiet nvidia_drm.modeset=0",
+                &args(&["nvidia_drm.modeset=1"])
+            ),
+            Err(
+                "nvidia_drm.modeset is nvidia_drm.modeset=0 already, not nvidia_drm.modeset=1"
+                    .into()
+            )
+        );
+        assert_eq!(
+            merge_cmdline("quiet", &args(&["a=1", "a=2"])),
+            Err("a is a=1 already, not a=2".into())
+        );
+        assert!(merge_cmdline("quiet", &args(&["a=1 b=2"])).is_err());
+        assert!(merge_cmdline("quiet", &args(&[""])).is_err());
+        // The real command line takes the table's NVIDIA arguments.
+        let d = pacstrap("desktop-nvidia-blackwell.txt");
+        let line = merge_cmdline(&crate::steps::cmdline("r", None), &d.cmdline);
+        assert!(
+            line.as_ref()
+                .is_ok_and(|l| l.ends_with("nvidia_drm.fbdev=1 nvidia_drm.modeset=1")),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn the_modprobe_file_names_its_rows_and_says_it_is_generated() {
+        let t = Table::parse(
+            r#"
+version = 1
+[[row]]
+id = "a"
+reason = """Sound on this codec
+  needs it."""
+source = ["s"]
+modprobe = ["options snd_hda_intel power_save=0", "blacklist pcspkr"]
+[[row.when]]
+[row.when.usb]
+vendor = 0x046d
+[[row]]
+id = "b"
+reason = "r"
+source = ["s"]
+modprobe = ["blacklist pcspkr"]
+services = ["x.service"]
+[[row.when]]
+[row.when.usb]
+vendor = 0x046d
+"#,
+        );
+        assert!(t.is_ok(), "{t:?}");
+        let Ok(t) = t else { return };
+        let m = crate::hardware_plan::Facts {
+            usb: vec![(0x046d, 0xc52b)],
+            ..crate::hardware_plan::Facts::default()
+        };
+        let plan = crate::hardware_plan::plan_for(&t, &m);
+        let d = Decision::decide(&t, plan, "x86_64", Source::Pacstrap, &[], &mut |_| Ok(()));
+        assert_eq!(
+            d.modprobe_conf().as_deref(),
+            Some(
+                "# Generated by simurvan-installer from the hardware plan (ADR 0042).\n\
+                 # Not for editing: it is written again from the table. Why each line is\n\
+                 # here: /var/lib/simurvan/hardware-plan.json, and\n\
+                 # /usr/share/simurvan/config/hardware.toml for the rows.\n\
+                 \n# a: Sound on this codec needs it.\n\
+                 options snd_hda_intel power_save=0\nblacklist pcspkr\n"
+            )
+        );
+        assert_eq!(strs(&d.services), ["x.service"]);
+    }
+
+    #[test]
+    fn the_record_is_json_that_says_everything_and_is_the_same_every_time() {
+        let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
+        d.kernel_cmdline = Some("root=UUID=r rw nvidia_drm.fbdev=1 nvidia_drm.modeset=1".into());
+        d.enabled = vec!["thermald.service".into()];
+        let j = d.to_json();
+        assert!(j.ends_with("}\n"));
+        assert_eq!(j, pacstrap_with(&d).to_json(), "byte for byte");
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap_or_default();
+        assert_eq!(v["format"], 1);
+        assert_eq!(v["source"], "pacstrap");
+        assert_eq!(v["arch"], "x86_64");
+        assert_eq!(v["table_sha256"].as_str().map(str::len), Some(64));
+        assert_eq!(v["plan"]["primary_gpu"], "0000:00:02.0");
+        assert_eq!(v["rows"][3]["row"], "nvidia-turing-and-newer");
+        assert_eq!(v["rows"][3]["status"], "applied");
+        assert_eq!(v["rows"][3]["because"][0], "pci 0000:01:00.0 [10de:1f91]");
+        assert!(v["rows"][3].get("why").is_none());
+        assert_eq!(v["added"][1], "nvidia-open");
+        assert_eq!(v["enabled"][0], "thermald.service");
+        assert_eq!(
+            v["kernel_cmdline"],
+            "root=UUID=r rw nvidia_drm.fbdev=1 nvidia_drm.modeset=1"
+        );
+        assert!(v["modprobe_file"].is_null());
+        assert_eq!(v["fallback"].as_array().map(Vec::len), Some(0));
+        let p = pacstrap("desktop-nvidia-pascal.txt").to_json();
+        let v: serde_json::Value = serde_json::from_str(&p).unwrap_or_default();
+        assert_eq!(v["rows"][1]["status"], "pending");
+        assert_eq!(v["plan"]["aur"][0], "nvidia-580xx-dkms");
+    }
+
+    /// The same decision made again from scratch, with what was written.
+    fn pacstrap_with(d: &Decision) -> Decision {
+        let mut again = pacstrap("laptop-intel-nvidia-turing.txt");
+        again.kernel_cmdline.clone_from(&d.kernel_cmdline);
+        again.enabled.clone_from(&d.enabled);
+        again
+    }
+
+    #[test]
+    fn installed_names_come_from_the_local_database() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        for (dir, name) in [
+            ("nvidia-utils-580.1-1", "nvidia-utils"),
+            ("intel-ucode-20261111-1", "intel-ucode"),
+        ] {
+            let p = t.path().join("var/lib/pacman/local").join(dir);
+            assert!(std::fs::create_dir_all(&p).is_ok());
+            assert!(
+                std::fs::write(
+                    p.join("desc"),
+                    format!("%FILENAME%\nx\n\n%NAME%\n{name}\n\n%VERSION%\n1\n")
+                )
+                .is_ok()
+            );
+        }
+        let none = t.path().join("var/lib/pacman/local/broken-1-1");
+        assert!(std::fs::create_dir_all(none).is_ok());
+        assert_eq!(
+            installed_names(t.path()).into_iter().collect::<Vec<_>>(),
+            ["intel-ucode", "nvidia-utils"]
+        );
+        assert!(installed_names(&t.path().join("nowhere")).is_empty());
+    }
+}

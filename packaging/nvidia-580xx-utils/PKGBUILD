@@ -1,0 +1,227 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan's build of NVIDIA's 580 legacy driver, user space (ADR 0042 H2b):
+# the last NVIDIA driver for Maxwell, Pascal and Volta GPUs. NVIDIA's 590
+# dropped them and Arch replaced its `nvidia` and 580 `nvidia-utils` with
+# `nvidia-open` (Turing and newer only), so these GPUs have no driver in
+# Arch's repositories; Simurvan builds it into [simurvan]. Its kernel
+# modules are packaging/nvidia-580xx, built for the snapshot's kernel.
+#
+# Based on Arch's nvidia-utils 580.119.02-1 (Sven-Hendrik Haase, Peter Jung;
+# gitlab.archlinux.org/archlinux/packaging/packages/nvidia-utils, commit
+# 410e255) and the AUR's nvidia-580xx-utils 580.196.07-1 (Vasiliy
+# Stelmachenok, Peter Jung; aur.archlinux.org/nvidia-580xx-utils.git, commit
+# 0b45a07), whose files and layout this follows. Contributors to both:
+# James Rayner, Thomas Baechler. Not taken from them:
+# - the dkms and opencl split packages: no DKMS (nvidia-580xx is built for
+#   the kernel Simurvan ships) and no OpenCL (not needed by the desktop);
+# - the modeset and hardware cursor patches: NVIDIA's sources are packaged
+#   as NVIDIA ships them, and the table (hardware.toml) sets
+#   nvidia_drm.modeset=1 and nvidia_drm.fbdev=1 itself;
+# - the AUR's KWin override, VRAM application profile and egl-wayland2
+#   dependency: KDE and application tuning, not part of Arch's last 580
+#   package, which this package's dependencies follow;
+# - provides=(opengl-driver vulkan-driver): [simurvan] is read before
+#   Arch's repositories, so a provider here could be picked for a
+#   dependency on those names on a machine without this GPU. Mesa, in every
+#   install, provides them.
+# No lib32-: Simurvan has no multilib.
+#
+# License: NVIDIA's own (LicenseRef-NVIDIA, its text in
+# /usr/share/licenses/nvidia-580xx-utils/LICENSE). Section 1.1(d) allows
+# distributing it for use with an OSI-licensed kernel when the binaries are
+# not modified and the agreement goes with each copy: every file here is
+# NVIDIA's, unmodified, extracted from the .run below, and the LICENSE is in
+# the package.
+#
+# The .run's sha256 was computed from the file fetched from
+# download.nvidia.com on 2026-12-04 and is the same as the AUR's.
+
+pkgname=nvidia-580xx-utils
+pkgver=580.196.07
+pkgrel=1
+pkgdesc="NVIDIA's 580 legacy driver for Maxwell, Pascal and Volta GPUs, user space (Simurvan build)"
+arch=(x86_64)
+url='https://www.nvidia.com/'
+license=(LicenseRef-NVIDIA)
+# NVIDIA's binaries are not stripped (Arch: !strip), and no debug split.
+options=(!strip !debug)
+depends=(libglvnd egl-wayland egl-gbm egl-x11)
+optdepends=('xorg-server: Xorg support'
+            'xorg-server-devel: nvidia-xconfig')
+provides=("nvidia-utils=$pkgver" nvidia-libgl)
+conflicts=(nvidia-utils nvidia-libgl)
+install=$pkgname.install
+_pkg="NVIDIA-Linux-x86_64-$pkgver"
+source=("https://download.nvidia.com/XFree86/Linux-x86_64/$pkgver/$_pkg.run")
+sha256sums=('0aab0518db53cf73c412dc7f32bbc850ca95e839d8923d0de4bff42c1c9169ce')
+
+prepare() {
+	rm -rf -- "$_pkg"
+	sh "$_pkg.run" --extract-only
+	cd "$_pkg" || return 1
+	bsdtar -xf nvidia-persistenced-init.tar.bz2
+}
+
+# Soname links for each library, as Arch's: libfoo.so.580.196.07 gets
+# libfoo.so.1 (its soname) and libfoo.so.
+_links() {
+	local lib soname base
+	while IFS= read -r -d '' lib; do
+		soname=$(readelf -d "$lib" | grep -Po 'SONAME.*: \[\K[^]]*' || true)
+		[[ -n $soname ]] || continue
+		soname=$(dirname -- "$lib")/$soname
+		base=$(sed -r 's/(.*)\.so.*/\1.so/' <<<"$soname")
+		[[ -e $soname ]] || ln -s -- "$(basename -- "$lib")" "$soname"
+		[[ -e $base ]] || ln -s -- "$(basename -- "$soname")" "$base"
+	done < <(find "$pkgdir" -type f -name '*.so*' ! -path '*xorg/*' -print0)
+}
+
+package() {
+	cd "$_pkg" || return 1
+	local d=$pkgdir v=$pkgver
+
+	# X driver and its GLX module (Xorg; Xwayland uses libGLX_nvidia).
+	install -Dm755 nvidia_drv.so "$d/usr/lib/xorg/modules/drivers/nvidia_drv.so"
+	install -Dm755 "libglxserver_nvidia.so.$v" "$d/usr/lib/nvidia/xorg/libglxserver_nvidia.so.$v"
+	ln -s "libglxserver_nvidia.so.$v" "$d/usr/lib/nvidia/xorg/libglxserver_nvidia.so.1"
+	ln -s "libglxserver_nvidia.so.$v" "$d/usr/lib/nvidia/xorg/libglxserver_nvidia.so"
+
+	# Wayland: GBM backend.
+	install -dm755 "$d/usr/lib/gbm"
+	install -Dm755 "libnvidia-allocator.so.$v" "$d/usr/lib/libnvidia-allocator.so.$v"
+	ln -sr "$d/usr/lib/libnvidia-allocator.so.$v" "$d/usr/lib/gbm/nvidia-drm_gbm.so"
+
+	# GSP firmware (used by this driver only on Turing and newer).
+	install -Dm644 -t "$d/usr/lib/firmware/nvidia/$v/" firmware/*.bin
+
+	# OpenGL, EGL, GLES (through libglvnd).
+	install -Dm755 "libGLX_nvidia.so.$v" "$d/usr/lib/libGLX_nvidia.so.$v"
+	install -Dm755 "libEGL_nvidia.so.$v" "$d/usr/lib/libEGL_nvidia.so.$v"
+	install -Dm755 "libGLESv1_CM_nvidia.so.$v" "$d/usr/lib/libGLESv1_CM_nvidia.so.$v"
+	install -Dm755 "libGLESv2_nvidia.so.$v" "$d/usr/lib/libGLESv2_nvidia.so.$v"
+	install -Dm644 10_nvidia.json "$d/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+	install -Dm755 "libnvidia-glcore.so.$v" "$d/usr/lib/libnvidia-glcore.so.$v"
+	install -Dm755 "libnvidia-eglcore.so.$v" "$d/usr/lib/libnvidia-eglcore.so.$v"
+	install -Dm755 "libnvidia-glsi.so.$v" "$d/usr/lib/libnvidia-glsi.so.$v"
+	install -Dm755 "libnvidia-tls.so.$v" "$d/usr/lib/libnvidia-tls.so.$v"
+	install -Dm755 "libnvidia-glvkspirv.so.$v" "$d/usr/lib/libnvidia-glvkspirv.so.$v"
+	install -Dm755 "libnvidia-gpucomp.so.$v" "$d/usr/lib/libnvidia-gpucomp.so.$v"
+
+	# Vulkan, and Vulkan SC.
+	install -Dm644 nvidia_icd.json "$d/usr/share/vulkan/icd.d/nvidia_icd.json"
+	install -Dm644 nvidia_layers.json "$d/usr/share/vulkan/implicit_layer.d/nvidia_layers.json"
+	install -Dm755 -t "$d/usr/bin" nvidia-pcc
+	install -Dm755 -t "$d/usr/lib" "libnvidia-vksc-core.so.$v"
+	install -Dm644 -t "$d/usr/share/vulkansc/icd.d" nvidia_icd_vksc.json
+
+	# Video: VDPAU, NVDEC (nvcuvid), NVENC, NvFBC, optical flow.
+	install -Dm755 "libvdpau_nvidia.so.$v" "$d/usr/lib/vdpau/libvdpau_nvidia.so.$v"
+	install -Dm755 "libnvcuvid.so.$v" "$d/usr/lib/libnvcuvid.so.$v"
+	install -Dm755 "libnvidia-encode.so.$v" "$d/usr/lib/libnvidia-encode.so.$v"
+	install -Dm755 "libnvidia-fbc.so.$v" "$d/usr/lib/libnvidia-fbc.so.$v"
+	install -Dm755 "libnvidia-opticalflow.so.$v" "$d/usr/lib/libnvidia-opticalflow.so.$v"
+
+	# Management, configuration, presentation, sandbox list.
+	install -Dm755 libnvidia-api.so.1 "$d/usr/lib/libnvidia-api.so.1"
+	install -Dm755 "libnvidia-cfg.so.$v" "$d/usr/lib/libnvidia-cfg.so.$v"
+	install -Dm755 "libnvidia-ml.so.$v" "$d/usr/lib/libnvidia-ml.so.$v"
+	install -Dm755 "libnvidia-present.so.$v" "$d/usr/lib/libnvidia-present.so.$v"
+	install -Dm755 "libnvidia-sandboxutils.so.$v" "$d/usr/lib/libnvidia-sandboxutils.so.$v"
+	install -Dm644 sandboxutils-filelist.json "$d/usr/share/nvidia/files.d/sandboxutils-filelist.json"
+	install -Dm755 "libnvidia-pkcs11.so.$v" "$d/usr/lib/libnvidia-pkcs11.so.$v"
+	install -Dm755 "libnvidia-pkcs11-openssl3.so.$v" "$d/usr/lib/libnvidia-pkcs11-openssl3.so.$v"
+
+	# CUDA driver, its JIT compilers and debugger.
+	install -Dm755 "libcuda.so.$v" "$d/usr/lib/libcuda.so.$v"
+	install -Dm755 "libcudadebugger.so.$v" "$d/usr/lib/libcudadebugger.so.$v"
+	install -Dm644 "libnvidia-nvvm.so.$v" "$d/usr/lib/libnvidia-nvvm.so.$v"
+	install -Dm755 libnvidia-nvvm70.so.4 "$d/usr/lib/libnvidia-nvvm70.so.4"
+	install -Dm755 "libnvidia-ptxjitcompiler.so.$v" "$d/usr/lib/libnvidia-ptxjitcompiler.so.$v"
+
+	# Ray tracing (OptiX) and NGX.
+	install -Dm755 nvoptix.bin "$d/usr/share/nvidia/nvoptix.bin"
+	install -Dm755 "libnvoptix.so.$v" "$d/usr/lib/libnvoptix.so.$v"
+	install -Dm755 "libnvidia-rtcore.so.$v" "$d/usr/lib/libnvidia-rtcore.so.$v"
+	install -Dm755 nvidia-ngx-updater "$d/usr/bin/nvidia-ngx-updater"
+	install -Dm755 "libnvidia-ngx.so.$v" "$d/usr/lib/libnvidia-ngx.so.$v"
+	install -Dm755 _nvngx.dll "$d/usr/lib/nvidia/wine/_nvngx.dll"
+	install -Dm755 nvngx.dll "$d/usr/lib/nvidia/wine/nvngx.dll"
+	install -Dm755 nvngx_dlssg.dll "$d/usr/lib/nvidia/wine/nvngx_dlssg.dll"
+
+	# Tools.
+	install -Dm755 nvidia-debugdump "$d/usr/bin/nvidia-debugdump"
+	install -Dm755 nvidia-xconfig "$d/usr/bin/nvidia-xconfig"
+	install -Dm644 nvidia-xconfig.1.gz "$d/usr/share/man/man1/nvidia-xconfig.1.gz"
+	install -Dm755 nvidia-bug-report.sh "$d/usr/bin/nvidia-bug-report.sh"
+	install -Dm755 nvidia-smi "$d/usr/bin/nvidia-smi"
+	install -Dm644 nvidia-smi.1.gz "$d/usr/share/man/man1/nvidia-smi.1.gz"
+	install -Dm755 nvidia-cuda-mps-server "$d/usr/bin/nvidia-cuda-mps-server"
+	install -Dm755 nvidia-cuda-mps-control "$d/usr/bin/nvidia-cuda-mps-control"
+	install -Dm644 nvidia-cuda-mps-control.1.gz "$d/usr/share/man/man1/nvidia-cuda-mps-control.1.gz"
+	# Setuid, as Arch ships it: creates the device nodes (udev rule below).
+	install -Dm4755 nvidia-modprobe "$d/usr/bin/nvidia-modprobe"
+	install -Dm644 nvidia-modprobe.1.gz "$d/usr/share/man/man1/nvidia-modprobe.1.gz"
+	install -Dm755 nvidia-persistenced "$d/usr/bin/nvidia-persistenced"
+	install -Dm644 nvidia-persistenced.1.gz "$d/usr/share/man/man1/nvidia-persistenced.1.gz"
+	install -Dm644 nvidia-persistenced-init/systemd/nvidia-persistenced.service.template \
+		"$d/usr/lib/systemd/system/nvidia-persistenced.service"
+	sed -i 's/__USER__/nvidia-persistenced/' "$d/usr/lib/systemd/system/nvidia-persistenced.service"
+
+	# Application profiles.
+	install -Dm644 "nvidia-application-profiles-$v-rc" "$d/usr/share/nvidia/nvidia-application-profiles-$v-rc"
+	install -Dm644 "nvidia-application-profiles-$v-key-documentation" \
+		"$d/usr/share/nvidia/nvidia-application-profiles-$v-key-documentation"
+
+	# Suspend and resume: NVIDIA's services (enabled by the install script)
+	# with video memory saved to /var/tmp, not tmpfs.
+	install -Dm644 -t "$d/usr/lib/systemd/system" systemd/system/*.service
+	install -Dm755 systemd/system-sleep/nvidia "$d/usr/lib/systemd/system-sleep/nvidia"
+	install -Dm755 systemd/nvidia-sleep.sh "$d/usr/bin/nvidia-sleep.sh"
+	install -Dm755 nvidia-powerd "$d/usr/bin/nvidia-powerd"
+	install -Dm644 nvidia-dbus.conf "$d/usr/share/dbus-1/system.d/nvidia-dbus.conf"
+	local unit
+	for unit in systemd-suspend systemd-suspend-then-hibernate systemd-hibernate systemd-hybrid-sleep; do
+		printf '[Service]\nEnvironment="SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false"\n' |
+			install -Dm644 /dev/stdin "$d/usr/lib/systemd/system/$unit.service.d/10-nvidia-no-freeze-session.conf"
+	done
+	printf '[Service]\nEnvironment="SYSTEMD_HOME_LOCK_FREEZE_SESSION=false"\n' |
+		install -Dm644 /dev/stdin "$d/usr/lib/systemd/system/systemd-homed.service.d/10-nvidia-no-freeze-session.conf"
+
+	# The kernel side: nouveau and nova stay away (these files are in the
+	# initramfs through mkinitcpio's modconf hook), nvidia-uvm and
+	# nvidia-drm load after nvidia, and video memory survives suspend.
+	install -Dm644 /dev/stdin "$d/usr/lib/modprobe.d/$pkgname.conf" <<-'END'
+		# NVIDIA's 580 legacy driver (Simurvan's nvidia-580xx-utils).
+		blacklist nouveau
+		blacklist nova_core
+		blacklist nova_drm
+		softdep nvidia post: nvidia-uvm nvidia-drm
+		options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp
+	END
+	echo nvidia-uvm | install -Dm644 /dev/stdin "$d/usr/lib/modules-load.d/$pkgname.conf"
+	# Device nodes without an X server (Wayland, compute); not for vfio.
+	install -Dm644 /dev/stdin "$d/usr/lib/udev/rules.d/60-nvidia.rules" <<-'END'
+		ACTION=="add", SUBSYSTEM=="module", KERNEL=="nvidia_drm", TEST!="/dev/nvidia-uvm", \
+		    RUN+="/usr/bin/nvidia-modprobe -c0 -u"
+	END
+	echo "u! nvidia-persistenced 143 'NVIDIA Persistence Daemon'" |
+		install -Dm644 /dev/stdin "$d/usr/lib/sysusers.d/$pkgname.conf"
+	install -Dm644 /dev/stdin "$d/usr/share/X11/xorg.conf.d/10-nvidia-drm-outputclass.conf" <<-'END'
+		Section "OutputClass"
+		    Identifier "nvidia"
+		    MatchDriver "nvidia-drm"
+		    Driver "nvidia"
+		    Option "AllowEmptyInitialConfiguration"
+		    ModulePath "/usr/lib/nvidia/xorg"
+		    ModulePath "/usr/lib/xorg/modules"
+		EndSection
+	END
+
+	# NVIDIA's license goes with every copy (its section 1.1(d)).
+	install -Dm644 LICENSE "$d/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 README.txt "$d/usr/share/doc/$pkgname/README"
+	install -Dm644 NVIDIA_Changelog "$d/usr/share/doc/$pkgname/NVIDIA_Changelog"
+	cp -r html "$d/usr/share/doc/$pkgname/"
+
+	_links
+}

@@ -940,6 +940,19 @@ vendor = 0x046d
     }
 
     #[test]
+    fn the_iso_e2e_checks_the_record_format_this_code_writes() {
+        // The ISO E2E (tests/e2e/iso-guest.sh) reads the installed record;
+        // a format bump that forgets it only fails 15 minutes into a VM run.
+        let p =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/iso-guest.sh");
+        let guest = std::fs::read_to_string(p).unwrap_or_default();
+        assert!(
+            guest.contains(&format!(".format == {FORMAT} and")),
+            "tests/e2e/iso-guest.sh must check .format == {FORMAT}"
+        );
+    }
+
+    #[test]
     fn the_record_is_json_that_says_everything_and_is_the_same_every_time() {
         let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
         d.kernel_cmdline = Some("root=UUID=r rw nvidia_drm.fbdev=1 nvidia_drm.modeset=1".into());

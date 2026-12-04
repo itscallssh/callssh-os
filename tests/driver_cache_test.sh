@@ -73,7 +73,9 @@ case $op in
          [[ -n ${FAKE_LIB32:-} ]] && : >"$cache/lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
     -Sp) for n in $(closure "${pkgs[0]}"); do printf '%s %s\n' "$n" "$(file "$n")"; done
          [[ -n ${FAKE_LIB32:-} && ${pkgs[0]} == vulkan-intel ]] && echo "lib32-x lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
-    -Up) for f in "${pkgs[@]}"; do [[ $f == *"/${FAKE_UP_FAIL:-none}-1.0-1"* ]] && { echo "error: unable to satisfy dependency 'libfoo' required by ${FAKE_UP_FAIL}" >&2; exit 1; }; done; exit 0 ;;
+    -Up) # As pacman: the same file twice is refused.
+         [[ $(printf '%s\n' "${pkgs[@]}" | sort | uniq -d) == "" ]] || { echo "error: '${pkgs[0]}': duplicate target" >&2; exit 1; }
+         for f in "${pkgs[@]}"; do [[ $f == *"/${FAKE_UP_FAIL:-none}-1.0-1"* ]] && { echo "error: unable to satisfy dependency 'libfoo' required by ${FAKE_UP_FAIL}" >&2; exit 1; }; done; exit 0 ;;
 esac
 S
 cat >"$W/bin/pacman-key" <<'S'

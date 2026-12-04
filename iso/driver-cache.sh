@@ -116,8 +116,10 @@ while read -r kind n f; do
 done <"$tmp/packages"
 while read -r kind top rest; do
     [[ $kind == needs ]] || continue
+    # The needs line names the package itself among its files (checked
+    # above), so each file is given once: pacman refuses a duplicate.
     paths=()
-    for n in $top $rest; do
+    for n in $rest; do
         paths+=("$out/${file_of[$n]}")
     done
     pacman --config "$tmp/norepo.conf" --root "$tgt" --dbpath "$tgt/var/lib/pacman" \

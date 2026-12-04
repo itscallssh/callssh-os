@@ -16,14 +16,18 @@ fails() { ! "$@"; }
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-# day DAY QT [LIMINE] [HYPRLAND]: an archive day whose extra.db carries
-# qt6-base QT, limine LIMINE (12.11.1-1 by default; "none" for a day
-# without it) and hyprland HYPRLAND (0.57.2-2 by default; "none" likewise),
-# next to the hyprland-* packages that are not Hyprland.
+# day DAY QT [LIMINE] [HYPRLAND] [LINUX]: an archive day whose extra.db
+# carries qt6-base QT, limine LIMINE (12.11.1-1 by default; "none" for a
+# day without it) and hyprland HYPRLAND (0.57.2-2 by default; "none"
+# likewise), next to the hyprland-* packages that are not Hyprland; and
+# whose core.db carries linux LINUX (7.3.6.arch1-1 by default; "none"
+# likewise), next to the linux-* packages that are not the kernel.
 day() {
-    local d=$work/archive/$1 t=$work/t lim=${3:-12.11.1-1} hy=${4:-0.57.2-2}
+    local d=$work/archive/$1 t=$work/t lim=${3:-12.11.1-1} hy=${4:-0.57.2-2} lx=${5:-7.3.6.arch1-1}
     for r in core extra; do
         rm -rf "$t" && mkdir -p "$t/$r-pkg-1-1" "$d/$r/os/x86_64"
+        [[ $r == core ]] && mkdir -p "$t/linux-api-headers-7.0-1" "$t/linux-firmware-20261120-1" "$t/linux-headers-$lx"
+        [[ $r == core && $lx != none ]] && mkdir -p "$t/linux-$lx"
         [[ $r == extra ]] && mkdir -p "$t/qt6-base-$2" "$t/hyprland-guiutils-0.2.2-7" "$t/hyprland-protocols-0.8.0-1"
         [[ $r == extra && $lim != none ]] && mkdir -p "$t/limine-$lim"
         [[ $r == extra && $hy != none ]] && mkdir -p "$t/hyprland-$hy"
@@ -37,6 +41,7 @@ fresh() {
     sed -i -e 's|^pkgver=.*|pkgver=2026.11.28|' -e 's|^pkgrel=.*|pkgrel=2|' "$work/p/simurvan-snapshot/PKGBUILD"
     sed -i 's|^pkgrel=.*|pkgrel=1.2|' "$work/p/quickshell/PKGBUILD"
     sed -i -e 's|^pkgver=.*|pkgver=0.57.2|' -e 's|^pkgrel=.*|pkgrel=2.1|' "$work/p/hyprland/PKGBUILD"
+    sed -i -e 's|^_linux=.*|_linux=7.3.6.arch1-1|' -e 's|^pkgrel=.*|pkgrel=1|' "$work/p/nvidia-580xx/PKGBUILD"
 }
 move() { MOVE_TODAY=20261130 MOVE_ARCHIVE_URL=file://$work/archive bash "$work/p/move-snapshot.sh" "$@"; }
 day 2026/11/28 6.12.1-1
@@ -47,6 +52,10 @@ day 2026/11/20 6.12.1-1
 day 2026/12/01 6.12.1-1 12.11.1-1 0.57.2-3
 day 2026/12/02 6.12.1-1 12.11.1-1 0.58.0-1
 day 2026/12/03 6.12.1-1 12.11.1-1 none
+day 2026/12/04 6.12.1-1 12.11.1-1 0.57.2-2 7.3.7.arch1-1
+day 2026/12/05 6.12.1-1 12.11.1-1 0.57.2-2 7.3.6.arch1-2
+day 2026/12/06 6.12.1-1 12.11.1-1 0.57.2-2 7.4.arch1-1
+day 2026/12/07 6.12.1-1 12.11.1-1 0.57.2-2 none
 
 fresh
 check "moves to a newer day in the archive" move 2026/11/29
@@ -55,6 +64,7 @@ check "snapshot.conf has the day's limine" grep -qx 'LIMINE=12.11.1-1' "$work/p/
 check "simurvan-snapshot is the day, pkgrel 1" bash -c "grep -qx 'pkgver=2026.11.29' '$work/p/simurvan-snapshot/PKGBUILD' && grep -qx 'pkgrel=1' '$work/p/simurvan-snapshot/PKGBUILD'"
 check "same Qt: quickshell unchanged" grep -qx 'pkgrel=1.2' "$work/p/quickshell/PKGBUILD"
 check "same Hyprland build: hyprland unchanged" grep -qx 'pkgrel=2.1' "$work/p/hyprland/PKGBUILD"
+check "same linux: nvidia-580xx unchanged" bash -c "grep -qx '_linux=7.3.6.arch1-1' '$work/p/nvidia-580xx/PKGBUILD' && grep -qx 'pkgrel=1' '$work/p/nvidia-580xx/PKGBUILD'"
 check "the rest of snapshot.conf is untouched" bash -c "diff <(grep -Ev '^(SNAPSHOT|LIMINE)=' '$ROOT/packaging/snapshot.conf') <(grep -Ev '^(SNAPSHOT|LIMINE)=' '$work/p/snapshot.conf')"
 
 fresh
@@ -96,6 +106,29 @@ check "nothing was written for it" grep -qx 'SNAPSHOT=2026/11/28' "$work/p/snaps
 fresh
 sed -i 's|^pkgrel=.*|pkgrel=2|' "$work/p/hyprland/PKGBUILD"
 check "a hyprland pkgrel without Simurvan's number is refused" fails move_to 2026/12/01
+
+# NVIDIA's 580 modules (ADR 0042 H2b) follow a new linux of their series
+# and stop the move at a new series.
+fresh
+check "a new linux of the same series: the move goes on" move_to 2026/12/04
+check "and nvidia-580xx is built for it" grep -qx '_linux=7.3.7.arch1-1' "$work/p/nvidia-580xx/PKGBUILD"
+check "with the next pkgrel (1 -> 2)" grep -qx 'pkgrel=2' "$work/p/nvidia-580xx/PKGBUILD"
+check "its pkgver stays" grep -qx 'pkgver=580.196.07' "$work/p/nvidia-580xx/PKGBUILD"
+check "the user space is untouched" diff -q "$ROOT/packaging/nvidia-580xx-utils/PKGBUILD" "$work/p/nvidia-580xx-utils/PKGBUILD"
+
+fresh
+check "Arch rebuilt linux: followed too" move_to 2026/12/05
+check "nvidia-580xx is built for the rebuild" bash -c "grep -qx '_linux=7.3.6.arch1-2' '$work/p/nvidia-580xx/PKGBUILD' && grep -qx 'pkgrel=2' '$work/p/nvidia-580xx/PKGBUILD'"
+
+fresh
+check "a new linux series stops the move" fails move_to 2026/12/06
+check "it says what to do" bash -c "MOVE_TODAY=20261231 MOVE_ARCHIVE_URL=file://$work/archive bash '$work/p/move-snapshot.sh' 2026/12/06 2>&1 | grep -q 'check NVIDIA.s 580 modules against Linux 7.4 first'"
+check "and nothing was written" grep -qx 'SNAPSHOT=2026/11/28' "$work/p/snapshot.conf"
+check "nvidia-580xx untouched" bash -c "grep -qx '_linux=7.3.6.arch1-1' '$work/p/nvidia-580xx/PKGBUILD' && grep -qx 'pkgrel=1' '$work/p/nvidia-580xx/PKGBUILD'"
+
+fresh
+check "a day without linux is refused" fails move_to 2026/12/07
+check "nothing was written for it" grep -qx 'SNAPSHOT=2026/11/28' "$work/p/snapshot.conf"
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

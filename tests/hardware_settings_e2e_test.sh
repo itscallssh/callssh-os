@@ -256,5 +256,10 @@ guest hws_boot12
 guest hws_boot13
 check "boot 13 on the system that was not rolled back fails, naming what" bash -c "grep -qF 'FAIL HL rollback:' '$W/out' && grep -qF 'FAIL HL rollback images' '$W/out' && grep -qF 'FAIL HL rollback state' '$W/out'"
 
+# ---- boots 11 and 12 name console=ttyS0, so a serial getty is added that
+# hangs the port up once Plymouth quits; the test's unit runs before it, or
+# its lines after that (boot 12's whole check) never reach the runner.
+check "iso-e2e.service runs before serial-getty@ttyS0 (its output is the serial port)" bash -c "grep -qx 'Before=serial-getty@ttyS0.service' '$ROOT/tests/e2e/iso-e2e.service' && grep -qx 'TTYPath=/dev/ttyS0' '$ROOT/tests/e2e/iso-e2e.service'"
+
 printf 'hardware settings E2E (fake root): %d passed, %d failed\n' "$PASSED" "$FAILED"
 ((FAILED == 0))

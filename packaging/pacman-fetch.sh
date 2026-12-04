@@ -18,6 +18,13 @@
 # already downloaded are not fetched again. If pass 2 fails too, this exits
 # with pacman's status and nothing has been installed.
 #
+# A transaction pacman refuses on its own (a dependency it cannot satisfy,
+# one an upgrade would break) is not a download problem: pass 2 would fail
+# the same way, so it is not tried, and pacman's reason is said. This is how
+# a kernel update waits for NVIDIA's modules from [simurvan-nonfree]
+# (ADR 0043): they depend on exactly one linux, so pacman refuses to move
+# linux until modules for the new one are published, and nothing changes.
+#
 # --dry-run prints the archive-only configuration of pass 2 and exits.
 # Shipped as /usr/share/simurvan/bin/pacman-fetch; packaging/pacman-fetch.sh in
 # the repository.
@@ -95,9 +102,24 @@ if ((DRY)); then
     exit 0
 fi
 
-if "$PACMAN" --config "$CONF" "${root_args[@]}" -Sw --noconfirm "$@"; then
+status=0
+"$PACMAN" --config "$CONF" "${root_args[@]}" -Sw --noconfirm "$@" 2>"$tmp/pass1.err" || status=$?
+cat -- "$tmp/pass1.err" >&2
+if ((status == 0)); then
     say "downloaded (package caches, then the archive)"
     exit 0
+fi
+if refused=$(grep -E 'unable to satisfy dependency|breaks dependency|could not satisfy dependencies|conflicting dependencies' -- "$tmp/pass1.err"); then
+    printf 'pacman-fetch: pacman refused the transaction itself, not the download: %s
+' "$(grep -vE 'could not satisfy dependencies' <<<"$refused" | sed 's/^:: //' | paste -sd ';' -)" >&2
+    if grep -qE "'linux=" <<<"$refused"; then
+        printf 'pacman-fetch: a package built for one exact linux (NVIDIA'"'"'s modules from [simurvan-nonfree], ADR 0043) holds the kernel, and with it this update, until it is published for the new linux; nothing was installed
+' >&2
+    else
+        printf 'pacman-fetch: nothing was installed
+' >&2
+    fi
+    exit "$status"
 fi
 if cmp -s -- "$alt" "$CONF" && ! compgen -G "$tmp/include.*" >/dev/null; then
     die "the download failed and $CONF names no package cache to leave out"

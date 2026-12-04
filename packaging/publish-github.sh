@@ -17,6 +17,14 @@
 # latest unless told otherwise), and one that exists is left as it is.
 # PUBLISH_API, PUBLISH_UPLOADS and PUBLISH_REPO_URL point it at a stand-in
 # for GitHub (tests/publish_github_test.sh).
+#
+# [simurvan-nonfree] (ADR 0043): CHANNEL-nonfree (testing-nonfree) is that
+# repository's channel, its database named NONFREE_NAME, and it takes the
+# packages of NONFREE_PACKAGES only; every other channel (candidates too,
+# which feeds stable, which is mirrored) refuses them, by name and by a
+# LicenseRef-* license, before anything is uploaded. GitHub is the only
+# host of a -nonfree channel: no script copies it anywhere
+# (packaging/mirror-sync.sh refuses it).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -30,7 +38,40 @@ say() { printf '==> %s\n' "$*"; }
 CHANNEL=${1:?CHANNEL}
 shift
 # aarch64 has its own channels (ADR 0018); candidates is x86_64 only for now.
-[[ $CHANNEL =~ ^(testing|stable|candidates|testing-aarch64|stable-aarch64)$ ]] || die "unknown channel: $CHANNEL"
+NONFREE_CHANNEL=0
+if [[ $CHANNEL == *"$NONFREE_SUFFIX" && " $NONFREE_CHANNELS " == *" ${CHANNEL%"$NONFREE_SUFFIX"} "* ]]; then
+    NONFREE_CHANNEL=1
+elif ! [[ $CHANNEL =~ ^(testing|stable|candidates|testing-aarch64|stable-aarch64)$ ]]; then
+    die "unknown channel: $CHANNEL"
+fi
+# Which repository each package may go to (ADR 0043), before anything else.
+pkg_name() { # pkg_name FILE: NAME of NAME-VER-REL-ARCH.pkg.tar.*
+    local b
+    b=$(basename -- "$1")
+    b=${b%%.pkg.tar.*}
+    b=${b%-*}
+    b=${b%-*}
+    printf '%s' "${b%-*}"
+}
+is_nonfree() { # is_nonfree FILE: named in NONFREE_PACKAGES, or a LicenseRef-* license
+    local n lic
+    n=$(pkg_name "$1")
+    [[ " $NONFREE_PACKAGES " == *" $n "* ]] && return 0
+    lic=$( (bsdtar -xOf "$1" .PKGINFO 2>/dev/null || tar -xOf "$1" .PKGINFO 2>/dev/null) | sed -n 's/^license = //p' || true)
+    grep -q '^LicenseRef-' <<<"$lic"
+}
+for p in "$@"; do
+    if ((NONFREE_CHANNEL)); then
+        [[ " $NONFREE_PACKAGES " == *" $(pkg_name "$p") "* ]] ||
+            die "$(basename -- "$p") is not one of NONFREE_PACKAGES ($NONFREE_PACKAGES): it does not go into [$NONFREE_NAME]"
+    elif is_nonfree "$p"; then
+        die "$(basename -- "$p") is not free software: it goes into [$NONFREE_NAME] (CHANNEL$NONFREE_SUFFIX), never into $CHANNEL, which is mirrored (ADR 0043)"
+    fi
+done
+if ((NONFREE_CHANNEL)); then
+    REPO_NAME=$NONFREE_NAME
+    export DB_NAME=$NONFREE_NAME   # packaging/make-repo.sh names the database by it
+fi
 [[ -n ${GH_TOKEN:-} ]] || die "GH_TOKEN is not set"
 API=${PUBLISH_API:-https://api.github.com}/repos/$REPO_GITHUB
 UPLOADS=${PUBLISH_UPLOADS:-https://uploads.github.com}/repos/$REPO_GITHUB

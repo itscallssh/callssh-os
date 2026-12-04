@@ -65,6 +65,26 @@ impl Found {
             .collect()
     }
 
+    /// The new `later` rows with every package installed (or none to
+    /// install) that still give kernel arguments, module lines or
+    /// services: `simurvan-hardware-later` applies those in an update of
+    /// their own (`simurvan update --state-only`), with no network. In the
+    /// table's order.
+    pub fn settings_only(&self, installed: &BTreeSet<String>) -> Vec<String> {
+        self.added
+            .iter()
+            .filter(|o| {
+                o.later
+                    && o.packages
+                        .iter()
+                        .chain(&o.nonfree)
+                        .all(|p| installed.contains(p))
+                    && !(o.cmdline.is_empty() && o.modprobe.is_empty() && o.services.is_empty())
+            })
+            .map(|o| o.row.clone())
+            .collect()
+    }
+
     /// What was found, for a person and the boot's journal.
     pub fn render(&self, installed: &BTreeSet<String>) -> String {
         let mut s = String::new();
@@ -89,7 +109,9 @@ impl Found {
                     .filter(|p| !installed.contains(*p))
                     .map(String::as_str)
                     .collect();
-                if missing.is_empty() {
+                if missing.is_empty() && pkgs.is_empty() {
+                    "its settings apply on their own, no network needed".to_owned()
+                } else if missing.is_empty() {
                     "already installed".to_owned()
                 } else {
                     "installs on its own at the first boot with a network".to_owned()
@@ -387,6 +409,53 @@ mod tests {
 
         // The next boot: recorded once, never again.
         assert_eq!(compare(&table(), &now, &rec), Ok(Found::default()));
+    }
+
+    #[test]
+    fn a_row_with_nothing_to_install_is_applied_without_a_network() {
+        // A later row that gives only settings (module lines, a service):
+        // nothing waits for a network, and hardware-later applies it with
+        // `simurvan update --state-only`; rows with packages wait as
+        // before, and a row whose packages are already installed but that
+        // still gives settings is applied the same way.
+        let row = |id: &str, packages: &[&str], modprobe: &[&str]| RowOutcome {
+            row: id.to_owned(),
+            reason: "r".to_owned(),
+            because: vec![],
+            status: "pending",
+            why: Some("found at boot".to_owned()),
+            later: true,
+            packages: packages.iter().map(|p| (*p).to_owned()).collect(),
+            simurvan: vec![],
+            nonfree: vec![],
+            cmdline: vec![],
+            modprobe: modprobe.iter().map(|p| (*p).to_owned()).collect(),
+            services: vec![],
+        };
+        let mut found = Found {
+            added: vec![
+                row("settings", &[], &["options dummy numdummies=1"]),
+                row("driver", &["thermald"], &["options x y=1"]),
+                row("plain", &["bolt"], &[]),
+            ],
+            ..Found::default()
+        };
+        assert_eq!(found.waiting(&BTreeSet::new()), ["bolt", "thermald"]);
+        assert_eq!(found.settings_only(&BTreeSet::new()), ["settings"]);
+        assert_eq!(
+            found.settings_only(&set(&["thermald", "bolt"])),
+            ["settings", "driver"]
+        );
+        let text = found.render(&BTreeSet::new());
+        assert!(
+            text.lines().next().is_some_and(|l| l.ends_with(
+                "nothing to install; its settings apply on their own, no network needed"
+            )),
+            "{text}"
+        );
+        // A row of [simurvan]'s own builds is not for the later path.
+        found.added[0].later = false;
+        assert_eq!(found.settings_only(&BTreeSet::new()), Vec::<String>::new());
     }
 
     #[test]

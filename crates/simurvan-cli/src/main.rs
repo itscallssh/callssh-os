@@ -100,10 +100,16 @@ enum Command {
         /// installed package has an upgrade (run `simurvan update` first).
         #[arg(long, num_args = 1.., value_name = "PACKAGE", conflicts_with = "dry_run")]
         add: Vec<String>,
+        /// Only bring the machine's state facts up to date (see `simurvan
+        /// state`), with the update's snapshots, health check and undo; no
+        /// pacman, so no network. Used for a hardware row with nothing to
+        /// install (simurvan-hardware-later).
+        #[arg(long, conflicts_with_all = ["dry_run", "add"])]
+        state_only: bool,
         /// Finish an update that was cut off (power loss, crash): undo it
         /// back to its pre snapshot. Run at boot by
         /// simurvan-update-recover.service; harmless when there is none.
-        #[arg(long, conflicts_with_all = ["dry_run", "yes", "file", "add"])]
+        #[arg(long, conflicts_with_all = ["dry_run", "yes", "file", "add", "state_only"])]
         recover: bool,
         /// With --recover: reboot when the undo left the running kernel
         /// without its modules (used by the boot service).
@@ -333,8 +339,9 @@ fn main() -> ExitCode {
             yes,
             file,
             add,
+            state_only,
             ..
-        } => sys_cmds::update(dry_run, yes, file, add),
+        } => sys_cmds::update(dry_run, yes, file, add, state_only),
         Command::Rollback {
             number,
             list,
@@ -433,6 +440,7 @@ fn hardware_check(root: &Path, apply: bool) -> ExitCode {
     let installed = hardware_boot::installed(root);
     print!("{}", found.render(&installed));
     let waiting = found.waiting(&installed);
+    let settings = found.settings_only(&installed);
     if !apply || !found.changes() {
         return ExitCode::SUCCESS;
     }
@@ -454,13 +462,21 @@ fn hardware_check(root: &Path, apply: bool) -> ExitCode {
         ));
     }
     println!("recorded in {}", hardware_install::RECORD);
-    if waiting.is_empty() {
+    if waiting.is_empty() && settings.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!(
-        "waiting for a network: {} (simurvan-hardware-later installs them; the desktop says what is missing)",
-        waiting.join(" ")
-    );
+    if !waiting.is_empty() {
+        println!(
+            "waiting for a network: {} (simurvan-hardware-later installs them; the desktop says what is missing)",
+            waiting.join(" ")
+        );
+    }
+    if !settings.is_empty() {
+        println!(
+            "settings to apply: {} (nothing to install; simurvan-hardware-later applies them with simurvan update --state-only)",
+            settings.join(" ")
+        );
+    }
     if root == Path::new("/") {
         // Enabled for the boots to come, started for this one; no reload
         // of systemd's units at boot (the timer's unit is already known).

@@ -253,6 +253,10 @@ fn system_changes_refuse_cleanly() {
     assert_eq!(code(&run(&["update", "--recover", "--dry-run"])), 2);
     assert_eq!(code(&run(&["update", "--recover", "-y"])), 2);
     assert_eq!(code(&run(&["update", "--reboot-if-needed"])), 2);
+    // A state-only update installs nothing and is not a dry run.
+    assert_eq!(code(&run(&["update", "--state-only", "--add", "x"])), 2);
+    assert_eq!(code(&run(&["update", "--state-only", "--dry-run"])), 2);
+    assert_eq!(code(&run(&["update", "--state-only", "--recover"])), 2);
     // A broken system.toml stops an update before anything runs.
     std::fs::create_dir_all(t.path().join(".config/simurvan")).expect("dir");
     std::fs::write(

@@ -139,11 +139,17 @@ the one thing to do.
   kept). The install and the later path read a row through one module,
   `simurvan_system::hardware_rows`, and a unit test holds the two to the
   same result for every row of the table. A row with no packages at all
-  (none in the table yet) found at boot gets its kernel arguments, module
-  lines and services at the next `simurvan update`, since
-  `simurvan-hardware-later` only starts an update for packages; and no
-  virtual machine fires a row, so the ISO E2E does not exercise these
-  facts (a hardware report is needed, as above).
+  (none in the table yet), or whose packages came another way, gets its
+  kernel arguments, module lines and services from
+  `simurvan-hardware-later` too: when `simurvan state` names one of those
+  facts for the next update, it runs `simurvan update --state-only` (the
+  same pair, health check and undo, no pacman, so no network), and the
+  boot check enables its timer for such a row. No virtual machine fires a
+  row, so the ISO E2E writes one into the record itself (the kernel
+  chain's boots 12 and 13, `tests/e2e/hw-settings-guest.sh`) and proves
+  the `modprobe` and `services` facts, the undo of a failed try and a
+  rollback on a real install; a hardware report is still needed for a
+  real device, as above.
 - **A renamed row looks new.** A table that renames a row makes its id new
   on machines installed before; its packages are already installed, so
   nothing is installed and nothing is said, but the record grows by a row.

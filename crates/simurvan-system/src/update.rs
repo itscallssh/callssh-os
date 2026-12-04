@@ -12,6 +12,11 @@
 //!   snapper undochange pre..post, changed packages' files from pre, kernel files back into /boot
 //! ```
 //!
+//! `--state-only` ([`Options::state_only`]) is the same update with no
+//! pacman: no sync, no download, no transaction; the machine's state facts
+//! ([`state::converge`]) are the whole change, between the same two
+//! snapshots, with the same health check and undo.
+//!
 //! Every step is written to the [`journal`] before it starts. If the update
 //! is cut off (power loss, a crash, a kill), the journal says how far it
 //! got, and [`recover`] (run at boot by `simurvan-update-recover.service`,
@@ -29,6 +34,10 @@ use std::path::PathBuf;
 
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one of the command's own switches"
+)]
 pub struct Options {
     /// Show what would be upgraded; change nothing.
     pub dry_run: bool,
@@ -45,6 +54,15 @@ pub struct Options {
     /// upgrade in those databases, since installing beside it would be a
     /// partial upgrade.
     pub add: Vec<String>,
+    /// Only the machine's state facts (ADR 0029), inside the same snapshot
+    /// pair, health check and undo, with no pacman at all: nothing synced,
+    /// downloaded, installed or upgraded, so no network is needed
+    /// (`simurvan update --state-only`). `simurvan-hardware-later` runs it
+    /// for a row left for later that has nothing to install, only kernel
+    /// arguments, module lines or services (ADR 0045, ADR 0046). With every
+    /// fact already true it ends as [`Outcome::UpToDate`], before any
+    /// snapshot.
+    pub state_only: bool,
 }
 
 /// How an update ended.
@@ -134,6 +152,9 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
     }
     let _lock = lock(m)?;
     ready(m)?;
+    if opts.state_only && !state_differs(m, opts)? {
+        return Ok(Outcome::UpToDate);
+    }
 
     let transaction = transaction(opts);
     let pacman_args: Vec<&str> = transaction.iter().map(String::as_str).collect();
@@ -159,15 +180,20 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
     // be reached, or is half way through publishing (database and signature
     // from different moments), stops the update here, with nothing to undo.
     // Then -Su upgrades from exactly these databases.
-    sync_for(m, &opts.add)?;
-    // Every package before the snapshot: a download that fails (a cache
-    // without a signature and the archive down too) stops here, with no
-    // snapshot to clean up and nothing changed (ADR 0019).
-    download(m, &opts.add)?;
-    // What the transaction installs, while nothing has changed yet: a kept
-    // kernel directory of a release that comes back is moved out of
-    // pacman's way just before it runs (modules::stash_for).
-    let installs = incoming(m, &opts.add)?;
+    // A state-only update has no transaction: none of this.
+    let installs = if opts.state_only {
+        Vec::new()
+    } else {
+        sync_for(m, &opts.add)?;
+        // Every package before the snapshot: a download that fails (a cache
+        // without a signature and the archive down too) stops here, with no
+        // snapshot to clean up and nothing changed (ADR 0019).
+        download(m, &opts.add)?;
+        // What the transaction installs, while nothing has changed yet: a
+        // kept kernel directory of a release that comes back is moved out
+        // of pacman's way just before it runs (modules::stash_for).
+        incoming(m, &opts.add)?
+    };
     // A fallback left armed by an update that did finish: take it off.
     fallback::disarm(m)?;
     // A copy of the Limine config left by an update that already ended is
@@ -212,7 +238,12 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
     // SNAP_PAC_SKIP).
     let mut skip_snap_pac = vec!["SNAP_PAC_SKIP=y", "pacman"];
     skip_snap_pac.extend(&pacman_args);
-    let code = pacman_with_kept(m, &mut j, &skip_snap_pac, &installs)?;
+    // State only: no pacman; the facts below are the whole change.
+    let code = if opts.state_only {
+        0
+    } else {
+        pacman_with_kept(m, &mut j, &skip_snap_pac, &installs)?
+    };
 
     settle(
         m,
@@ -224,6 +255,29 @@ pub fn run<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<Outcome, Error> {
             before: &before,
         },
     )
+}
+
+/// For `--state-only`: whether a state fact differs, so there is something
+/// to change. The facts change only inside a snapshot pair (an update
+/// without one never converges them).
+///
+/// # Errors
+///
+/// With packages to add, or with snapshots off; nothing is changed then.
+fn state_differs<E: Exec>(m: &Machine<E>, opts: &Options) -> Result<bool, Error> {
+    if !opts.add.is_empty() {
+        return Err(Error::Invalid(
+            "--state-only installs nothing; it cannot be given packages to add".into(),
+        ));
+    }
+    if !opts.snapshot {
+        return Err(Error::Invalid(
+            "the machine's state changes only between two snapshots, and update.snapshot_before_update is off in system.toml".into(),
+        ));
+    }
+    Ok(state::check(m)
+        .iter()
+        .any(|r| matches!(r.status, state::Status::Differs(_))))
 }
 
 /// pacman for the protected update, with the kept kernel directories of
@@ -1428,6 +1482,7 @@ mod tests {
             snapshot: true,
             keep_snapshots: 10,
             add: Vec::new(),
+            state_only: false,
         }
     }
 
@@ -1751,6 +1806,146 @@ mod tests {
         );
         assert!(m.exec.done(), "{:?}", m.exec.seen());
         assert_eq!(phase(r), "finished");
+    }
+
+    /// A row left for later with nothing to install (ADR 0045, ADR 0046):
+    /// only a service the system already has and a module line.
+    fn state_row_later(r: &Path) {
+        write(
+            r,
+            "var/lib/simurvan/hardware-plan.json",
+            r#"{"format":4,"rows":[{"row":"state-only","reason":"r","status":"pending","later":true,"packages":[],"nonfree":[],"cmdline":[],"modprobe":["options dummy numdummies=1"],"services":["thermald.service"]}]}"#,
+        );
+        write(
+            r,
+            "usr/lib/systemd/system/thermald.service",
+            "[Service]\nExecStart=/x\n[Install]\nWantedBy=multi-user.target\n",
+        );
+    }
+
+    fn state_only() -> Options {
+        Options {
+            state_only: true,
+            ..opts()
+        }
+    }
+
+    /// The calls of `simurvan update --state-only` up to the pre snapshot:
+    /// no sync, no download, no pacman.
+    fn begin_state(pre: u32) -> Script {
+        healthy(Script::default().out(DF, "Avail\n53687091200\n"), &[])
+            .out(PRE, &format!("{pre}\n"))
+    }
+
+    #[test]
+    fn a_state_only_update_applies_a_later_row_without_pacman_in_the_pair() {
+        // simurvan-hardware-later's update for a row with no packages: its
+        // module lines (initramfs built again) and its service, inside a
+        // snapshot pair with the health check; pacman never runs.
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        state_row_later(r);
+        let s = healthy(
+            begin_state(80)
+                .out("mkinitcpio -P", "")
+                .effect(
+                    "systemctl enable --quiet thermald.service",
+                    enable_thermald(r.to_owned()),
+                    Reply::Out(String::new()),
+                )
+                .out(&post(80), "81\n")
+                .out(
+                    "snapper --no-dbus -c root status 80..81",
+                    "c..... /etc/modprobe.d/simurvan-hardware.conf\n",
+                ),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        let got = run(&m, &state_only());
+        assert!(
+            matches!(&got, Ok(Outcome::Updated { pre: 80, post: 81, state, .. })
+                if state.len() == 2 && state[0].starts_with("modprobe:") && state[1].starts_with("services:")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(
+            !m.exec.seen().iter().any(|c| c.contains("pacman -S")
+                || c.contains("pacman -Sy")
+                || c.contains(PACMAN_FETCH)),
+            "{:?}",
+            m.exec.seen()
+        );
+        let conf = read(&r.join("etc/modprobe.d/simurvan-hardware.conf"));
+        assert!(
+            conf.starts_with(crate::hardware_rows::MODPROBE_MARK)
+                && conf.ends_with("\n# state-only: r\noptions dummy numdummies=1\n"),
+            "{conf}"
+        );
+        assert_eq!(phase(r), "finished");
+        // Done: a second state-only update finds every fact true and takes
+        // no snapshot.
+        let m = machine(r, Script::default());
+        assert_eq!(run(&m, &state_only()).ok(), Some(Outcome::UpToDate));
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+    }
+
+    #[test]
+    fn a_state_only_update_whose_initramfs_cannot_be_built_is_undone() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        state_row_later(r);
+        let cp = snap_dbs(r, 90, Some(91));
+        let s = healthy(
+            begin_state(90)
+                .fail("mkinitcpio -P", "==> ERROR: no room")
+                .out(&post(90), "91\n")
+                .out("snapper --no-dbus -c root status 90..91", "")
+                .out("snapper --no-dbus -c root undochange 90..91", "")
+                .out(&cp, ""),
+            &[],
+        );
+        let m = machine(r, s);
+        let got = run(&m, &state_only());
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 90, post: Some(91), reasons })
+                if reasons.len() == 1 && reasons[0].contains("machine's state") && reasons[0].contains("mkinitcpio")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn a_state_only_update_with_nothing_to_do_or_no_snapshots_changes_nothing() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        // Every fact holds: up to date, no snapshot, nothing run.
+        let m = machine(r, Script::default());
+        assert_eq!(run(&m, &state_only()).ok(), Some(Outcome::UpToDate));
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        // A fact differs, but snapshots are off: the facts never change
+        // outside a pair.
+        state_row_later(r);
+        let no_snapshots = Options {
+            snapshot: false,
+            ..state_only()
+        };
+        let m = machine(r, Script::default());
+        assert!(
+            matches!(run(&m, &no_snapshots), Err(Error::Invalid(why)) if why.contains("snapshot_before_update")),
+        );
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        // Packages are not a state.
+        let with_add = Options {
+            add: vec!["thermald".into()],
+            ..state_only()
+        };
+        let m = machine(r, Script::default());
+        assert!(matches!(run(&m, &with_add), Err(Error::Invalid(_))));
+        assert!(m.exec.seen().is_empty(), "{:?}", m.exec.seen());
+        assert!(!r.join("etc/modprobe.d/simurvan-hardware.conf").exists());
     }
 
     #[test]

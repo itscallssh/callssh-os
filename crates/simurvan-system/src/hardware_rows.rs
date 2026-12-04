@@ -14,7 +14,9 @@
 //! lines (the same file, the same text, and the initramfs built again
 //! after it), and its services. So a row waiting for a network ends up on
 //! the machine exactly as the install would have left it, inside the
-//! update's snapshot pair, health check and undo.
+//! update's snapshot pair, health check and undo. A row with nothing to
+//! install gets the same facts from `simurvan update --state-only`, which
+//! `simurvan-hardware-later` runs without waiting for a network.
 //!
 //! Everything here is pure or reads files: nothing is changed.
 

@@ -870,7 +870,7 @@ stage1() {
     # ADR 0042 H2a: the hardware plan's record went with it; this VM (virtio
     # GPU, a hypervisor CPU) gets no GPU driver, no microcode row, no
     # kernel argument and no module file, and nothing fell back.
-    jq -e '.format == 1 and .source == "image"
+    jq -e '.format == 2 and .source == "image"
         and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode"))] | length) == 0
         and (.added | length) == 0 and (.cmdline | length) == 0
         and (.fallback | length) == 0

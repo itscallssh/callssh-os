@@ -1,0 +1,19 @@
+# shellcheck shell=bash
+# NVIDIA's suspend, hibernate and resume services: without them the video
+# memory that NVreg_PreserveVideoMemoryAllocations keeps is not saved, and a
+# Wayland session comes back broken from sleep (NVIDIA's README, "Power
+# Management Support"). Enabled on install and disabled on removal, as
+# Arch's nvidia-utils and the AUR's nvidia-580xx-utils do (offline-safe:
+# `systemctl enable` only writes symlinks).
+_units='nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service'
+
+post_install() {
+    # shellcheck disable=SC2086  # three unit names
+    systemctl enable --quiet $_units 2>/dev/null ||
+        echo "nvidia-580xx-utils: enable $_units by hand"
+}
+
+pre_remove() {
+    # shellcheck disable=SC2086
+    systemctl disable --quiet $_units 2>/dev/null || true
+}

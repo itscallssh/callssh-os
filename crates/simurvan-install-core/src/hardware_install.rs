@@ -12,11 +12,12 @@
 //!   arguments, module lines and services go together: a service is never
 //!   enabled, nor a driver's argument written, for a package that is not
 //!   there. A row is left *pending*, with the reason, when it names
-//!   packages Simurvan has not built yet (`aur`, ADR 0042 decision 3: until
-//!   H2b they are never built at install), or when one of its packages
-//!   cannot come with this install (not in Simurvan's snapshot of Arch, not
-//!   in the system image on the medium, or refused by pacman together with
-//!   the base set).
+//!   packages of Simurvan's own repository (`simurvan`, ADR 0042 H2b: built
+//!   for `[simurvan]`, but the install reads only Simurvan's snapshot of
+//!   Arch and the medium, so it cannot take them yet), or when one of its
+//!   packages cannot come with this install (not in Simurvan's snapshot of
+//!   Arch, not in the system image on the medium, or refused by pacman
+//!   together with the base set).
 //! * **The base set is never put at risk.** Every failure of the hardware
 //!   part (the table, the machine unreadable, a package check, the download,
 //!   the transaction, a file, a service, a conflicting kernel argument)
@@ -42,8 +43,10 @@ use std::path::Path;
 pub const RECORD: &str = "/var/lib/simurvan/hardware-plan.json";
 /// The one file the plan's module lines go to ([`Decision::modprobe_conf`]).
 pub const MODPROBE: &str = "/etc/modprobe.d/simurvan-hardware.conf";
-/// [`RECORD`]'s format.
-pub const FORMAT: u32 = 1;
+/// [`RECORD`]'s format. 2 (ADR 0042 H2b): the packages of Simurvan's own
+/// repository are `simurvan` in each row and in the plan (1 called them
+/// `aur`).
+pub const FORMAT: u32 = 2;
 
 /// How the new system's packages reach it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,7 +72,7 @@ pub struct RowOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     pub packages: Vec<String>,
-    pub aur: Vec<String>,
+    pub simurvan: Vec<String>,
     pub cmdline: Vec<String>,
     pub modprobe: Vec<String>,
     pub services: Vec<String>,
@@ -91,7 +94,7 @@ impl RowOutcome {
     /// nothing to apply).
     fn gives(&self) -> bool {
         !(self.packages.is_empty()
-            && self.aur.is_empty()
+            && self.simurvan.is_empty()
             && self.cmdline.is_empty()
             && self.modprobe.is_empty()
             && self.services.is_empty())
@@ -200,7 +203,7 @@ impl Decision {
                     status: PENDING,
                     why: Some("the row is not in this table".into()),
                     packages: Vec::new(),
-                    aur: Vec::new(),
+                    simurvan: Vec::new(),
                     cmdline: Vec::new(),
                     modprobe: Vec::new(),
                     services: Vec::new(),
@@ -208,7 +211,7 @@ impl Decision {
                 continue;
             };
             let mut o = outcome(r, &f.because);
-            if r.aur.is_empty() {
+            if r.simurvan.is_empty() {
                 let missing: Vec<String> = r
                     .packages
                     .iter()
@@ -221,7 +224,7 @@ impl Decision {
                     o.pend(why);
                 }
             } else {
-                o.pend(aur_pending(r));
+                o.pend(simurvan_pending(r));
             }
             d.rows.push(o);
         }
@@ -379,18 +382,21 @@ fn outcome(r: &Row, because: &[String]) -> RowOutcome {
         status: APPLIED,
         why: None,
         packages: sorted(r.packages.iter().cloned()),
-        aur: sorted(r.aur.iter().cloned()),
+        simurvan: sorted(r.simurvan.iter().cloned()),
         cmdline: sorted(r.cmdline.iter().cloned()),
         modprobe: r.modprobe.clone(),
         services: sorted(r.services.iter().cloned()),
     }
 }
 
-/// Why a row with `aur` packages waits (ADR 0042 decision 3, H2b).
-fn aur_pending(r: &Row) -> String {
+/// Why a row with `simurvan` packages waits (ADR 0042 H2b): they are
+/// built for `[simurvan]`, which is not among the install's package
+/// sources (the snapshot of Arch for pacstrap, the system image), so they
+/// cannot join its transaction. Never built at install either.
+fn simurvan_pending(r: &Row) -> String {
     let mut s = format!(
-        "needs [simurvan] packages of {} (ADR 0042 H2b), never built at install",
-        r.aur.join(", ")
+        "needs {} from [simurvan], which the install does not read yet (ADR 0042 H2b)",
+        r.simurvan.join(", ")
     );
     if r.group.as_deref() == Some("nvidia-driver") {
         s.push_str("; the GPU stays on the kernel's nouveau driver");
@@ -402,7 +408,7 @@ fn aur_pending(r: &Row) -> String {
 /// nvidia_drm.modeset=1; service thermald.service`.
 fn gives_words(o: &RowOutcome) -> String {
     let mut parts = Vec::new();
-    let all: Vec<String> = o.packages.iter().chain(&o.aur).cloned().collect();
+    let all: Vec<String> = o.packages.iter().chain(&o.simurvan).cloned().collect();
     if !all.is_empty() {
         parts.push(all.join(", "));
     }
@@ -637,11 +643,11 @@ mod tests {
         assert_eq!(
             o.why.as_deref(),
             Some(
-                "needs [simurvan] packages of nvidia-580xx-dkms, nvidia-580xx-utils (ADR 0042 H2b), never built at install; the GPU stays on the kernel's nouveau driver"
+                "needs nvidia-580xx, nvidia-580xx-utils from [simurvan], which the install does not read yet (ADR 0042 H2b); the GPU stays on the kernel's nouveau driver"
             )
         );
-        // Nothing of the row: no headers for a DKMS build that will not
-        // happen, no NVIDIA argument for a driver that is not there.
+        // Nothing of the row: no NVIDIA argument for a driver that is not
+        // there, nothing added to the transaction.
         assert_eq!(strs(&d.packages), ["amd-ucode"]);
         assert_eq!(
             d.added,
@@ -649,12 +655,52 @@ mod tests {
             "amd-ucode is in the base set"
         );
         assert_eq!(d.cmdline, Vec::<String>::new());
+        assert!(d.modprobe_conf().is_none() && d.services.is_empty());
         assert!(
-            d.summary()[1].starts_with("nvidia-maxwell-pascal-volta: pending, needs [simurvan]")
+            d.summary()[1].starts_with("nvidia-maxwell-pascal-volta: pending, needs nvidia-580xx")
         );
         assert!(d.summary()[1].ends_with(
-            "(linux-headers, nvidia-580xx-dkms, nvidia-580xx-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
+            "(nvidia-580xx, nvidia-580xx-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
         ));
+    }
+
+    #[test]
+    fn a_simurvan_row_is_never_offered_to_pacman_nor_the_image() {
+        // However available the snapshot says everything is, the row
+        // waits: [simurvan] is not one of the install's package sources,
+        // so its packages cannot be in the transaction (ADR 0042 H2b).
+        let mut asked: Vec<Vec<String>> = Vec::new();
+        for source in [Source::Pacstrap, Source::Image] {
+            let d = Decision::decide(
+                &table(),
+                plan_of("desktop-nvidia-pascal.txt"),
+                "x86_64",
+                source,
+                &base(),
+                &mut |m| {
+                    asked.push(m.to_vec());
+                    Ok(())
+                },
+            );
+            assert_eq!(d.rows[1].status, "pending", "{source:?}");
+            assert!(!d.packages.iter().any(|p| p.starts_with("nvidia")));
+            assert_eq!(d.cmdline, Vec::<String>::new());
+        }
+        assert!(
+            !asked.iter().flatten().any(|p| p.starts_with("nvidia")),
+            "{asked:?}"
+        );
+        // The preview the installer shows says the same.
+        for image in [false, true] {
+            let p = preview(
+                &table(),
+                plan_of("desktop-nvidia-pascal.txt"),
+                "x86_64",
+                image,
+                &base(),
+            );
+            assert_eq!(p.rows[1].status, "pending");
+        }
     }
 
     #[test]
@@ -894,6 +940,19 @@ vendor = 0x046d
     }
 
     #[test]
+    fn the_iso_e2e_checks_the_record_format_this_code_writes() {
+        // The ISO E2E (tests/e2e/iso-guest.sh) reads the installed record;
+        // a format bump that forgets it only fails 15 minutes into a VM run.
+        let p =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/iso-guest.sh");
+        let guest = std::fs::read_to_string(p).unwrap_or_default();
+        assert!(
+            guest.contains(&format!(".format == {FORMAT} and")),
+            "tests/e2e/iso-guest.sh must check .format == {FORMAT}"
+        );
+    }
+
+    #[test]
     fn the_record_is_json_that_says_everything_and_is_the_same_every_time() {
         let mut d = pacstrap("laptop-intel-nvidia-turing.txt");
         d.kernel_cmdline = Some("root=UUID=r rw nvidia_drm.fbdev=1 nvidia_drm.modeset=1".into());
@@ -902,7 +961,7 @@ vendor = 0x046d
         assert!(j.ends_with("}\n"));
         assert_eq!(j, pacstrap_with(&d).to_json(), "byte for byte");
         let v: serde_json::Value = serde_json::from_str(&j).unwrap_or_default();
-        assert_eq!(v["format"], 1);
+        assert_eq!(v["format"], 2);
         assert_eq!(v["source"], "pacstrap");
         assert_eq!(v["arch"], "x86_64");
         assert_eq!(v["table_sha256"].as_str().map(str::len), Some(64));
@@ -922,7 +981,8 @@ vendor = 0x046d
         let p = pacstrap("desktop-nvidia-pascal.txt").to_json();
         let v: serde_json::Value = serde_json::from_str(&p).unwrap_or_default();
         assert_eq!(v["rows"][1]["status"], "pending");
-        assert_eq!(v["plan"]["aur"][0], "nvidia-580xx-dkms");
+        assert_eq!(v["plan"]["simurvan"][0], "nvidia-580xx");
+        assert_eq!(v["rows"][1]["simurvan"][1], "nvidia-580xx-utils");
     }
 
     /// The same decision made again from scratch, with what was written.

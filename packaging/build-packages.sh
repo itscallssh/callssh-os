@@ -4,17 +4,25 @@
 # user `builder`, created if missing.
 #
 #   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--quickshell]
-#                                       [--hyprland] [--only PACKAGE]...
+#                                       [--hyprland] [--nvidia-580xx]
+#                                       [--only PACKAGE]...
 #
 # --only builds just the named packages (simurvan, simurvan-keyring,
-# simurvan-snapshot, quickshell, hyprland): installer/install.sh needs only
-# the keyring to trust the repository, with no Rust build.
+# simurvan-snapshot, quickshell, hyprland, and nvidia-580xx for both
+# packages of --nvidia-580xx): installer/install.sh needs only the keyring to trust the
+# repository, with no Rust build.
 #
 # --quickshell also builds Simurvan's Quickshell (ADR 0015) against the Qt
 # installed here, and --hyprland Simurvan's patched Hyprland (ADR 0038)
 # against the libraries installed here: run them on a system that follows
 # the Arch snapshot (packaging/use-snapshot.sh), or they link whatever this
 # machine has.
+#
+# --nvidia-580xx builds NVIDIA's 580 legacy driver (ADR 0042 H2b):
+# nvidia-580xx-utils, and nvidia-580xx, the kernel modules for the
+# linux-headers installed here, which must be the snapshot's linux that
+# packaging/nvidia-580xx/PKGBUILD names (its build refuses any other).
+# Both read the same NVIDIA .run, downloaded once (SRCDEST).
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -26,14 +34,16 @@ shift
 BIN=''
 QUICKSHELL=0
 HYPRLAND=0
+NVIDIA580=0
 ONLY=()
 while (($#)); do
     case $1 in
         --bin) BIN=$(realpath -- "$2"); shift ;;
         --quickshell) QUICKSHELL=1 ;;
         --hyprland) HYPRLAND=1 ;;
+        --nvidia-580xx) NVIDIA580=1 ;;
         --only)
-            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell|hyprland)$ ]] ||
+            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell|hyprland|nvidia-580xx)$ ]] ||
                 { echo "--only: not a package here: ${2:-}" >&2; exit 2; }
             ONLY+=("$2")
             shift ;;
@@ -53,6 +63,8 @@ OUT=$(realpath -- "$OUT")
 # work on a copy owned by builder.
 work=$(mktemp -d)
 cp -a -- "$ROOT/." "$work/src"
+# One download of each source for every package that names it.
+mkdir -p -- "$work/sources"
 chown -R builder: "$work"
 git config --system --add safe.directory '*' 2>/dev/null || true
 env_bin=()
@@ -67,6 +79,7 @@ if ((${#ONLY[@]})); then
         case $p in
             quickshell) QUICKSHELL=1 ;;
             hyprland) HYPRLAND=1 ;;
+            nvidia-580xx) NVIDIA580=1 ;;
             *) pkgs+=("$p") ;;
         esac
     done
@@ -83,9 +96,11 @@ own_build() { # own_build NAME
 }
 if ((QUICKSHELL)); then own_build quickshell; fi
 if ((HYPRLAND)); then own_build hyprland; fi
+# The user space first: the modules' package depends on it.
+if ((NVIDIA580)); then own_build nvidia-580xx-utils && own_build nvidia-580xx; fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash
 for pkg in "${pkgs[@]}"; do
-    runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" \
+    runuser -u builder -- env "${env_bin[@]}" PKGDEST="$work/out" SRCDEST="$work/sources" \
         bash -c 'cd "$1/src/packaging/$2" && makepkg --noconfirm --nodeps --cleanbuild' _ "$work" "$pkg"
 done
 cp -- "$work"/out/*.pkg.tar.* "$OUT/"

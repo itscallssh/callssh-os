@@ -25,8 +25,9 @@
 # What a row gives:
 #
 #   packages   from Arch's official repositories, on Simurvan's snapshot
-#   aur        not in Arch's repositories: Simurvan builds them into
-#              [simurvan] before any machine gets them (ADR 0042 H2)
+#   simurvan   not in Arch's repositories: Simurvan builds them into its
+#              own [simurvan] repository, each from a recipe under
+#              packaging/ (ADR 0042 H2b); a name no recipe builds is refused
 #   cmdline    kernel command line arguments, key=value
 #   modprobe   lines for /etc/modprobe.d (options, blacklist)
 #   services   systemd units to enable
@@ -266,8 +267,8 @@ source = [
 packages = ["nvidia-open", "nvidia-utils"]
 # Arch's nvidia-utils turns modeset on by its own patch (since
 # 560.35.03-5), and NVIDIA turns fbdev on with modeset since 570. Written
-# out so Simurvan's boot does not hang on a packager's patch (the AUR's
-# 580 branch is packaged by others).
+# out so Simurvan's boot does not hang on a packager's patch (Simurvan's
+# own 580 build carries no such patch: there, these are what turn it on).
 cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
 [[row.when]]
 arch = ["x86_64"]
@@ -279,18 +280,14 @@ ranges = [[0x1e00, 0xffff]]
 [[row]]
 id = "nvidia-maxwell-pascal-volta"
 group = "nvidia-driver"
-reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; it is not in Arch's repositories (AUR: nvidia-580xx-dkms, nvidia-580xx-utils)"
+reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; not in Arch's repositories, so Simurvan builds it for [simurvan]: nvidia-580xx (NVIDIA's kernel modules, built for the snapshot's linux, no DKMS) and nvidia-580xx-utils (its user space)"
 source = [
     "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/supportedchips.html",
-    "https://aur.archlinux.org/packages/nvidia-580xx-dkms (580.196.07-1 on 2026-12-04)",
+    "packaging/nvidia-580xx and packaging/nvidia-580xx-utils (580.196.07, from NVIDIA's .run; after Arch's nvidia 580.119.02-2 and the AUR's nvidia-580xx-utils 580.196.07-1)",
 ]
-# DKMS builds the module against the installed kernel's headers. ADR 0042
-# H2 may build a module package for Simurvan's kernel into [simurvan]
-# instead; this row changes with it.
-packages = ["linux-headers"]
-aur = ["nvidia-580xx-dkms", "nvidia-580xx-utils"]
+simurvan = ["nvidia-580xx", "nvidia-580xx-utils"]
 cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
-note = "NVIDIA's 580 legacy driver is not in Arch's repositories: it is installed once Simurvan builds it into [simurvan] (ADR 0042 H2); until then this GPU runs on nouveau"
+note = "NVIDIA's 580 legacy driver comes from Simurvan's own [simurvan] repository, where it is not published yet, and which the installer does not read yet: until then this GPU runs on nouveau after the install (ADR 0042 H2b)"
 [[row.when]]
 arch = ["x86_64"]
 [row.when.pci]

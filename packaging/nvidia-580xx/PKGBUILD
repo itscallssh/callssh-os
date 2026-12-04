@@ -1,0 +1,107 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan's build of NVIDIA's 580 legacy kernel modules (ADR 0042 H2b):
+# nvidia, nvidia-modeset, nvidia-drm, nvidia-uvm and nvidia-peermem for
+# Maxwell, Pascal and Volta GPUs, built once, here, for the exact kernel of
+# Simurvan's Arch snapshot. Nothing is compiled on the user's machine: no
+# DKMS, no linux-headers, no compiler, no minutes added to an install or an
+# update, and no build that can fail on a machine with nobody to read it.
+# Its user space is packaging/nvidia-580xx-utils.
+#
+# These are NVIDIA's proprietary modules ("kernel/" of the .run). NVIDIA's
+# open modules ("kernel-open/") need the GSP of Turing and newer, which
+# these GPUs do not have.
+#
+# Built as Arch built its own `nvidia` package until 580.119.02-2 (Sven-
+# Hendrik Haase, Felix Yan; gitlab.archlinux.org/archlinux/packaging/
+# packages/nvidia, commit a6cac39): the modules in extramodules, each
+# compressed with zstd. Arch built them through DKMS from nvidia-dkms; here
+# NVIDIA's Makefile is run directly, with KERNEL_UNAME as DKMS passes it,
+# on NVIDIA's source as NVIDIA ships it (no patch).
+#
+# The kernel: `linux=$_linux` exactly, a dependency of the package, so
+# pacman never installs these modules next to another kernel, nor moves the
+# kernel without them (an update that would is refused whole, and nothing
+# changes). _linux is the snapshot's linux (packaging/snapshot.conf);
+# packaging/move-snapshot.sh follows a new linux of the same series with a
+# new pkgrel and stops at a new series, since NVIDIA's code must be checked
+# against it first (the AUR's 580.196.07 needs a patch for Linux 7.4).
+#
+# Module signing: Arch's kernel does not enforce signatures, so these
+# unsigned modules load (and taint the kernel, as any proprietary module
+# does). Secure Boot is off on Simurvan (ADR 0025); with it on, the
+# kernel's lockdown would refuse them.
+#
+# License: NVIDIA's (LicenseRef-NVIDIA; section 1.1(d): distribution for use
+# with an OSI-licensed kernel, binaries unmodified, the agreement with each
+# copy). The modules are built from NVIDIA's source and its unmodified
+# binary objects; NVIDIA's LICENSE is in the package.
+
+pkgname=nvidia-580xx
+pkgver=580.196.07
+# The snapshot's linux (core, 2026/11/29). Written by move-snapshot.sh.
+_linux=7.3.6.arch1-1
+pkgrel=1
+pkgdesc="NVIDIA's 580 legacy kernel modules for Maxwell, Pascal and Volta GPUs, built for Simurvan's linux (Simurvan build)"
+arch=(x86_64)
+url='https://www.nvidia.com/'
+license=(LicenseRef-NVIDIA)
+options=(!strip !debug)
+# Versions are checked in build(): build-packages.sh installs the snapshot's.
+makedepends=(linux-headers zstd)
+_pkg="NVIDIA-Linux-x86_64-$pkgver"
+source=("https://download.nvidia.com/XFree86/Linux-x86_64/$pkgver/$_pkg.run")
+sha256sums=('0aab0518db53cf73c412dc7f32bbc850ca95e839d8923d0de4bff42c1c9169ce')
+
+prepare() {
+	rm -rf -- "$_pkg"
+	sh "$_pkg.run" --extract-only
+}
+
+# The kernel release of the installed linux-headers (7.3.6-arch1-1 for
+# 7.3.6.arch1-1; 7.4.0-arch1-1 for 7.4.arch1-1), read from its files, not
+# guessed from the version.
+_kernver() {
+	local k
+	k=$(pacman -Qlq linux-headers 2>/dev/null | sed -n 's|^/usr/lib/modules/\([^/]*\)/build/$|\1|p')
+	[[ -n $k && $k != *$'\n'* ]] || { echo "cannot tell linux-headers' kernel release" >&2; return 1; }
+	printf '%s' "$k"
+}
+
+build() {
+	local have k
+	have=$(pacman -Q linux-headers 2>/dev/null | awk '{ print $2 }')
+	[[ $have == "$_linux" ]] || {
+		echo "linux-headers ${have:-is not installed}, but this recipe is for linux $_linux: move the snapshot with packaging/move-snapshot.sh" >&2
+		return 1
+	}
+	k=$(_kernver) || return 1
+	[[ $(<"/usr/lib/modules/$k/build/version") == "$k" ]] || {
+		echo "/usr/lib/modules/$k/build is not the kernel release $k" >&2
+		return 1
+	}
+	cd "$_pkg/kernel" || return 1
+	make -j"$(nproc)" KERNEL_UNAME="$k" modules
+}
+
+check() {
+	# Every module was built, for this kernel and this driver.
+	local m k
+	k=$(_kernver) || return 1
+	for m in nvidia nvidia-modeset nvidia-drm nvidia-uvm nvidia-peermem; do
+		modinfo -F vermagic "$_pkg/kernel/$m.ko" | grep -q "^$k " ||
+			{ echo "$m.ko is not built for $k" >&2; return 1; }
+	done
+	modinfo -F version "$_pkg/kernel/nvidia.ko" | grep -qx "$pkgver"
+}
+
+package() {
+	depends=("linux=$_linux" "nvidia-580xx-utils=$pkgver")
+	provides=(NVIDIA-MODULE)
+	conflicts=(NVIDIA-MODULE nvidia nvidia-dkms nvidia-open nvidia-open-dkms nvidia-580xx-dkms)
+
+	local k
+	k=$(_kernver) || return 1
+	install -Dm644 -t "$pkgdir/usr/lib/modules/$k/extramodules" "$_pkg"/kernel/*.ko
+	find "$pkgdir" -name '*.ko' -exec zstd -q --rm -19 {} +
+	install -Dm644 "$_pkg/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -110,7 +110,13 @@ screen's gradient (`simurvan.script`: 0.047, 0.078, 0.188 at the top,
 
 - Before: run 47254330217 (above), once a second: splash, a black frame,
   the login screen.
-- After: filled in from this change's ISO E2E run (below).
+- After: ISO E2E run 47296989304 (#113 at 570bf61, every job green),
+  QEMU's screen every 0.1 s. Install job, boot 1: boot screen 3.64 to
+  8.00 s, then dark, other, light; login screen risen 10.56 s; 20
+  screens, widest gap 0.15 s, no black frame. Dual-boot job, boot 1,
+  through the passphrase: boot screen 8.73 to 45.83 s, login screen
+  risen 47.66 s, 15 screens, widest gap 0.15 s, no black frame (the run
+  before decision 6, 47265746788, had one at 46.32 s).
 
 ## Consequences
 

@@ -264,3 +264,42 @@ fn system_changes_refuse_cleanly() {
     assert_eq!(code(&o), 2);
     assert!(String::from_utf8_lossy(&o.stderr).contains("simurvan config check"));
 }
+
+#[test]
+fn hardware_plan_reads_the_machine_and_installs_nothing() {
+    // An NVIDIA Turing GPU alone (ADR 0042): the open driver and its
+    // kernel arguments, in text and as JSON. The architecture is the test
+    // machine's own, so an aarch64 runner sees nouveau instead.
+    let t = tempfile::tempdir().expect("tmp");
+    let d = t.path().join("sys/bus/pci/devices/0000:01:00.0");
+    std::fs::create_dir_all(&d).expect("mkdir");
+    for (f, v) in [
+        ("class", "0x030000"),
+        ("vendor", "0x10de"),
+        ("device", "0x1f91"),
+    ] {
+        std::fs::write(d.join(f), format!("{v}\n")).expect("write");
+    }
+    let root = t.path().to_str().expect("utf8");
+    let o = simurvan(&["hardware", "plan", "--root", root]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.starts_with("# Simurvan hardware plan (ADR 0042)"),
+        "{text}"
+    );
+    assert!(text.contains("primary-gpu\t0000:01:00.0\n"), "{text}");
+    if cfg!(target_arch = "x86_64") {
+        assert!(text.contains("package\tnvidia-open\n"), "{text}");
+        assert!(text.contains("cmdline\tnvidia_drm.modeset=1\n"), "{text}");
+    } else {
+        assert!(text.contains("row\tnvidia-nouveau\t"), "{text}");
+    }
+    let o = simurvan(&["hardware", "plan", "--json", "--root", root]);
+    assert_eq!(code(&o), 0);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!(j["primary_gpu"], "0000:01:00.0");
+    assert!(j["fired"].as_array().is_some_and(|f| f.len() == 1), "{j}");
+    // Nothing was written under the root.
+    assert!(!t.path().join("etc").exists());
+}

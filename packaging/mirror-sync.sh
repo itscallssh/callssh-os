@@ -45,6 +45,11 @@ fj() { # fj METHOD URL [curl args...]
     curl -fsS --retry 3 -X "$m" -H "Authorization: token $MIRROR_TOKEN" -H "Accept: application/json" "$@" "$u"
 }
 get() { curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"; }
+# same A B: the two files hold the same bytes. sha256sum (coreutils), not
+# cmp (diffutils): archlinux:latest has no cmp, and Promote's mirror job
+# failed every day from 2026-11-30 to 2026-12-04 on "cmp: command not
+# found" (run 47266827471), the way pacman-repo.sh once did.
+same() { [[ $(sha256sum <"$1" | cut -d' ' -f1) == "$(sha256sum <"$2" | cut -d' ' -f1)" ]]; }
 
 repo=$(fj GET "$API") || die "cannot read the mirror repository $API"
 # Releases are a unit of the repository that can be switched off.
@@ -78,7 +83,14 @@ sync_channel() {
     mkdir -p -- "$d"
     for n in db files; do
         for s in "" .sig; do
-            get "$SRC/$ch/$REPO_NAME.$n$s" "$d/$REPO_NAME.$n$s" || die "$ch: cannot download $REPO_NAME.$n$s from $SRC"
+            # publish-github.sh replaces an asset by deleting it and then
+            # uploading the new one, so right after a publish the database
+            # or its signature can be missing for a moment (404). Stale, so
+            # tried again: Packages run 47258780252 got 404 on
+            # simurvan.files and Packages (aarch64) run 47258780361 on
+            # simurvan.db, both seconds after their own publish (2026-12-04).
+            get "$SRC/$ch/$REPO_NAME.$n$s" "$d/$REPO_NAME.$n$s" ||
+                stale "$REPO_NAME.$n$s (not served: replaced by a publish still under way?)"
         done
         # A mismatch is most often one of the pair cached from before the
         # last publish (seen 2026-11-30, Packages (aarch64) run 46315236235): stale, so tried
@@ -128,7 +140,7 @@ sync_channel() {
     done <"$d/pkgs.tsv"
     # Then the databases, unless the mirror already has these bytes.
     for n in db db.sig files files.sig; do
-        if get "$DL/$ch/$REPO_NAME.$n" "$d/mirror.$n" 2>/dev/null && cmp -s "$d/mirror.$n" "$d/$REPO_NAME.$n"; then continue; fi
+        if get "$DL/$ch/$REPO_NAME.$n" "$d/mirror.$n" 2>/dev/null && same "$d/mirror.$n" "$d/$REPO_NAME.$n"; then continue; fi
         up "$d/$REPO_NAME.$n" "$REPO_NAME.$n"
     done
     # Then whatever the database no longer names.
@@ -140,7 +152,7 @@ sync_channel() {
     done < <(assets)
     # Last: what a client reads from the mirror is what GitHub serves.
     get "$DL/$ch/$REPO_NAME.db" "$d/check.db" || die "$ch: the mirror does not serve $REPO_NAME.db"
-    cmp -s "$d/check.db" "$d/$REPO_NAME.db" || die "$ch: the mirror's database differs from GitHub's"
+    same "$d/check.db" "$d/$REPO_NAME.db" || die "$ch: the mirror's database differs from GitHub's"
     say "$ch: mirror in step ($(wc -l <"$d/pkgs.tsv") packages)"
 }
 

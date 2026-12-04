@@ -874,9 +874,11 @@ stage1() {
         pass "the hardware report went with the system (UEFI, no stop)" || fail "hardware record" "$(cat /var/log/simurvan/hardware.txt 2>&1)"
     # ADR 0042 H2a: the hardware plan's record went with it; this VM (virtio
     # GPU, a hypervisor CPU) gets no GPU driver, no microcode row, no
-    # kernel argument and no module file, and nothing fell back.
+    # kernel argument and no module file, and nothing fell back. The
+    # pattern names every package the hardware table can give (ADR 0044:
+    # a unit test, hardware_install.rs, holds it to the table).
     jq -e '.format == 3 and .source == "image"
-        and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode"))] | length) == 0
+        and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode|thermald|vpl-gpu|libcamera|iio-sensor|bolt|linux-firmware|framework|asusctl"))] | length) == 0
         and (.plan.nonfree | length) == 0 and (.nonfree | length) == 0 and .nonfree_repo == null
         and (.added | length) == 0 and (.cmdline | length) == 0
         and (.fallback | length) == 0

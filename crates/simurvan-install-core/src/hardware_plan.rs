@@ -116,7 +116,10 @@ pub struct When {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PciMatch {
-    pub vendor: u16,
+    /// The vendor; left out only with `drivers` (any device the kernel
+    /// bound that driver to, whoever made it: Thunderbolt and USB4 hosts,
+    /// ADR 0044).
+    pub vendor: Option<u16>,
     /// The base class byte (`0x03`: any display controller).
     pub class: Option<u8>,
     #[serde(default)]
@@ -343,6 +346,12 @@ impl Table {
                     }
                 }
                 for p in w.pci.iter().chain(w.with_pci.as_ref()) {
+                    if p.vendor.is_none() && p.drivers.is_empty() {
+                        out.push(bad("pci without vendor or drivers"));
+                    }
+                    if p.vendor.is_none() && !(p.devices.is_empty() && p.ranges.is_empty()) {
+                        out.push(bad("pci devices or ranges without vendor"));
+                    }
                     for [a, b] in &p.ranges {
                         if a > b {
                             out.push(bad(&format!("range [{a:#06x}, {b:#06x}] is backwards")));
@@ -548,7 +557,7 @@ fn base_class(d: &crate::hardware::Pci) -> u8 {
 
 impl PciMatch {
     fn matches(&self, d: &crate::hardware::Pci) -> bool {
-        d.vendor == self.vendor
+        self.vendor.is_none_or(|v| d.vendor == v)
             && self.class.is_none_or(|c| base_class(d) == c)
             && (self.devices.is_empty() && self.ranges.is_empty()
                 || self.devices.contains(&d.device)
@@ -912,12 +921,14 @@ mod tests {
     #[test]
     fn intel_tiger_lake_laptop() {
         let p = file("laptop-intel-gen12.txt");
+        // Gen12: Intel's VPL runtime too (ADR 0044).
         assert_eq!(
             strs(&p.packages),
             [
                 "intel-media-driver",
                 "intel-ucode",
                 "thermald",
+                "vpl-gpu-rt",
                 "vulkan-intel"
             ]
         );
@@ -983,7 +994,7 @@ mod tests {
             [
                 "intel-microcode",
                 "intel-thermald",
-                "intel-gpu",
+                "intel-gpu-gen8-to-gen11",
                 "nvidia-turing-and-newer",
                 "nvidia-hybrid"
             ]
@@ -1136,6 +1147,243 @@ mod tests {
         assert!(!rows(&p).contains(&"nvidia-hybrid"));
     }
 
+    // ---------------------------------------- current generation (ADR 0044)
+
+    #[test]
+    fn intel_lunar_lake_and_panther_lake_laptops() {
+        for name in [
+            "laptop-intel-lunar-lake.txt",
+            "laptop-intel-panther-lake.txt",
+        ] {
+            let p = file(name);
+            assert_eq!(
+                rows(&p),
+                [
+                    "intel-microcode",
+                    "intel-thermald",
+                    "intel-gpu",
+                    "intel-npu",
+                    "intel-ipu7-camera",
+                    "sensor-hub",
+                    "thunderbolt"
+                ],
+                "{name}"
+            );
+            assert_eq!(
+                strs(&p.packages),
+                [
+                    "bolt",
+                    "iio-sensor-proxy",
+                    "intel-media-driver",
+                    "intel-ucode",
+                    "libcamera",
+                    "pipewire-libcamera",
+                    "thermald",
+                    "vpl-gpu-rt",
+                    "vulkan-intel"
+                ],
+                "{name}"
+            );
+            assert_eq!(strs(&p.services), ["thermald.service"], "{name}");
+            assert!(p.cmdline.is_empty() && p.modprobe.is_empty(), "{name}");
+            assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
+            let noted: Vec<&str> = p.notes.iter().map(|(r, _)| r.as_str()).collect();
+            assert_eq!(
+                noted,
+                [
+                    "intel-npu",
+                    "intel-ipu7-camera",
+                    "sensor-hub",
+                    "thunderbolt"
+                ]
+            );
+            // The NPU's user space is said, not installed.
+            assert!(p.notes[0].1.contains("intel-npu-driver"), "{:?}", p.notes);
+            assert!(!p.packages.iter().any(|x| x == "intel-npu-driver"));
+            // Wi-Fi 7 and Bluetooth need nothing but the base set.
+            assert!(
+                !p.fired
+                    .iter()
+                    .any(|f| f.because.iter().any(|b| b.contains("0000:00:14."))),
+                "{name}: a row took the Wi-Fi or Bluetooth"
+            );
+        }
+        let lnl = file("laptop-intel-lunar-lake.txt");
+        assert_eq!(lnl.fired[2].because, ["pci 0000:00:02.0 [8086:64a0]"]);
+        assert_eq!(lnl.fired[6].because, ["pci 0000:00:0d.2 [8086:a833]"]);
+    }
+
+    #[test]
+    fn intel_arrow_lake_desktop() {
+        let p = file("desktop-intel-arrow-lake.txt");
+        assert_eq!(rows(&p), ["intel-microcode", "intel-gpu", "intel-npu"]);
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "vpl-gpu-rt",
+                "vulkan-intel"
+            ]
+        );
+        assert!(p.services.is_empty(), "a desktop: no thermald");
+    }
+
+    #[test]
+    fn intel_arrow_lake_laptop_with_nvidia_blackwell() {
+        let p = file("laptop-intel-arrow-lake-nvidia-blackwell.txt");
+        assert_eq!(
+            rows(&p),
+            [
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu",
+                "nvidia-turing-and-newer",
+                "nvidia-hybrid",
+                "intel-npu",
+                "intel-ipu-camera",
+                "thunderbolt"
+            ]
+        );
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "bolt",
+                "intel-media-driver",
+                "intel-ucode",
+                "libcamera",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils",
+                "pipewire-libcamera",
+                "thermald",
+                "vpl-gpu-rt",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
+        assert!(p.nonfree.is_empty() && p.simurvan.is_empty(), "{p:?}");
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
+        assert_eq!(p.fired[3].because, ["pci 0000:01:00.0 [10de:2d58]"]);
+    }
+
+    #[test]
+    fn amd_strix_point_and_strix_halo() {
+        let p = file("laptop-amd-strix-point.txt");
+        assert_eq!(
+            rows(&p),
+            [
+                "amd-microcode",
+                "amd-gpu",
+                "amd-npu",
+                "sensor-hub",
+                "thunderbolt"
+            ]
+        );
+        assert_eq!(
+            strs(&p.packages),
+            ["amd-ucode", "bolt", "iio-sensor-proxy", "vulkan-radeon"]
+        );
+        // amd-pstate's EPP is the kernel's default and power-profiles-daemon
+        // is in the base set: nothing to set (ADR 0044).
+        assert!(p.cmdline.is_empty() && p.services.is_empty(), "{p:?}");
+        assert!(p.notes[0].1.contains("xrt-plugin-amdxdna"), "{:?}", p.notes);
+        // The USB4 host is taken by its bound driver, whoever made it.
+        assert_eq!(p.fired[4].because, ["pci 0000:c6:00.5 [1022:1668]"]);
+        let h = file("laptop-amd-strix-halo.txt");
+        assert_eq!(rows(&h), ["amd-microcode", "amd-gpu", "amd-npu"]);
+        assert_eq!(strs(&h.packages), ["amd-ucode", "vulkan-radeon"]);
+    }
+
+    #[test]
+    fn amd_zen5_desktop_with_rdna4() {
+        let p = file("desktop-amd-rdna4.txt");
+        assert_eq!(rows(&p), ["amd-microcode", "amd-gpu"]);
+        assert_eq!(strs(&p.packages), ["amd-ucode", "vulkan-radeon"]);
+        assert_eq!(
+            p.fired[1].because,
+            [
+                "pci 0000:03:00.0 [1002:7550]",
+                "pci 0000:7a:00.0 [1002:13c0]"
+            ]
+        );
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:03:00.0"));
+    }
+
+    #[test]
+    fn marvell_wifi_gets_its_firmware() {
+        // The Surface Pro's 88W8897: linux-firmware does not pull
+        // linux-firmware-marvell (found by the coverage test, ADR 0044).
+        let p = plan_of("pci 0000:01:00.0 0280 11ab:2b38 mwifiex_pcie\n", "x86_64");
+        assert_eq!(rows(&p), ["marvell-wifi"]);
+        assert_eq!(strs(&p.packages), ["linux-firmware-marvell"]);
+        let p = plan_of("pci 0000:01:00.0 0280 8086:2725 iwlwifi\n", "x86_64");
+        assert!(p.fired.is_empty(), "Intel Wi-Fi needs only the base set");
+    }
+
+    #[test]
+    fn a_gma500_is_not_an_intel_gpu_of_mesa() {
+        let p = plan_of("pci 0000:00:02.0 0300 8086:0be1 gma500_gfx\n", "x86_64");
+        assert_eq!(rows(&p), ["intel-gpu-gma500"]);
+        assert!(p.packages.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn a_driver_row_takes_any_maker() {
+        // vendor may be left out only with drivers.
+        let t = Table::parse(
+            r#"
+version = 1
+[[row]]
+id = "t"
+reason = "r"
+source = ["s"]
+packages = ["bolt"]
+[[row.when]]
+[row.when.pci]
+drivers = ["thunderbolt"]
+"#,
+        );
+        assert!(t.is_ok(), "{t:?}");
+        let Ok(t) = t else { return };
+        for v in [0x8086, 0x1022, 0x1b21] {
+            let m = Facts {
+                pci: vec![crate::hardware::Pci {
+                    slot: "0000:00:0d.2".into(),
+                    class: 0x0c_0340,
+                    vendor: v,
+                    device: 0x1234,
+                    driver: Some("thunderbolt".into()),
+                }],
+                ..Facts::default()
+            };
+            assert_eq!(rows(&plan_for(&t, &m)), ["t"], "{v:#06x}");
+        }
+        let bad = Table::parse(
+            r#"
+version = 1
+[[row]]
+id = "t"
+reason = "r"
+source = ["s"]
+note = "n"
+[[row.when]]
+[row.when.pci]
+class = 0x03
+devices = [1]
+"#,
+        );
+        let all = match bad {
+            Err(Error::Invalid(p)) => p.join("\n"),
+            other => format!("not refused: {other:?}"),
+        };
+        assert!(all.contains("pci without vendor or drivers"), "{all}");
+        assert!(
+            all.contains("pci devices or ranges without vendor"),
+            "{all}"
+        );
+    }
+
     #[test]
     fn virtual_machines_get_no_gpu_driver() {
         for name in ["qemu-q35-ovmf.txt", "qemu-virtio-gpu.txt"] {
@@ -1172,7 +1420,7 @@ mod tests {
             [
                 "intel-microcode",
                 "intel-thermald",
-                "intel-gpu",
+                "intel-gpu-gen8-to-gen11",
                 "microsoft-surface"
             ]
         );
@@ -1197,6 +1445,7 @@ mod tests {
                 "intel-media-driver",
                 "intel-ucode",
                 "thermald",
+                "vpl-gpu-rt",
                 "vulkan-intel"
             ]
         );

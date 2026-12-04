@@ -710,7 +710,7 @@ mod tests {
             [
                 ("intel-microcode", "applied"),
                 ("intel-thermald", "applied"),
-                ("intel-gpu", "applied"),
+                ("intel-gpu-gen8-to-gen11", "applied"),
                 ("nvidia-turing-and-newer", "applied"),
                 ("nvidia-hybrid", "applied"),
             ]
@@ -758,7 +758,7 @@ mod tests {
             [
                 "intel-microcode: intel-ucode (Intel's CPU microcode updates, loaded by the boot loader before the kernel)",
                 "intel-thermald: thermald; service thermald.service (Intel laptops: thermald follows the firmware's thermal tables (DPTF) so the CPU is cooled by the firmware's rules instead of hitting its hard limit and throttling)",
-                "intel-gpu: intel-media-driver, vulkan-intel (an Intel GPU, Gen8 (Broadwell) or newer: Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver)",
+                "intel-gpu-gen8-to-gen11: intel-media-driver, vulkan-intel (an Intel GPU from Gen8 (Broadwell) to Gen11 (Ice Lake, Jasper Lake): Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver; Intel's VPL runtime starts at Gen12)",
                 "nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 (an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm)",
                 "nvidia-hybrid: nvidia-prime (an NVIDIA GPU beside an Intel or AMD one: the desktop stays on the integrated GPU, and prime-run starts a program on the NVIDIA GPU)",
             ]
@@ -1013,7 +1013,7 @@ vendor = 0x046d
             [
                 ("intel-microcode", "applied"),
                 ("intel-thermald", "pending"),
-                ("intel-gpu", "pending"),
+                ("intel-gpu-gen8-to-gen11", "pending"),
                 ("nvidia-turing-and-newer", "pending"),
                 ("nvidia-hybrid", "pending"),
             ]
@@ -1224,6 +1224,36 @@ vendor = 0x046d
             )
         );
         assert_eq!(strs(&d.services), ["x.service"]);
+    }
+
+    #[test]
+    fn the_iso_e2e_refuses_every_package_the_table_can_give() {
+        // The ISO E2E's VM must get nothing from the table; its jq pattern
+        // must name every package a row gives, so a new row's package is
+        // checked there too (ADR 0044).
+        let p =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/iso-guest.sh");
+        let guest = std::fs::read_to_string(p).unwrap_or_default();
+        let pattern = guest
+            .split_once(".plan.packages[] | select(test(\"")
+            .and_then(|(_, rest)| rest.split_once("\"))"))
+            .map(|(p, _)| p)
+            .unwrap_or_default();
+        let words: Vec<&str> = pattern.split('|').collect();
+        assert!(
+            words.len() > 5 && words.iter().all(|w| !w.is_empty()),
+            "no pattern in iso-guest.sh: {pattern:?}"
+        );
+        let t = table();
+        for r in &t.rows {
+            for p in r.packages.iter().chain(&r.simurvan).chain(&r.nonfree) {
+                assert!(
+                    words.iter().any(|w| p.contains(w)),
+                    "row {}: {p} is not in iso-guest.sh's pattern {pattern:?}",
+                    r.id
+                );
+            }
+        }
     }
 
     #[test]

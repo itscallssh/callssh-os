@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # tests/e2e/check_greeter.py and check_desktop.py against real screens
 # QEMU took in earlier ISO E2E runs (tests/fixtures/shots, from the e2e/
-# branches of runs 47088517012 and 47102265032): the login screen and the
-# desktop as they drew, at 1280x800 and at 1024x768, and the screens a
-# broken one leaves (black, the text login, the background without the
-# shell, the boot screen). Each checker passes only its own screen.
+# branches of runs 47088517012, 47102265032 and 47231049804): the login
+# screen and the desktop as they drew, at 1280x800 and at 1024x768, and
+# the screens a broken one leaves (black, the text login, the background
+# without the shell, the boot screen). Each checker passes only its own
+# screen.
 set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -31,7 +32,7 @@ desktop() { python3 "$E2E/check_desktop.py" "$@"; }
 expect 0 "greeter drawn with the GPU" greeter "$SHOTS/greeter-gpu.png"
 expect 0 "greeter drawn in software" greeter "$SHOTS/greeter-software.png"
 expect 0 "greeter drawn on qxl-vga, 1024x768" greeter "$SHOTS/greeter-qxl-1024.png"
-for s in black text-login desktop-no-shell desktop-bare desktop-nautilus desktop-qxl-1024 boot-screen; do
+for s in black text-login desktop-no-shell desktop-bare desktop-nautilus desktop-nautilus-opening desktop-qxl-1024 boot-screen; do
     expect 1 "greeter refuses $s" greeter "$SHOTS/$s.png"
 done
 # The name area is what tells the login screen from a light screen with
@@ -47,7 +48,13 @@ expect 0 "desktop drawn, Nautilus open" desktop "$SHOTS/desktop-nautilus.png"
 # At 1024x768 (qxl-vga, run 47102265032) the shell is drawn larger: the
 # rail and the island are not where they are at 1280x800 and scale 1.
 expect 0 "desktop drawn on qxl-vga, 1024x768, larger" desktop "$SHOTS/desktop-qxl-1024.png"
-for s in black text-login desktop-no-shell greeter-gpu greeter-software greeter-qxl-1024 boot-screen; do
+# Nautilus caught as it opened (run 47231049804): its view, (252, 252,
+# 252), is within the surface's tolerance and reaches into the bottom
+# fifth; the island is the lowest band there, and a workspace dot sits on
+# the middle column. The same screen with the island painted over as the
+# background (desktop-nautilus-no-island) is refused.
+expect 0 "desktop drawn, Nautilus opening over the bottom fifth" desktop "$SHOTS/desktop-nautilus-opening.png"
+for s in black text-login desktop-no-shell desktop-nautilus-no-island greeter-gpu greeter-software greeter-qxl-1024 boot-screen; do
     expect 1 "desktop refuses $s" desktop "$SHOTS/$s.png"
 done
 

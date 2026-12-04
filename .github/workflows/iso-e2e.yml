@@ -306,6 +306,7 @@ jobs:
       timings: ${{ steps.speed.outputs.timings }}
       installed: ${{ steps.speed.outputs.installed }}
       login_shell_ms: ${{ steps.speed.outputs.login_shell_ms }}
+      steps: ${{ steps.speed.outputs.steps }}
     steps:
       - uses: actions/checkout@v4
       - name: Host tools
@@ -354,6 +355,9 @@ jobs:
             cat /tmp/iso-e2e/timings.tsv 2>/dev/null || true
             echo 'SPEED_EOF'
             echo "installed=$(grep -aoE 'installed through the interface in [0-9]+s' /tmp/iso-e2e/install.log 2>/dev/null | grep -oE '[0-9]+' | head -n1)"
+            echo 'steps<<SPEED_EOF'
+            cat /tmp/iso-e2e/install-steps.tsv 2>/dev/null || true
+            echo 'SPEED_EOF'
             echo "login_shell_ms=$(cat /tmp/iso-e2e/login-shell-ms 2>/dev/null)"
           } >>"$GITHUB_OUTPUT"
       - if: always()
@@ -362,7 +366,7 @@ jobs:
           name: iso-e2e-logs
           path: |
             /tmp/iso-e2e/*.log
-            /tmp/iso-e2e/timings.tsv
+            /tmp/iso-e2e/*.tsv
           if-no-files-found: ignore
       - if: always()
         uses: actions/upload-artifact@v4
@@ -376,7 +380,7 @@ jobs:
         run: |
           set -e
           d=$(mktemp -d)
-          cp /tmp/iso-e2e/*.log /tmp/iso-e2e/timings.tsv /tmp/iso-e2e/login-shell-ms "$d/" 2>/dev/null || true
+          cp /tmp/iso-e2e/*.log /tmp/iso-e2e/*.tsv /tmp/iso-e2e/install-events.jsonl /tmp/iso-e2e/login-shell-ms "$d/" 2>/dev/null || true
           mkdir -p "$d/shots" && cp /tmp/iso-e2e/shots/*.png "$d/shots/" 2>/dev/null || true
           cd "$d"
           git init -q -b main .
@@ -447,7 +451,7 @@ jobs:
         run: |
           set -e
           d=$(mktemp -d)
-          cp /tmp/dual-e2e/*.log "$d/" 2>/dev/null || true
+          cp /tmp/dual-e2e/*.log /tmp/dual-e2e/*.tsv "$d/" 2>/dev/null || true
           mkdir -p "$d/shots" && cp /tmp/dual-e2e/shots/*.png "$d/shots/" 2>/dev/null || true
           cd "$d"
           git init -q -b main .
@@ -739,6 +743,7 @@ jobs:
           TIMINGS: ${{ needs.install.outputs.timings }}
           INSTALLED: ${{ needs.install.outputs.installed }}
           LOGIN_SHELL_MS: ${{ needs.install.outputs.login_shell_ms }}
+          STEPS: ${{ needs.install.outputs.steps }}
           ISO_BYTES: ${{ needs.build.outputs.iso_bytes }}
           COMPRESSION: ${{ needs.build.outputs.compression }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -746,6 +751,7 @@ jobs:
         run: |
           set -uo pipefail
           printf '%s\n' "$TIMINGS" >"$RUNNER_TEMP/timings.tsv"
+          printf '%s\n' "$STEPS" >"$RUNNER_TEMP/steps.tsv"
           # A summary that cannot be written is a warning, never a red check;
           # a measure over its budget (exit 3) is a red check (ADR 0037,
           # amendment of 2026-12-04).
@@ -755,6 +761,7 @@ jobs:
             python3 tests/ci/speed-summary.py --jobs "$RUNNER_TEMP/jobs.json" --runs "$RUNNER_TEMP/runs.json" \
               --run-id "$GITHUB_RUN_ID" --timings "$RUNNER_TEMP/timings.tsv" --iso-bytes "${ISO_BYTES:-0}" \
               --compression "$COMPRESSION" --installed-seconds "$INSTALLED" --login-shell-ms "$LOGIN_SHELL_MS" \
+              --steps "$RUNNER_TEMP/steps.tsv" \
               >"$RUNNER_TEMP/speed.md" 2>"$RUNNER_TEMP/over.txt"
             rc=$?
           fi

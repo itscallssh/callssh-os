@@ -10,7 +10,7 @@ has() { # has NAME LINE: the summary holds LINE exactly
     if grep -qxF -- "$2" <<<"$out"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL %s: no line %s\n' "$1" "$2"; fi
 }
 out=$(python3 "$ROOT/tests/ci/speed-summary.py" --jobs "$F/jobs.json" --runs "$F/runs.json" --run-id 2 \
-    --timings "$F/timings.tsv" --iso-bytes 2362232012 --compression fast --installed-seconds 121 --login-shell-ms 2840 \
+    --timings "$F/timings.tsv" --iso-bytes 2362232012 --compression fast --installed-seconds 121 --login-shell-ms 2840 --steps "$F/steps.tsv" \
     --now 2026-12-03T09:31:00Z) || { echo "FAIL speed-summary.py exited $?"; exit 1; }
 has "build job" "| Build the ISO | 8:00 | +0:00 | success |"
 has "install job" "| Install from the ISO and test the installed system (x86_64 UEFI VM) | 15:00 | +8:10 | success |"
@@ -27,6 +27,8 @@ has "login to shell" "Login to the shell's layers on boot 1: 2840 ms (logind's s
 has "other workflow" "| CI | 11:00 | success |"
 has "this run" "| ISO E2E | 23:50 | running (this summary) |"
 has "a running workflow" "| Limine | 23:55 | running |"
+has "a step" "| 7 | Install the base system | 59.6 |"
+has "steps together" "Steps together: 60.4 s."
 has "whole PR" "Whole pull request: **24:00** so far (still running)."
 out=$(python3 "$ROOT/tests/ci/speed-summary.py" --jobs "$F/jobs.json" --runs "$F/runs.json" --timings /nonexistent \
     --now 2026-12-03T09:31:00Z) || { echo "FAIL speed-summary.py without timings exited $?"; exit 1; }

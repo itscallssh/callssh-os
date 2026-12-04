@@ -184,6 +184,9 @@ fi
 python3 "$HERE/check_events.py" "$WORK/install-events.jsonl" ||
     die "the installer's events over virtio-serial are not the whole line of steps (ADR 0027)"
 say "PASS the installer's events over virtio-serial: every step in order, installed"
+# Where the install's time went (ADR 0039): each step from the events,
+# each command inside them from the installer's log; measured, never judged.
+python3 "$HERE/install_timeline.py" "$WORK/install-events.jsonl" "$WORK/install.log" "$WORK" || true
 # Nothing on the installer's screens past the card's right edge (x 1112 of
 # 1280 at 160 columns): text there was drawn by the console, not the
 # interface (a tool's tab, 2026-12-02). The last shot is the reboot.

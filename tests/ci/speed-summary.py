@@ -9,13 +9,15 @@ budget (below); any other failure is the summary's own.
   speed-summary.py --jobs JOBS.json --runs RUNS.json [--run-id ID]
                    [--timings TIMINGS.tsv] [--iso-bytes N]
                    [--compression NAME] [--installed-seconds N]
-                   [--login-shell-ms N] [--now ISO8601]
+                   [--login-shell-ms N] [--steps STEPS.tsv] [--now ISO8601]
 
 JOBS.json   GET /repos/O/R/actions/runs/ID/jobs (this run)
 RUNS.json   GET /repos/O/R/actions/runs?head_sha=SHA (every workflow run)
 TIMINGS.tsv tests/e2e/iso-x86_64.sh's VM seconds: NAME, SECONDS, ended|timeout;
             with it, the install and login measures are checked against
             their budgets
+STEPS.tsv   tests/e2e/install_timeline.py's seconds of each install step:
+            NUMBER, NAME, SECONDS (ADR 0039)
 N (login)   milliseconds from the login to the shell's layers on boot 1
             (tests/e2e/iso-guest.sh, E2E-TIME login-to-shell-layers)
 """
@@ -153,6 +155,30 @@ def timings_part(path, installed, login_ms=""):
     return out
 
 
+def steps_part(path):
+    """The install's steps, each with its seconds (ADR 0039)."""
+    rows = []
+    try:
+        with open(path) as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) != 3 or not parts[0].isdigit():
+                    continue
+                try:
+                    rows.append([parts[0], parts[1], f"{float(parts[2]):.1f}"])
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    if not rows:
+        return []
+    total = sum(float(r[2]) for r in rows)
+    out = ["### The install's steps (the installer's events, s)", ""]
+    out += table(["Step", "Name", "Seconds"], rows)
+    out += ["", f"Steps together: {total:.1f} s."]
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--jobs", required=True)
@@ -163,6 +189,7 @@ def main(argv=None):
     p.add_argument("--compression", default="")
     p.add_argument("--installed-seconds", default="")
     p.add_argument("--login-shell-ms", default="")
+    p.add_argument("--steps")
     p.add_argument("--now")
     a = p.parse_args(argv)
     now = when(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
@@ -185,6 +212,10 @@ def main(argv=None):
             budgets, over = budgets_part(a.installed_seconds, a.login_shell_ms)
             part += [""] + budgets
         out += part + [""]
+    if a.steps:
+        part = steps_part(a.steps)
+        if part:
+            out += part + [""]
     out += runs_part(runs, a.run_id, now)
     print("\n".join(out).rstrip() + "\n")
     for line in over:

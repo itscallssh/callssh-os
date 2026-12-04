@@ -329,6 +329,13 @@ if curl -fsS -m 5 -o /dev/null https://geo.mirror.pkgbuild.com/ 2>/dev/null; the
 else
     say "PASS the network is cut: the next install is offline"
 fi
+# What the install's speed rests on (ADR 0039), measured, never judged:
+# processors, memory, where the live root is read from and how its
+# squashfs decompresses.
+printf 'E2E-INFO cpus=%s mem_kib=%s copytoram=%s squashfs=[%s] kconfig=[%s]\n' "$(nproc)" \
+    "$(awk '/^MemTotal/ {print $2}' /proc/meminfo)" "$([[ -d /run/archiso/copytoram ]] && echo yes || echo no)" \
+    "$(findmnt -n -t squashfs -o SOURCE,OPTIONS | tr '\n' ' ')" \
+    "$(zgrep -h '^CONFIG_SQUASHFS_\(DECOMP\|CHOICE\|COMPILE\|MOUNT\|XZ\|ZSTD\)' /proc/config.gz 2>/dev/null | tr '\n' ' ')"
 # The console font (packaging/console-font): chosen for this screen and
 # loaded, so the installer's checks and spinner are drawn as themselves.
 systemctl start simurvan-console-font.service 2>/dev/null
@@ -418,6 +425,8 @@ if [[ $(cat /run/simurvan/released 2>/dev/null) != ok ]]; then
     e2e_finish
 fi
 secs=$(($(date +%s) - t0))
+# The finished run's timeline, for the run's per-step times (live-lib.sh).
+e2e_timeline
 # R ran the same plan again: the log holds both runs, the stopped one and
 # this one (gap 3).
 runs=$(grep -c '^\[ *[0-9]*s\] === install begins' /run/simurvan/install.log 2>/dev/null || true)

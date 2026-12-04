@@ -1,0 +1,61 @@
+# Hardware: what Simurvan does for it, and what is verified
+
+What a machine gets is decided by the hardware table
+(`system/usr/share/simurvan/config/hardware.toml`, ADR 0042), from the ids
+the kernel reads; `simurvan hardware plan` shows it for the machine you are
+on. The table is held to the snapshot's kernel (ADR 0044): every PCI id its
+graphics, NPU, Wi-Fi, Bluetooth, camera, sensor hub and Thunderbolt drivers
+bind is taken by a row or by a reasoned decision
+(`packaging/hardware-coverage/coverage.toml`), and the firmware those
+drivers load is installed.
+
+Three words, and nothing stronger is claimed anywhere:
+
+- **matched**: the table recognises the hardware by its id and installs
+  what its row says; tested on a recorded machine
+  (`tests/fixtures/hardware/`) written from real ids, not on the machine.
+- **kernel only**: the snapshot's kernel drives it and its firmware is in
+  the base set; nothing else is installed, and the coverage test checks
+  that the firmware is there.
+- **verified**: someone installed Simurvan on that hardware and its
+  hardware report (`/var/log/simurvan/hardware.txt`) and plan
+  (`/var/lib/simurvan/hardware-plan.json`) were read. **Nothing in this
+  table is verified yet**, apart from QEMU virtual machines (the ISO E2E).
+
+Snapshot 2026/11/29: linux 7.3.6.arch1-1, linux-firmware 20261124-1,
+nvidia-open 620.73.04.
+
+| Hardware | What Simurvan does | Status |
+|---|---|---|
+| QEMU/KVM virtual machine (virtio-gpu, standard VGA, QXL) | no GPU row; software drawing where needed (ADR 0036) | verified (ISO E2E) |
+| Intel Gen12+ graphics: Tiger Lake to Meteor Lake, Arrow Lake (i915); Lunar Lake, Battlemage, Panther Lake (xe) | `vulkan-intel`, `intel-media-driver`, `vpl-gpu-rt` | matched |
+| Intel Gen8 to Gen11 graphics (Broadwell to Ice Lake, Jasper Lake) | `vulkan-intel`, `intel-media-driver` | matched |
+| Intel Gen7 and older graphics | `libva-intel-driver` (and `vulkan-intel` on Gen7) | matched |
+| Intel GMA 500/600/3600 (PowerVR) | a note: no 3D driver exists | matched |
+| AMD graphics on amdgpu, RDNA 4 (RX 9070), Strix Point (890M) and Strix Halo (8060S) included | `vulkan-radeon`; VA-API is Mesa's | matched |
+| AMD graphics left to radeon | a note: no Vulkan | matched |
+| NVIDIA Turing and newer, Blackwell (RTX 50 desktop and laptop) included | `nvidia-open`, `nvidia-utils`, modesetting; `nvidia-prime` on hybrid laptops | matched |
+| NVIDIA Maxwell, Pascal, Volta | NVIDIA's 580 driver from `[simurvan-nonfree]` (ADR 0043) | matched |
+| NVIDIA Kepler and older | nouveau, a note | matched |
+| Intel NPU (Meteor Lake to Panther Lake) | kernel and firmware; a note naming `intel-npu-driver` | kernel only |
+| AMD NPU (XDNA: Phoenix to Strix) | kernel and firmware; a note naming `xrt-plugin-amdxdna` | kernel only |
+| Intel IPU3/IPU6 cameras (Skylake to Arrow Lake) | `libcamera`, `pipewire-libcamera` (software ISP on IPU6) | matched; picture quality below Windows |
+| Intel IPU7 cameras (Lunar Lake, Panther Lake) | `libcamera`, `pipewire-libcamera`; the kernel driver is in staging | matched; may not work |
+| Intel ISH, AMD SFH sensor hubs | `iio-sensor-proxy`; the desktop does not rotate or dim from it yet | matched |
+| Thunderbolt 3 to 5, USB4 (any maker) | `bolt` (`boltctl`) | matched |
+| Wi-Fi 7: Intel BE200/BE201, MediaTek MT7925, Qualcomm WCN7850, Realtek RTL8922AE; every other Wi-Fi driver of the kernel | firmware in the base set | kernel only |
+| Marvell Wi-Fi (88W8897 in the Surface Pro 4 to 7, 88W8997, mwl8k cards) | `linux-firmware-marvell` | matched |
+| Bluetooth (Intel on PCIe and USB, MediaTek, Realtek) | firmware in the base set, `bluez` | kernel only |
+| AMD Zen 5 CPUs | `amd-ucode`; `amd-pstate` (EPP) is the kernel's default, `power-profiles-daemon` is in the base set | matched |
+| Intel CPUs (family 6) | `intel-ucode`; `thermald` on laptops | matched |
+| Framework, ASUS ROG/TUF | `framework-system`, `asusctl` | matched |
+| Microsoft Surface touch and pen, Apple T2 Macs | a note: not supported yet | matched |
+| Fingerprint readers | not handled yet (needs PAM in the login screen, `sudo` and the lock screen) | not supported |
+| Intel low-power mode daemon (`intel-lpmd`) | not installed: off by default in its own configuration | not supported |
+| Snapdragon X laptops | aarch64 kernel; not covered by the coverage data | not supported |
+| Data-centre accelerators (Instinct, Gaudi, Cloud AI 100, Crescent Island) | nothing | not supported |
+
+A machine that is not right: `/run/simurvan/hardware.txt` on the live ISO
+and the ids under `/sys/bus/pci/devices` are what a bug report sends; a
+recording replaces the written-from-ids fixture and turns *matched* into
+*verified*.

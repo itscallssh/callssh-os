@@ -133,6 +133,37 @@ check "a database that catches up is copied on a later try" env MIRROR_TRIES=5 M
 wait "$mover"
 check "now the same bytes, again" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | cmp -s - '$src/simurvan.db'"
 
+# A database missing for a moment (publish-github.sh deletes the old asset
+# before it uploads the new one): tried again, copied once it is back.
+make_channel tool-1.6-1
+# Gone for longer than curl's own retries (1 + 2 + 4 s), as on GitHub.
+mv "$src/simurvan.files" "$work/held.files"
+( sleep 10; mv "$work/held.files" "$src/simurvan.files" ) &
+mover=$!
+out=$(MIRROR_TRIES=10 MIRROR_WAIT=2 bash "$ROOT/packaging/mirror-sync.sh" testing 2>&1)
+rc=$?
+wait "$mover"
+check "a database missing mid-publish is tried again" grep -q 'simurvan.files (not served' <<<"$out"
+check "and copied once it is back" test "$rc" -eq 0
+check "with the whole channel" grep -q 'mirror in step (1 packages)' <<<"$out"
+# One that stays missing still ends the run, after its tries.
+make_channel tool-1.7-1
+rm "$src/simurvan.db.sig"
+check "a database that never comes is refused" fails env MIRROR_TRIES=2 MIRROR_WAIT=0 bash "$ROOT/packaging/mirror-sync.sh" testing
+check "and the mirror keeps the last good channel" bash -c "curl -fsS http://127.0.0.1:$port/o/r/releases/download/testing/simurvan.db | tar -xzO --wildcards '*/desc' | grep -qx 'tool-1.6-1-x86_64.pkg.tar.zst'"
+
+# No cmp on PATH (archlinux:latest ships without diffutils, Promote run
+# 47266827471): the copy and its final comparison still work.
+make_channel tool-1.8-1
+mkdir -p "$work/nocmp"
+printf '#!/bin/sh\necho "cmp: command not found" >&2\nexit 127\n' >"$work/nocmp/cmp"
+chmod +x "$work/nocmp/cmp"
+out=$(PATH="$work/nocmp:$PATH" bash "$ROOT/packaging/mirror-sync.sh" testing 2>&1)
+check "a host without cmp copies the channel" grep -q 'mirror in step (1 packages)' <<<"$out"
+check "and never calls cmp" fails grep -q 'cmp: command not found' <<<"$out"
+out=$(PATH="$work/nocmp:$PATH" bash "$ROOT/packaging/mirror-sync.sh" testing 2>&1)
+check "and a second run there uploads nothing" fails grep -q uploaded <<<"$out"
+
 check "channels the mirror does not carry are refused" fails sync candidates
 check "a missing token is refused" fails env -u MIRROR_TOKEN bash "$ROOT/packaging/mirror-sync.sh" testing
 

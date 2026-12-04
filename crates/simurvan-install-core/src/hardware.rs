@@ -539,7 +539,7 @@ pub fn report(root: &Path, x: &Extra) -> Report {
             (0x10de, _) => (
                 Level::Note,
                 format!("{name}: no supported NVIDIA driver yet"),
-                "the desktop may not start (NVIDIA support comes later, ADR 0005)".into(),
+                "the desktop may not start: the installer does not install NVIDIA's driver yet (ADR 0042)".into(),
             ),
             (0x1af4, Some(d)) => (
                 Level::Ok,
@@ -576,7 +576,7 @@ pub fn report(root: &Path, x: &Extra) -> Report {
             Level::Note,
             "gpu compute",
             format!("CUDA possible on {}", label.of(g.vendor, g.device)),
-            "not installed: CUDA needs NVIDIA's own driver, which Simurvan does not ship yet (ADR 0005)",
+            "not installed: CUDA needs NVIDIA's own driver, which the installer does not install yet (ADR 0042)",
         );
     } else if let Some(g) = gpus
         .iter()
@@ -809,128 +809,11 @@ pub fn current<E: Exec>(m: &Machine<E>) -> Option<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::PathBuf;
 
-    /// A machine from a fixture in `tests/fixtures/hardware/`: lines of
-    ///
-    /// ```text
-    /// efi | efi secureboot=0|1 | bios
-    /// efivar <name>
-    /// mem <KiB>
-    /// pci <slot> <class> <vendor>:<device> <driver|->
-    /// usb <id> <class>/<sub>/<proto> <vendor>:<product> <driver|->
-    /// net <iface> <wireless|wired> <pci slot|usb id>
-    /// hci <name>
-    /// kernel <a kernel log line>
-    /// disk <path> passed|failing|silent
-    /// ```
-    fn pair(s: &str) -> Result<(&str, &str), String> {
-        s.split_once(':').ok_or_else(|| format!("not a:b: {s}"))
-    }
-
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "short names for the sysfs files a line writes"
-    )]
+    /// The machine of a fixture (format: [`crate::fake::machine`]), with
+    /// the few lines of `pci.ids` the tests name devices by.
     fn build(root: &Path, fixture: &str) -> Result<Extra, String> {
-        let e = |w: &str, err: std::io::Error| format!("{w}: {err}");
-        let mk = |p: &str| -> Result<PathBuf, String> {
-            let p = root.join(p);
-            fs::create_dir_all(&p).map_err(|x| e("mkdir", x))?;
-            Ok(p)
-        };
-        let put = |p: PathBuf, v: &[u8]| fs::write(&p, v).map_err(|x| e("write", x));
-        let link = |dir: &Path, name: &str, to: &str| {
-            std::os::unix::fs::symlink(to, dir.join(name)).map_err(|x| e("symlink", x))
-        };
-        let mut x = Extra::default();
-        for l in fixture.lines().map(str::trim) {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            match f.as_slice() {
-                ["bios"] | [] | ["#", ..] => {}
-                ["efi", rest @ ..] => {
-                    let vars = mk("sys/firmware/efi/efivars")?;
-                    if let Some(v) = rest.first().and_then(|s| s.strip_prefix("secureboot=")) {
-                        let b: u8 = v.parse().map_err(|_| format!("secureboot={v}"))?;
-                        put(
-                            vars.join("SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"),
-                            &[6, 0, 0, 0, b],
-                        )?;
-                    }
-                }
-                ["efivar", name] => {
-                    let vars = mk("sys/firmware/efi/efivars")?;
-                    put(
-                        vars.join(format!("{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c")),
-                        &[7, 0, 0, 0],
-                    )?;
-                }
-                ["mem", k] => {
-                    mk("proc")?;
-                    put(
-                        root.join("proc/meminfo"),
-                        format!("MemTotal: {k} kB\n").as_bytes(),
-                    )?;
-                }
-                ["pci", slot, class, ids, drv] => {
-                    let d = mk(&format!("sys/bus/pci/devices/{slot}"))?;
-                    let (v, p) = pair(ids)?;
-                    put(d.join("class"), format!("0x{class}00\n").as_bytes())?;
-                    put(d.join("vendor"), format!("0x{v}\n").as_bytes())?;
-                    put(d.join("device"), format!("0x{p}\n").as_bytes())?;
-                    if *drv != "-" {
-                        link(&d, "driver", &format!("../../../bus/pci/drivers/{drv}"))?;
-                    }
-                }
-                ["usb", id, cls, ids, drv] => {
-                    let (dev, _) = pair(id)?;
-                    let p = mk(&format!("sys/bus/usb/devices/{dev}"))?;
-                    let (v, pr) = pair(ids)?;
-                    put(p.join("idVendor"), v.as_bytes())?;
-                    put(p.join("idProduct"), pr.as_bytes())?;
-                    let i = mk(&format!("sys/bus/usb/devices/{id}"))?;
-                    let c: Vec<&str> = cls.split('/').collect();
-                    let [cl, sub, pro] = c.as_slice() else {
-                        return Err(format!("not class/sub/proto: {cls}"));
-                    };
-                    put(i.join("bInterfaceClass"), cl.as_bytes())?;
-                    put(i.join("bInterfaceSubClass"), sub.as_bytes())?;
-                    put(i.join("bInterfaceProtocol"), pro.as_bytes())?;
-                    if *drv != "-" {
-                        link(&i, "driver", &format!("../../../../bus/usb/drivers/{drv}"))?;
-                    }
-                }
-                ["net", iface, kind, at] => {
-                    let n = mk(&format!("sys/class/net/{iface}"))?;
-                    if *kind == "wireless" {
-                        mk(&format!("sys/class/net/{iface}/wireless"))?;
-                    }
-                    let base = if at.matches(':').count() == 2 {
-                        "pci/devices"
-                    } else {
-                        "usb/devices"
-                    };
-                    link(&n, "device", &format!("../../../bus/{base}/{at}"))?;
-                }
-                ["hci", name] => {
-                    mk(&format!("sys/class/bluetooth/{name}"))?;
-                }
-                ["kernel", ..] => {
-                    x.kernel_log.push_str(l.trim_start_matches("kernel").trim());
-                    x.kernel_log.push('\n');
-                }
-                ["disk", path, state] => {
-                    let j = match *state {
-                        "passed" => r#"{"smart_status":{"passed":true}}"#,
-                        "failing" => r#"{"smart_status":{"passed":false}}"#,
-                        _ => r#"{"smartctl":{"exit_status":4}}"#,
-                    };
-                    x.disks.push(((*path).to_owned(), j.to_owned()));
-                }
-                _ => return Err(format!("fixture line not understood: {l}")),
-            }
-        }
+        let mut x = crate::fake::machine(root, fixture)?;
         x.pci_ids = PCI_IDS.to_owned();
         Ok(x)
     }
@@ -957,12 +840,7 @@ C 00  Unclassified device
 ";
 
     fn fixture(name: &str) -> String {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/hardware")
-            .join(name);
-        let text = fs::read_to_string(&p).unwrap_or_default();
-        assert!(!text.is_empty(), "{} is missing", p.display());
-        text
+        crate::fake::fixture(name)
     }
 
     fn line(r: &Report, what: &str) -> Item {

@@ -12,6 +12,9 @@
 //! * [`plan`]: everything that will happen, in words, and the only way to a
 //!   [`plan::Confirmed`] plan: typing the disk's path back.
 //! * [`rescue`]: repair an installed Simurvan from the ISO (ADR 0027 D).
+//! * [`hardware_plan`]: what this machine's hardware needs (packages,
+//!   kernel arguments, module options, services), from a table of data
+//!   matched against `/sys` and `/proc` (ADR 0042).
 //! * [`regions`]: time zones by country and console keymaps, as lists
 //!   with search (ADR 0024).
 //! * [`image`]: the system image on the ISO, checked and unpacked instead
@@ -29,6 +32,7 @@ pub mod disks;
 pub mod events;
 pub mod firmware;
 pub mod hardware;
+pub mod hardware_plan;
 pub mod image;
 pub mod medium;
 pub mod plan;

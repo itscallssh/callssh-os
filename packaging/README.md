@@ -14,6 +14,7 @@
 | `packaging/nvidia-580xx-utils/PKGBUILD`, `packaging/nvidia-580xx/PKGBUILD` | NVIDIA's 580 legacy driver for Maxwell, Pascal and Volta (ADR 0042 H2b): its user space, and its kernel modules built for the snapshot's exact `linux` (`_linux`, followed by `move-snapshot.sh`); x86_64; `tests/nvidia_580xx_test.sh` checks them. Not free software: published to `[simurvan-nonfree]` only (ADR 0043), never to `[simurvan]` |
 | `packaging/nonfree.sh plan CHANNEL` / `verify PACKAGE...` | `[simurvan-nonfree]` (ADR 0043): whether the Packages workflow's `nonfree` job builds (refused when the recipe's `linux` is not the snapshot's), and the check that what it built is the whole set for the snapshot's `linux` before it is published; `tests/nonfree_test.sh` |
 | `packaging/build-aarch64.sh WORK OUT [--quickshell]` | builds the same packages for aarch64 inside an Arch root made only from the pinned copy (ADR 0018); used by the aarch64 Packages workflow |
+| `packaging/hardware-coverage.sh [OUT]` | the hardware coverage data (ADR 0044): the snapshot's `linux` and firmware read from the archive into `hardware-coverage/linux.tsv` (PCI ids and firmware packages of the drivers in `hardware-coverage/scope.conf`, NVIDIA's README ids); `hardware-coverage/coverage.toml` decides each driver; the Move snapshot workflow runs it; `tests/hardware_coverage_test.sh` and the `hardware_coverage` unit tests check it |
 | `tests/package_test.sh` | builds, installs, checks and removes the package (CI, Arch container) |
 
 Installed paths (ADR 0028): everything Simurvan owns is under

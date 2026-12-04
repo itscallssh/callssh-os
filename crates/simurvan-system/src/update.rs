@@ -1621,6 +1621,138 @@ mod tests {
         assert_eq!(phase(r), "finished");
     }
 
+    /// The record of a row left for later (ADR 0045) or found at boot
+    /// (ADR 0046): thermald, its service and a module line.
+    fn thermald_later(r: &Path) {
+        write(
+            r,
+            "var/lib/simurvan/hardware-plan.json",
+            r#"{"format":4,"rows":[{"row":"intel-thermald","reason":"r","status":"pending","later":true,"packages":["thermald"],"nonfree":[],"cmdline":[],"modprobe":["options x y=1"],"services":["thermald.service"]}]}"#,
+        );
+    }
+
+    /// What pacman does installing thermald.
+    fn install_thermald(r: PathBuf) -> impl Fn() {
+        move || {
+            crate::pkgfiles::tests::add_pkg(
+                &r,
+                "thermald",
+                "2.5-1",
+                &["usr/lib/systemd/system/thermald.service"],
+            );
+            write(
+                &r,
+                "usr/lib/systemd/system/thermald.service",
+                "[Service]\nExecStart=/x\n[Install]\nWantedBy=multi-user.target\n",
+            );
+        }
+    }
+
+    fn enable_thermald(r: PathBuf) -> impl Fn() {
+        move || {
+            let w = r.join("etc/systemd/system/multi-user.target.wants");
+            let _ = std::fs::create_dir_all(&w);
+            let _ = std::os::unix::fs::symlink(
+                "/usr/lib/systemd/system/thermald.service",
+                w.join("thermald.service"),
+            );
+        }
+    }
+
+    /// The calls of `simurvan update --add thermald` up to pacman.
+    fn add_thermald(pre: u32) -> Script {
+        healthy(
+            Script::default()
+                .out(DF, "Avail\n53687091200\n")
+                .out(SYNC, "")
+                .code("pacman -Qqu", 1),
+            &[],
+        )
+        .out(PRE, &format!("{pre}\n"))
+    }
+
+    const ADD_THERMALD: &str = "env SNAP_PAC_SKIP=y pacman -S --needed thermald --noconfirm";
+
+    #[test]
+    fn a_later_rows_service_and_module_lines_come_with_its_packages_in_the_pair() {
+        // simurvan-hardware-later's update: the row's package, then its
+        // service enabled and its module lines written with the initramfs
+        // built again, all before the post snapshot and the health check.
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        thermald_later(r);
+        let s = healthy(
+            add_thermald(60)
+                .effect(ADD_THERMALD, install_thermald(r.to_owned()), Reply::Code(0))
+                .out("mkinitcpio -P", "")
+                .effect(
+                    "systemctl enable --quiet thermald.service",
+                    enable_thermald(r.to_owned()),
+                    Reply::Out(String::new()),
+                )
+                .out(&post(60), "61\n")
+                .out(
+                    "snapper --no-dbus -c root status 60..61",
+                    "+..... /usr/bin/thermald\n",
+                ),
+            &[],
+        )
+        .out(PRUNE[0], "")
+        .out(PRUNE[1], "");
+        let m = machine(r, s);
+        let got = run(
+            &m,
+            &Options {
+                add: vec!["thermald".into()],
+                ..opts()
+            },
+        );
+        assert!(
+            matches!(&got, Ok(Outcome::Updated { pre: 60, post: 61, state, .. })
+                if state.len() == 2 && state[0].starts_with("modprobe:") && state[1].starts_with("services:")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert!(
+            read(&r.join("etc/modprobe.d/simurvan-hardware.conf"))
+                .ends_with("\n# intel-thermald: r\noptions x y=1\n")
+        );
+        assert_eq!(phase(r), "finished");
+    }
+
+    #[test]
+    fn a_later_row_whose_initramfs_cannot_be_built_is_undone_whole() {
+        let Some(t) = setup() else { return };
+        let r = t.path();
+        thermald_later(r);
+        let cp = snap_dbs(r, 70, Some(71));
+        let s = healthy(
+            add_thermald(70)
+                .effect(ADD_THERMALD, install_thermald(r.to_owned()), Reply::Code(0))
+                .fail("mkinitcpio -P", "==> ERROR: no room")
+                .out(&post(70), "71\n")
+                .out("snapper --no-dbus -c root status 70..71", "")
+                .out("snapper --no-dbus -c root undochange 70..71", "")
+                .out(&cp, ""),
+            &[],
+        );
+        let m = machine(r, s);
+        let got = run(
+            &m,
+            &Options {
+                add: vec!["thermald".into()],
+                ..opts()
+            },
+        );
+        assert!(
+            matches!(&got, Ok(Outcome::Undone { pre: 70, post: Some(71), reasons })
+                if reasons.len() == 1 && reasons[0].contains("machine's state") && reasons[0].contains("mkinitcpio")),
+            "{got:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(phase(r), "finished");
+    }
+
     #[test]
     fn added_packages_are_refused_while_an_installed_one_is_behind() {
         // Installing beside an outdated package is a partial upgrade: refused

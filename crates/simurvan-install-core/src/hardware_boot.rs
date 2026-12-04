@@ -221,21 +221,7 @@ pub fn merge(record: &mut serde_json::Value, found: &Found, now: u64) -> Result<
 /// The names in pacman's local database under `root` (`%NAME%` of each
 /// `desc`).
 pub fn installed(root: &Path) -> BTreeSet<String> {
-    let Ok(dirs) = std::fs::read_dir(root.join("var/lib/pacman/local")) else {
-        return BTreeSet::new();
-    };
-    dirs.flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("desc")).ok())
-        .filter_map(|d| {
-            let mut l = d.lines();
-            while let Some(x) = l.next() {
-                if x == "%NAME%" {
-                    return l.next().map(|n| n.trim().to_owned());
-                }
-            }
-            None
-        })
-        .collect()
+    simurvan_system::hardware_rows::installed_names(root)
 }
 
 #[cfg(test)]

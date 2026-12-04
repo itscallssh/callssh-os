@@ -124,11 +124,26 @@ the one thing to do.
   so the ISO E2E proves only that the boot check changes nothing there.
   A hardware report from a real machine with a GPU added after the install
   is needed before any of it is called verified (docs/HARDWARE.md).
-- **A row's services and module lines.** The later path installs packages
-  and writes kernel arguments; a row found at boot that also enables a
-  service (`thermald`) or writes module options gets its packages but not
-  those yet, as with the rows ADR 0045 leaves for later. A follow-up gives
-  `hardware-later` the rest of the row.
+- **A row's services and module lines** (resolved, no new decision:
+  ADR 0045's later path as ADR 0029 builds a fact). The later path
+  installed packages and wrote kernel arguments only; a row found at boot,
+  or left for later by the install, that also enables a service
+  (`thermald`) or writes module lines got its packages but not those. Now
+  the update `simurvan-hardware-later` runs brings the rest of the row
+  with its packages, inside the same snapshot pair, health check and undo:
+  two more state facts, `modprobe` (`/etc/modprobe.d/simurvan-hardware.conf`
+  written from every row in effect, in the text the install writes, then
+  `mkinitcpio -P` so the initramfs carries it, as the install builds it
+  after the file) and `services` (the later rows' services, only units the
+  system has, as the install enables them; a unit the admin masked is
+  kept). The install and the later path read a row through one module,
+  `simurvan_system::hardware_rows`, and a unit test holds the two to the
+  same result for every row of the table. A row with no packages at all
+  (none in the table yet) found at boot gets its kernel arguments, module
+  lines and services at the next `simurvan update`, since
+  `simurvan-hardware-later` only starts an update for packages; and no
+  virtual machine fires a row, so the ISO E2E does not exercise these
+  facts (a hardware report is needed, as above).
 - **A renamed row looks new.** A table that renames a row makes its id new
   on machines installed before; its packages are already installed, so
   nothing is installed and nothing is said, but the record grows by a row.

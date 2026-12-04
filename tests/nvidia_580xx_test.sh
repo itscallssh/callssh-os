@@ -12,7 +12,7 @@
 #   license (pacman and the .ko files are stand-ins here);
 # - nvidia-580xx-utils carries NVIDIA's license, blacklists nouveau, keeps
 #   video memory over suspend and enables NVIDIA's sleep services, and does
-#   not offer itself as opengl-driver or vulkan-driver ([simurvan] is read
+#   not offer itself as opengl-driver or vulkan-driver ([simurvan-nonfree] is read
 #   before Arch's repositories).
 #
 # With NVIDIA_RUN=/path/to/NVIDIA-Linux-x86_64-<ver>.run (the real file,

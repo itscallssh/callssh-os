@@ -22,7 +22,9 @@
 # nvidia-580xx-utils, and nvidia-580xx, the kernel modules for the
 # linux-headers installed here, which must be the snapshot's linux that
 # packaging/nvidia-580xx/PKGBUILD names (its build refuses any other).
-# Both read the same NVIDIA .run, downloaded once (SRCDEST).
+# Both read the same NVIDIA .run, downloaded once (SRCDEST). They are not
+# free software: they are published to [simurvan-nonfree] only (ADR 0043,
+# the Packages workflow's nonfree job), never with the packages above.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit

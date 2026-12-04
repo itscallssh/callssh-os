@@ -184,6 +184,11 @@ repo_installed() {
         pass "pacman trusts the repository key $REPO_KEY_FPR" || fail "repository key not trusted"
     first=$(awk '/^[[:space:]]*\[[^]]+\][[:space:]]*$/ && !/^[[:space:]]*\[options\]/ { gsub(/[][[:space:]]/, ""); print; exit }' /etc/pacman.conf)
     [[ $first == "$REPO_NAME" ]] && pass "[$REPO_NAME] is the first repository in pacman.conf" || fail "repository order" "first is [$first]"
+    # ADR 0043: [simurvan-nonfree] only on a machine with one of its
+    # packages; this VM (virtio GPU) has none.
+    ! grep -qE '^[[:space:]]*\[simurvan-nonfree\]' /etc/pacman.conf && ! pacman -Qq nvidia-580xx >/dev/null 2>&1 && ! pacman -Qq nvidia-580xx-utils >/dev/null 2>&1 &&
+        pass "no [simurvan-nonfree] in pacman.conf, and none of its packages, on a machine that needs none" ||
+        fail "[simurvan-nonfree] on a machine without NVIDIA" "$(grep -n nonfree /etc/pacman.conf 2>&1)"
     # ADR 0012: Arch's repositories read the dated snapshot the
     # simurvan-snapshot package names, and the installed system is exactly
     # that snapshot (nothing in it is newer than what is installed).
@@ -870,8 +875,9 @@ stage1() {
     # ADR 0042 H2a: the hardware plan's record went with it; this VM (virtio
     # GPU, a hypervisor CPU) gets no GPU driver, no microcode row, no
     # kernel argument and no module file, and nothing fell back.
-    jq -e '.format == 2 and .source == "image"
+    jq -e '.format == 3 and .source == "image"
         and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode"))] | length) == 0
+        and (.plan.nonfree | length) == 0 and (.nonfree | length) == 0 and .nonfree_repo == null
         and (.added | length) == 0 and (.cmdline | length) == 0
         and (.fallback | length) == 0
         and (.kernel_cmdline | type) == "string"' /var/lib/simurvan/hardware-plan.json >/dev/null 2>&1 &&

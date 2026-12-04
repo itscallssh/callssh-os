@@ -11,6 +11,11 @@ name: Promote
 #   changes on main.
 # - mirror: copy every channel to the Codeberg mirror (ADR 0020), daily and
 #   after a reconcile, so a missed copy heals within a day.
+#
+# [simurvan-nonfree] (ADR 0043) is not promoted: a cut reads testing's
+# [simurvan] database, which never names a nonfree package, there is no
+# stable-nonfree release yet (publish-github.sh refuses it), and the mirror
+# job never copies a -nonfree channel (mirror-sync.sh refuses them).
 on:
   schedule:
     - cron: "17 3 * * *"   # reconcile daily; cut on Mondays

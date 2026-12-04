@@ -409,7 +409,9 @@ fn download<E: Exec>(m: &Machine<E>, add: &[String]) -> Result<(), Error> {
         return Err(Error::Failed {
             program: PACMAN_FETCH.into(),
             code: Some(code),
-            stderr: "the packages could not be downloaded, from the package caches nor from the archive. Nothing was changed".into(),
+            // pacman-fetch says which above: a refused transaction is also
+            // how a kernel waits for its NVIDIA modules (ADR 0043).
+            stderr: "the packages could not be downloaded, from the package caches nor from the archive, or pacman refused the transaction (its reason is above; a new linux waits this way for NVIDIA's modules from [simurvan-nonfree]). Nothing was changed".into(),
         });
     }
     Ok(())
@@ -2027,6 +2029,12 @@ mod tests {
         let e = run(&m, &opts());
         assert!(
             matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("Nothing was changed")),
+            "{e:?}"
+        );
+        // A kernel held by NVIDIA's modules (ADR 0043) stops here too, with
+        // pacman's reason: the message does not claim a download failed.
+        assert!(
+            matches!(&e, Err(Error::Failed { stderr, .. }) if stderr.contains("or pacman refused the transaction") && stderr.contains("[simurvan-nonfree]")),
             "{e:?}"
         );
         assert!(m.exec.done(), "{:?}", m.exec.seen());

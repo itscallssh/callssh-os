@@ -12,6 +12,12 @@
 # database never names a missing file), and last the mirror's database must
 # be the same bytes as GitHub's. GitHub is only read.
 #
+# Only free software is copied (ADR 0043: Codeberg's terms, section 2(1)):
+# a -nonfree channel ([simurvan-nonfree], GitHub only) is refused before
+# anything is read, and a channel whose signed database names a package of
+# NONFREE_PACKAGES, or one with a LicenseRef-* license, is refused before
+# anything is uploaded.
+#
 # SYNC_API, SYNC_REPO, MIRROR_SOURCE_URL, MIRROR_DOWNLOAD_URL and
 # MIRROR_KEYFILE point it at stand-ins (tests/mirror_sync_test.sh).
 
@@ -25,6 +31,10 @@ die() { printf 'mirror-sync: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
 (($#)) || die "usage: mirror-sync.sh CHANNEL..."
+for c in "$@"; do
+    [[ $c != *"${NONFREE_SUFFIX:--nonfree}"* && $c != *nonfree* ]] ||
+        die "$c: [${NONFREE_NAME:-simurvan-nonfree}] is never copied to a mirror: it is not free software, and GitHub is its only host (ADR 0043)"
+done
 [[ -n ${MIRROR_TOKEN:-} ]] || die "MIRROR_TOKEN is not set"
 for t in curl jq gpg sha256sum tar; do command -v "$t" >/dev/null || die "$t is missing"; done
 SRC=${MIRROR_SOURCE_URL:-$REPO_URL}
@@ -107,6 +117,14 @@ sync_channel() {
     done < <(mkdir -p "$d/db" && tar -xzf "$d/$REPO_NAME.db" -C "$d/db" && find "$d/db" -name desc -print0 | sort -z)
     awk -F'\t' 'NF != 3 || $1 == "" || $2 !~ /^[0-9a-f]{64}$/ || $3 !~ /^[0-9]+$/ { exit 1 }' "$d/pkgs.tsv" ||
         die "$ch: a package in the database lacks its file name, SHA-256 or size"
+    # Free software only (ADR 0043): nothing is uploaded for a channel that
+    # names a package of [simurvan-nonfree], however it got there.
+    local bad
+    bad=$(find "$d/db" -name desc -exec awk -v nf=" ${NONFREE_PACKAGES:-} " '
+        /^%NAME%$/ { getline; n = $0; if (index(nf, " " n " ")) print n " (one of NONFREE_PACKAGES)" }
+        /^%LICENSE%$/ { while ((getline l) > 0 && l != "") if (l ~ /^LicenseRef-/) print n " (license " l ")" }
+    ' {} + | sort -u | tr '\n' ' ')
+    [[ -z $bad ]] || die "$ch: refusing to copy a channel with software that is not free: $bad(ADR 0043)"
 
     rel=$(fj GET "$API/releases/tags/$ch" 2>/dev/null || true)
     if [[ -z $rel ]]; then

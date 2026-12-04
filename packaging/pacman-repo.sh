@@ -4,6 +4,8 @@
 #
 #   bash packaging/pacman-repo.sh [--channel C] PACMAN_CONF   add or update it
 #   bash packaging/pacman-repo.sh [--channel C] --print       print the block only
+#   bash packaging/pacman-repo.sh [--channel C] --print-nonfree
+#                                       print the [simurvan-nonfree] section only
 #
 # The section lives between "# BEGIN simurvan repository" and "# END simurvan
 # repository" lines and is rewritten whenever it differs from repo.conf
@@ -35,6 +37,18 @@
 # Without both server lists nothing changes and the run fails, saying why.
 # On every other architecture the output is what it always was
 # (tests/iso_test.sh compares it with tests/fixtures/pacman-repo).
+#
+# [simurvan-nonfree] (ADR 0043), x86_64 only: inside the same block, after
+# [simurvan], when and only when a package of NONFREE_PACKAGES (repo.conf)
+# is installed on the system the file belongs to (its pacman database,
+# <root>/var/lib/pacman/local; SIMURVAN_PACMAN_LOCAL for tests). So the
+# installer gets it exactly when it installed NVIDIA's 580 driver, every
+# later run keeps it while the driver is there, and it goes with the last
+# such package. It is served from REPO_URL alone, the release
+# <channel>-nonfree: never from a mirror (Codeberg takes free software
+# only). For a channel it is not published for (NONFREE_CHANNELS), the
+# file is left unchanged and the run fails, saying why: a section naming a
+# release that does not exist would stop every `pacman -Sy`.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -53,8 +67,11 @@ if [[ -f $LOCAL_CONF ]]; then
     source "$LOCAL_CONF"
 fi
 die() { printf 'pacman-repo: %s\n' "$*" >&2; exit 1; }
+NONFREE_NAME=${NONFREE_NAME:-simurvan-nonfree}
+NONFREE_SUFFIX=${NONFREE_SUFFIX:--nonfree}
 
 [[ $REPO_NAME =~ ^[a-z0-9_-]+$ ]] || die "bad REPO_NAME in repo.conf: $REPO_NAME"
+[[ $NONFREE_NAME =~ ^[a-z0-9_-]+$ && $NONFREE_NAME != "$REPO_NAME" ]] || die "bad NONFREE_NAME in repo.conf: $NONFREE_NAME"
 CHANNEL=$REPO_CHANNEL
 if [[ ${1:-} == --channel ]]; then
     CHANNEL=${2:-}
@@ -103,9 +120,38 @@ section() { # section ARCH
     printf '%s\n\n' "$END_MARK"
 }
 
+# [simurvan-nonfree] (ADR 0043): REPO_URL only, the channel's -nonfree
+# release, for a channel it is published for.
+nonfree_published() { [[ " ${NONFREE_CHANNELS:-} " == *" $CHANNEL "* ]]; }
+nonfree_section() {
+    printf '\n[%s]\n' "$NONFREE_NAME"
+    printf 'SigLevel = Required DatabaseRequired\n'
+    printf 'Server = %s/%s%s\n' "$REPO_URL" "$CHANNEL" "$NONFREE_SUFFIX"
+}
+# The first package of NONFREE_PACKAGES installed in the pacman database
+# LOCAL_DB (a package's entry is NAME-VERSION-REL/desc), or nothing.
+nonfree_installed() {
+    local x d
+    for x in ${NONFREE_PACKAGES:-}; do
+        for d in "$LOCAL_DB/$x"-*/desc; do
+            [[ -f $d ]] || continue
+            if [[ $(awk '/^%NAME%$/ { getline; print; exit }' "$d") == "$x" ]]; then
+                printf '%s' "$x"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
 case ${1:-} in
     --print) section "$(target_arch)"; exit 0 ;;
-    '' | -*) die "usage: bash pacman-repo.sh [--channel C] PACMAN_CONF | --print" ;;
+    --print-nonfree)
+        [[ $(target_arch) == x86_64 ]] || die "[$NONFREE_NAME] is x86_64 only"
+        nonfree_published || die "[$NONFREE_NAME] is not published for the $CHANNEL channel (NONFREE_CHANNELS: ${NONFREE_CHANNELS:-none})"
+        nonfree_section | sed 1d
+        exit 0 ;;
+    '' | -*) die "usage: bash pacman-repo.sh [--channel C] PACMAN_CONF | --print | --print-nonfree" ;;
 esac
 CONF=$1
 [[ -f $CONF ]] || die "$CONF does not exist"
@@ -122,6 +168,12 @@ ARCHIVE_PATH=/etc/pacman.d/simurvan-archive
 root=''
 case $CONF in */etc/pacman.conf) root=${CONF%/etc/pacman.conf} ;; esac
 ARCHIVE_FILE=${SIMURVAN_ARCHIVE_FILE:-$root$ARCHIVE_PATH}
+LOCAL_DB=${SIMURVAN_PACMAN_LOCAL:-$root/var/lib/pacman/local}
+nonfree=''
+if [[ $ARCH == x86_64 ]] && nonfree=$(nonfree_installed); then
+    nonfree_published ||
+        die "$nonfree is installed, but [$NONFREE_NAME] is not published for the $CHANNEL channel (ADR 0043; NONFREE_CHANNELS: ${NONFREE_CHANNELS:-none}): its updates would stop, so $CONF is unchanged. Stay on a channel that has it, or remove $nonfree first"
+fi
 use_archive=0
 if [[ $ARCH != aarch64 ]] && [[ -f $ARCHIVE_FILE ]] && grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$ARCHIVE_FILE"; then
     use_archive=1
@@ -134,6 +186,7 @@ if [[ $ARCH == aarch64 ]]; then
     done
 fi
 
+nonfree_from() { [[ -z $nonfree ]] || printf ', and [%s] for %s' "$NONFREE_NAME" "$nonfree"; }
 base_from() {
     if [[ $ARCH == aarch64 ]]; then echo "aarch64: the base from [$REPO_NAME-core] and [$REPO_NAME-extra] only"
     elif [[ $use_archive == 1 ]]; then echo "Arch from the dated snapshot"
@@ -146,10 +199,14 @@ tmp=$(mktemp -- "$CONF.simurvan.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 block=$(section "$ARCH"; printf x)
 block=${block%x}
+if [[ -n $nonfree ]]; then
+    # Inside the block, before its END line.
+    block=${block%"$END_MARK"$'\n\n'}$(nonfree_section)$'\n'"$END_MARK"$'\n\n'
+fi
 # Drop the old block (marked, or a hand-written [simurvan] section), then put the current one before the
 # first repository section (testing repositories, when enabled, come before
 # [core]).
-awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_archive="$use_archive" \
+awk -v block="$block" -v name="$REPO_NAME" -v nfname="$NONFREE_NAME" -v archive="$ARCHIVE_PATH" -v use_archive="$use_archive" \
     -v a64="$([[ $ARCH == aarch64 ]] && echo 1 || echo 0)" -v off="$OFF" '
     function is_header(l) { return l ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/ }
     is_header($0) { sec = $0; gsub(/[][[:space:]]/, "", sec) }
@@ -168,6 +225,8 @@ awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_arc
     index($0, "# BEGIN simurvan repository") == 1 { inblock = 1; next }
     inblock { if (index($0, "# END simurvan repository") == 1) { inblock = 0; skipblank = 1 } ; next }
     $0 ~ ("^[[:space:]]*\\[" name "\\][[:space:]]*$") { inold = 1; next }
+    # A [simurvan-nonfree] outside the block: the block has it when it should.
+    $0 ~ ("^[[:space:]]*\\[" nfname "\\][[:space:]]*$") { inold = 1; next }
     inold && !is_header($0) { next }
     inold { inold = 0 }
     skipblank && /^[[:space:]]*$/ { skipblank = 0; next }
@@ -182,7 +241,7 @@ awk -v block="$block" -v name="$REPO_NAME" -v archive="$ARCHIVE_PATH" -v use_arc
 if [[ $(sha256sum <"$tmp") == "$(sha256sum <"$CONF")" ]]; then
     rm -f -- "$tmp"
     trap - EXIT
-    printf 'pacman-repo: %s already up to date ([%s] %s, %s); unchanged\n' "$CONF" "$REPO_NAME" "$CHANNEL" "$(base_from)"
+    printf 'pacman-repo: %s already up to date ([%s] %s%s, %s); unchanged\n' "$CONF" "$REPO_NAME" "$CHANNEL" "$(nonfree_from)" "$(base_from)"
     exit 0
 fi
 grep -qxF "[$REPO_NAME]" -- "$tmp" || die "could not place [$REPO_NAME] in $CONF"
@@ -191,4 +250,4 @@ chown --reference="$CONF" -- "$tmp" 2>/dev/null || true
 sync -- "$tmp" 2>/dev/null || true
 mv -f -- "$tmp" "$CONF"
 trap - EXIT
-printf 'pacman-repo: [%s] (%s) set in %s; %s\n' "$REPO_NAME" "$CHANNEL" "$CONF" "$(base_from)"
+printf 'pacman-repo: [%s] (%s%s) set in %s; %s\n' "$REPO_NAME" "$CHANNEL" "$(nonfree_from)" "$CONF" "$(base_from)"

@@ -3,7 +3,8 @@
 # the last NVIDIA driver for Maxwell, Pascal and Volta GPUs. NVIDIA's 590
 # dropped them and Arch replaced its `nvidia` and 580 `nvidia-utils` with
 # `nvidia-open` (Turing and newer only), so these GPUs have no driver in
-# Arch's repositories; Simurvan builds it into [simurvan]. Its kernel
+# Arch's repositories; Simurvan builds it into [simurvan-nonfree] (ADR
+# 0043: not free software, so a repository of its own, GitHub only). Its kernel
 # modules are packaging/nvidia-580xx, built for the snapshot's kernel.
 #
 # Based on Arch's nvidia-utils 580.119.02-1 (Sven-Hendrik Haase, Peter Jung;
@@ -20,7 +21,7 @@
 # - the AUR's KWin override, VRAM application profile and egl-wayland2
 #   dependency: KDE and application tuning, not part of Arch's last 580
 #   package, which this package's dependencies follow;
-# - provides=(opengl-driver vulkan-driver): [simurvan] is read before
+# - provides=(opengl-driver vulkan-driver): [simurvan-nonfree] is read before
 #   Arch's repositories, so a provider here could be picked for a
 #   dependency on those names on a machine without this GPU. Mesa, in every
 #   install, provides them.

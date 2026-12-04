@@ -3,24 +3,34 @@ name: Packages
 # Build, sign and publish the simurvan packages to the testing channel of
 # the simurvan repository (packaging/repo.conf): after CI passed on main, or
 # by hand. Promotion to stable is a separate, gated step (ADR 0004).
+#
+# Two jobs, neither waiting for the other (ADR 0043):
+# - publish: [simurvan] (free software), to GitHub and the Codeberg mirror;
+# - nonfree: [simurvan-nonfree], NVIDIA's 580 legacy driver built for the
+#   snapshot's linux, to GitHub ONLY (release testing-nonfree). Also daily,
+#   so a failed run heals; it builds only when its versions are not
+#   published, and a set for another linux is never published.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "41 4 * * *"   # nonfree only: the publish job runs after CI
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: packages-publish   # one publisher at a time: the database is read-modify-write
-  cancel-in-progress: false
-
 jobs:
   publish:
     name: Publish to testing
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    # Per job, not per run: the daily nonfree run must never take the place
+    # of a publish waiting in this group (shared with Promote).
+    concurrency:
+      group: packages-publish   # one publisher at a time: the database is read-modify-write
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 90   # room for a Hyprland build (ADR 0038) when its version is new
     container: archlinux:latest
@@ -75,3 +85,61 @@ jobs:
           set -eu
           [ -n "$MIRROR_TOKEN" ] || { echo "::error::the CODEBERG_TOKEN secret is missing"; exit 1; }
           bash packaging/mirror-sync.sh testing
+
+  nonfree:
+    name: Publish [simurvan-nonfree] to testing-nonfree (GitHub only)
+    # Not after a failed CI, and never for a pull request (this workflow has
+    # no pull_request trigger; CI runs tests/nonfree_test.sh there). No
+    # `needs`: [simurvan]'s publish never waits for, nor depends on, this.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    # Its own group: it writes only the -nonfree release, which nothing
+    # else writes.
+    concurrency:
+      group: packages-nonfree
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container: archlinux:latest
+    steps:
+      - run: pacman -Sy --noconfirm --needed git
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      # The snapshot's linux and linux-headers (ADR 0012): the modules are
+      # built for exactly the kernel installs get.
+      - run: bash packaging/use-snapshot.sh
+      - run: bash packaging/pacman-fetch.sh --needed base-devel git jq pacman-contrib gnupg curl libarchive && pacman -S --noconfirm --needed base-devel git jq pacman-contrib gnupg curl libarchive
+      # Before minutes of building: the recipes' linux must be the
+      # snapshot's, else the job fails here and publishes nothing.
+      - name: Plan
+        id: plan
+        # Not through a pipe: the step's shell has no pipefail, and a
+        # refusal must fail the step.
+        run: |
+          set -eu
+          bash packaging/nonfree.sh plan testing >plan.txt
+          cat plan.txt
+          cat plan.txt >>"$GITHUB_OUTPUT"
+      - name: Import the signing key
+        if: steps.plan.outputs.build == 'true'
+        env:
+          KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        run: bash packaging/import-signing-key.sh
+      - name: Build
+        if: steps.plan.outputs.build == 'true'
+        run: bash packaging/build-packages.sh out --only nvidia-580xx
+      # The whole set, for the snapshot's linux, or nothing is published.
+      - name: Check the set
+        if: steps.plan.outputs.build == 'true'
+        run: bash packaging/nonfree.sh verify out/*.pkg.tar.zst
+      # GitHub only: no mirror step, ever (Codeberg's terms take free
+      # software only; packaging/mirror-sync.sh refuses -nonfree channels).
+      - name: Publish
+        if: steps.plan.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PKGS_TOKEN }}
+        run: |
+          set -eu
+          [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
+          . packaging/repo.conf
+          KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh "testing$NONFREE_SUFFIX" out/*.pkg.tar.zst

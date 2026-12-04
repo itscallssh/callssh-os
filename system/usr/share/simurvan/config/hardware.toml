@@ -28,6 +28,10 @@
 #   simurvan   not in Arch's repositories: Simurvan builds them into its
 #              own [simurvan] repository, each from a recipe under
 #              packaging/ (ADR 0042 H2b); a name no recipe builds is refused
+#   nonfree    not free software and not in Arch's repositories: Simurvan
+#              builds them into [simurvan-nonfree] (ADR 0043), its own
+#              signed repository on GitHub only; each must be one of
+#              NONFREE_PACKAGES in packaging/repo.conf, built by a recipe
 #   cmdline    kernel command line arguments, key=value
 #   modprobe   lines for /etc/modprobe.d (options, blacklist)
 #   services   systemd units to enable
@@ -280,14 +284,14 @@ ranges = [[0x1e00, 0xffff]]
 [[row]]
 id = "nvidia-maxwell-pascal-volta"
 group = "nvidia-driver"
-reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; not in Arch's repositories, so Simurvan builds it for [simurvan]: nvidia-580xx (NVIDIA's kernel modules, built for the snapshot's linux, no DKMS) and nvidia-580xx-utils (its user space)"
+reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; not in Arch's repositories, so Simurvan builds it for [simurvan-nonfree]: nvidia-580xx (NVIDIA's kernel modules, built for the snapshot's linux, no DKMS) and nvidia-580xx-utils (its user space)"
 source = [
     "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/supportedchips.html",
     "packaging/nvidia-580xx and packaging/nvidia-580xx-utils (580.196.07, from NVIDIA's .run; after Arch's nvidia 580.119.02-2 and the AUR's nvidia-580xx-utils 580.196.07-1)",
 ]
-simurvan = ["nvidia-580xx", "nvidia-580xx-utils"]
+nonfree = ["nvidia-580xx", "nvidia-580xx-utils"]
 cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
-note = "NVIDIA's 580 legacy driver comes from Simurvan's own [simurvan] repository, where it is not published yet, and which the installer does not read yet: until then this GPU runs on nouveau after the install (ADR 0042 H2b)"
+note = "NVIDIA's 580 legacy driver is not free software: it comes from Simurvan's [simurvan-nonfree] repository (ADR 0043), built for the exact linux of the install, read by an install that downloads its packages; NVIDIA's modules are not signed, so Secure Boot stays off. Where it cannot come (an install from the system image, no network, no build for this linux yet), the GPU runs on nouveau and the install says why"
 [[row.when]]
 arch = ["x86_64"]
 [row.when.pci]

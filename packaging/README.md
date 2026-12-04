@@ -11,7 +11,8 @@
 | `packaging/build-packages.sh OUT [--bin BIN] [--quickshell] [--hyprland] [--nvidia-580xx]` | runs makepkg (as user `builder`) on Arch; used by CI, the ISO and `install.sh` |
 | `packaging/quickshell/PKGBUILD` | Quickshell built against the snapshot's Qt (ADR 0015) |
 | `packaging/hyprland/PKGBUILD` | Hyprland with Simurvan's vmwgfx handle release (ADR 0038): the patch, its header, x86_64; `tests/hyprland_patch_test.sh` checks them |
-| `packaging/nvidia-580xx-utils/PKGBUILD`, `packaging/nvidia-580xx/PKGBUILD` | NVIDIA's 580 legacy driver for Maxwell, Pascal and Volta (ADR 0042 H2b): its user space, and its kernel modules built for the snapshot's exact `linux` (`_linux`, followed by `move-snapshot.sh`); x86_64; `tests/nvidia_580xx_test.sh` checks them. Not built by the Packages workflow yet (not free software: the Codeberg mirror's terms and quota come first) |
+| `packaging/nvidia-580xx-utils/PKGBUILD`, `packaging/nvidia-580xx/PKGBUILD` | NVIDIA's 580 legacy driver for Maxwell, Pascal and Volta (ADR 0042 H2b): its user space, and its kernel modules built for the snapshot's exact `linux` (`_linux`, followed by `move-snapshot.sh`); x86_64; `tests/nvidia_580xx_test.sh` checks them. Not free software: published to `[simurvan-nonfree]` only (ADR 0043), never to `[simurvan]` |
+| `packaging/nonfree.sh plan CHANNEL` / `verify PACKAGE...` | `[simurvan-nonfree]` (ADR 0043): whether the Packages workflow's `nonfree` job builds (refused when the recipe's `linux` is not the snapshot's), and the check that what it built is the whole set for the snapshot's `linux` before it is published; `tests/nonfree_test.sh` |
 | `packaging/build-aarch64.sh WORK OUT [--quickshell]` | builds the same packages for aarch64 inside an Arch root made only from the pinned copy (ADR 0018); used by the aarch64 Packages workflow |
 | `tests/package_test.sh` | builds, installs, checks and removes the package (CI, Arch container) |
 
@@ -41,3 +42,31 @@ Installed systems get this package from the signed repository
 front of the Arch repositories with `packaging/pacman-repo.sh`, so the next
 `simurvan update` takes `simurvan` from it. Next (ADR 0004): the pinned desktop
 packages in the same repository.
+
+## [simurvan-nonfree] (ADR 0043)
+
+Software that is not free (`NONFREE_PACKAGES` in `repo.conf`: NVIDIA's 580
+legacy driver) has its own signed repository, `[simurvan-nonfree]`, signed
+with the same key, published **only** on GitHub releases of
+`simurlabs/pkgs`, tagged `<channel>-nonfree` (`testing-nonfree`; there is no
+`stable-nonfree` yet). It is never copied to the Codeberg mirror, whose terms
+take free software only: `mirror-sync.sh` refuses `-nonfree` channels and
+any channel naming a nonfree package, and `publish-github.sh` keeps nonfree
+packages out of every free channel.
+
+- The Packages workflow's `nonfree` job builds it (`build-packages.sh --only
+  nvidia-580xx`) after CI on main, by hand and daily, only when its versions
+  are not published, only for the snapshot's `linux`, and publishes the whole
+  set or nothing (`nonfree.sh plan`, `nonfree.sh verify`). It does not depend
+  on the `publish` job, nor that job on it.
+- The installer reads it when the hardware plan has a row with `nonfree`
+  packages and the install downloads its packages (not from the system
+  image), and installs them in the same `pacstrap` transaction once pacman
+  resolves them with the base set (the modules depend on exactly the `linux`
+  installed). Otherwise the row stays pending, with the reason.
+- `pacman-repo.sh` writes `[simurvan-nonfree]` into a system's `pacman.conf`
+  when, and only when, one of its packages is installed there;
+  `pacman-repo.sh --print-nonfree` prints the section alone.
+- A new `linux` without modules built for it yet: pacman refuses the whole
+  upgrade (the modules depend on `linux=VERSION`), `pacman-fetch.sh` says so,
+  and nothing changes until the nonfree job has published modules for it.

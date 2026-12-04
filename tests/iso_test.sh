@@ -31,6 +31,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 REPOSH="$ROOT/packaging/pacman-repo.sh"
 export SIMURVAN_REPO_LOCAL_CONF=/nonexistent  # this machine's own choices must not leak into the test
 export SIMURVAN_MACHINE=x86_64  # "Architecture = auto" means x86_64 here, whatever runs the test
+export SIMURVAN_PACMAN_LOCAL=/nonexistent  # no package of [simurvan-nonfree] installed (ADR 0043), whatever runs the test
 pc="$tmp/pacman.conf"
 printf '[options]\nArchitecture = auto\n\n#[core-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n' >"$pc"
 chmod 640 "$pc"

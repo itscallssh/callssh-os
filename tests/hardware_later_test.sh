@@ -37,10 +37,25 @@ shift; [[ $1 == -- ]] && shift
 grep -qxF -- "$1" "$FAKE/installed"
 EOF
 # simurvan update --yes --add PKGS: FAKE_UPDATE ok (installs them), fail,
-# or lie (says it worked, installs nothing).
+# or lie (says it worked, installs nothing). simurvan state: $FAKE/facts,
+# as `simurvan state` prints them; simurvan update --yes --state-only:
+# FAKE_STATE ok (every fact then holds), fail, or lie (changes nothing).
 cat >"$W/bin/simurvan" <<'EOF'
 #!/usr/bin/env bash
+if [[ $* == state ]]; then
+    cat -- "$FAKE/facts" 2>/dev/null
+    exit 0
+fi
 printf '%s\n' "$*" >>"$FAKE/simurvan.log"
+if [[ $* == "update --yes --state-only" ]]; then
+    case ${FAKE_STATE:-ok} in
+        ok) sed -i -E 's/^([a-z]+ +)next update.*/\1holds/' "$FAKE/facts"; echo "Updated. Snapshots 7 (before) and 8 (after)." ;;
+        lie) echo "Updated. Snapshots 7 (before) and 8 (after)." ;;
+        *) echo "The update was undone; your system is as it was (snapshot 7)." >&2
+           echo "  because: could not bring the machine's state up to date: mkinitcpio -P failed" >&2; exit 1 ;;
+    esac
+    exit 0
+fi
 [[ "$1 $2 $3" == "update --yes --add" ]] || { echo "simurvan: unexpected $*" >&2; exit 2; }
 shift 3
 case ${FAKE_UPDATE:-ok} in
@@ -210,6 +225,74 @@ sed -i 's/^last_try=.*/last_try=4000/' "$W/state"
 check "notice: a later install" N
 check "... is said once more" grep -q 'Drivers installed' "$W/notify.log"
 rm -f "$W/told"
+
+# ---- a row with nothing to install (ADR 0045, 0046): its settings
+# (module lines, a service) through `simurvan update --state-only`, with no
+# network needed; nothing for the notice to say
+settings_record() { # settings_record [PACKAGE]: a later row giving module lines and a service
+    local pk=''
+    [[ -n ${1:-} ]] && pk="\"$1\""
+    cat >"$W/record.json" <<EOF
+{"format":4,"source":"image","rows":[
+ {"row":"intel-gpu","status":"applied","later":false,"packages":["intel-media-driver"],"nonfree":[]},
+ {"row":"e2e-settings","status":"pending","later":true,"packages":[$pk],"nonfree":[],"cmdline":[],"modprobe":["options dummy numdummies=1"],"services":["snapper-boot.timer"]}
+],"later":[]}
+EOF
+}
+facts_waiting() {
+    printf '%s\n' 'cmdline    holds' 'fstrim     holds' \
+        'modprobe   next update: /etc/modprobe.d/simurvan-hardware.conf lacks the module lines of e2e-settings' \
+        'services   next update: snapper-boot.timer of the hardware plan not enabled' 'fallback   holds' >"$W/facts"
+}
+reset; settings_record; facts_waiting; net none; FAKE_STATE=ok; export FAKE_STATE
+check "settings only, no network: ends 0" L 1000
+check "... applied through simurvan update --state-only, without waiting for a network" grep -qx 'update --yes --state-only' "$W/simurvan.log"
+check "... nothing installed (no --add)" fails grep -q -- '--add' "$W/simurvan.log"
+check "... done, naming the row and its settings" bash -c "grep -qx status=done '$W/state' && grep -qx rows=e2e-settings '$W/state' && grep -qx 'settings=modprobe services' '$W/state' && grep -qx attempts=1 '$W/state'"
+check "... the timer disables itself" grep -qx "disable --now simurvan-hardware-later.timer" "$W/systemctl.log"
+check "... the output says what and from when" grep -q 'applied: the settings of e2e-settings; they take effect from the next boot' "$W/out"
+rm -f "$W/simurvan.log" "$W/systemctl.log"
+check "settings applied: the next run" L 1100
+check "... runs no update" fails test -e "$W/simurvan.log"
+check "... and is done" state status=done
+rm -f "$W/notify.log"
+check "notice: a settings-only row is nothing to tell (no driver waits)" N
+check "... it says nothing" fails test -e "$W/notify.log"
+
+FAKE_STATE=fail
+reset; settings_record; facts_waiting; net none
+check "settings only, the update is undone: ends 0" L 2000
+check "... failed with the update's reason, attempt 1, next in 2 min" bash -c "grep -qx status=failed '$W/state' && grep -qx \"error=  because: could not bring the machine's state up to date: mkinitcpio -P failed\" '$W/state' && grep -qx attempts=1 '$W/state' && grep -qx next_try=2120 '$W/state'"
+check "... the timer stays" fails grep -q disable "$W/systemctl.log"
+rm -f "$W/simurvan.log"
+check "... inside the back-off: nothing tried" L 2060
+check "... not even the update" fails test -e "$W/simurvan.log"
+net eth0
+check "... a network changes nothing for settings (none needed): still waits" L 2061
+check "... no update" fails test -e "$W/simurvan.log"
+FAKE_STATE=ok
+check "... after the back-off: tried again, done" L 2121
+check "... attempt 2" bash -c "grep -qx status=done '$W/state' && grep -qx attempts=2 '$W/state' && grep -qx 'update --yes --state-only' '$W/simurvan.log'"
+
+FAKE_STATE=lie
+reset; settings_record; facts_waiting; net none
+check "settings only, an update that changed nothing: ends 0" L 3000
+check "... it is a failure, saying what is still not applied" bash -c "grep -qx status=failed '$W/state' && grep -qx 'error=modprobe services still not applied after the update' '$W/state'"
+FAKE_STATE=ok
+
+reset; settings_record thermald; facts_waiting; net none
+check "settings with a package not installed: waits for a network" L 4000
+check "... as a driver does, no state-only update" bash -c "grep -qx status=waiting-network '$W/state' && grep -qx packages=thermald '$W/state' && ! test -e '$W/simurvan.log'"
+printf 'thermald\n' >>"$W/installed"
+check "settings whose package came another way: applied without a network" L 4100
+check "... through --state-only" bash -c "grep -qx status=done '$W/state' && grep -qx 'update --yes --state-only' '$W/simurvan.log'"
+
+reset; record; printf 'nvidia-open\nnvidia-utils\n' >>"$W/installed"
+printf '%s\n' 'cmdline    next update: simurvan lacks fbcon=nodefer' 'modprobe   holds' 'services   holds' >"$W/facts"
+check "no row gives settings: a fact the next update changes is not this unit's" L 5000
+check "... done, no update" bash -c "grep -qx status=done '$W/state' && ! test -e '$W/simurvan.log'"
+rm -f "$W/facts"
+unset FAKE_STATE
 
 # ---- hardware found at a later boot (ADR 0046): named as new hardware
 reset; net none

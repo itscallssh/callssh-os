@@ -61,7 +61,13 @@ fn settings(file: Option<PathBuf>) -> Result<simurvan_config::Update, ExitCode> 
     }
 }
 
-pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>, add: Vec<String>) -> ExitCode {
+pub fn update(
+    dry_run: bool,
+    yes: bool,
+    file: Option<PathBuf>,
+    add: Vec<String>,
+    state_only: bool,
+) -> ExitCode {
     let cfg = match settings(file) {
         Ok(c) => c,
         Err(c) => return c,
@@ -72,6 +78,7 @@ pub fn update(dry_run: bool, yes: bool, file: Option<PathBuf>, add: Vec<String>)
         snapshot: cfg.snapshot_before_update,
         keep_snapshots: cfg.keep_snapshots,
         add,
+        state_only,
     };
     let m = Machine::system();
     match up::run(&m, &opts) {

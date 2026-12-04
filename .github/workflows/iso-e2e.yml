@@ -291,7 +291,8 @@ jobs:
     # Two chains of boots side by side on copy-on-write layers over one
     # install (tests/e2e/iso-x86_64.sh, ADR 0037): the canary chain (boots
     # 1 to 8) and the real kernel update (boots 8 to 12 from the fresh
-    # install). Every VM has its own time limit there.
+    # install; boots 12 and 13 then a hardware row's settings through the
+    # later path, and a rollback). Every VM has its own time limit there.
     name: Install from the ISO and test the installed system (x86_64 UEFI VM)
     needs: [iso, build]
     if: >-

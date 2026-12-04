@@ -14,16 +14,22 @@
 # row applied with them exactly as the install applies it (the update's
 # state facts, ADR 0029: `cmdline` its kernel arguments, `modprobe` its
 # module lines with the initramfs built again, `services` its services;
-# simurvan_system::hardware_rows). A failure is not
+# simurvan_system::hardware_rows). A row with nothing left to install (no
+# packages at all, only kernel arguments, module lines or services; or its
+# packages installed another way) whose settings are not on the machine
+# yet, as `simurvan state` says (`next update`), gets them through
+# `simurvan update --state-only`: the same snapshot pair, health check and
+# undo, no pacman, no network needed, so it does not wait for one. A
+# failure is not
 # a failed unit nor a failed boot: it is written down, doctor's `hardware`
 # check and the desktop's notice say it, and the next try waits 2, 5, 15,
 # 30, then 60 minutes, or less when a new network appears. Once everything
-# is installed the timer disables itself.
+# is installed and applied the timer disables itself.
 #
 # The state, for doctor and the desktop notice: /var/lib/simurvan/
 # hardware-later.state, KEY=value lines (status=waiting-network |
 # installing | failed | done | error; packages; attempts; last_try;
-# next_try; network; error).
+# next_try; network; error; for settings only: rows, settings).
 set -Euo pipefail
 
 RECORD=${SIMURVAN_HW_RECORD:-/var/lib/simurvan/hardware-plan.json}
@@ -79,69 +85,113 @@ done
 for p in $later_nf; do
     pacman -Qq -- "$p" >/dev/null 2>&1 || { missing+=("$p"); nonfree+=("$p"); }
 done
-if ((${#missing[@]} == 0)); then
-    write_state "done" "packages=$(tr '\n' ' ' <<<"$later $later_nf" | xargs)" "attempts=${prev[attempts]:-0}" "last_try=${prev[last_try]:-}"
-    echo "the hardware plan is whole: nothing left for later"
-    finish
-    exit 0
-fi
 
-# A network is a default route (IPv4 or IPv6) through anything but lo;
-# its interfaces, sorted, tell one network from the next.
-network=$(
-    {
-        awk 'NR > 1 && $2 == "00000000" && $1 != "lo" { print $1 }' "$NET/route" 2>/dev/null
-        awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { print $10 }' "$NET/ipv6_route" 2>/dev/null
-    } | sort -u | paste -sd, -
-) || network=''
+# The state facts a row's settings are (ADR 0029) that the next update
+# changes, by `simurvan state`'s own words; empty when none or unreadable.
+settings_waiting() {
+    simurvan state 2>/dev/null |
+        awk '($1 == "cmdline" || $1 == "modprobe" || $1 == "services") && $2 == "next" && $3 ~ /^update/ { print $1 }' |
+        paste -sd' ' -
+}
+
 attempts=${prev[attempts]:-0}
 [[ $attempts =~ ^[0-9]+$ ]] || attempts=0
-if [[ -z $network ]]; then
-    [[ ${prev[status]:-} == waiting-network ]] ||
-        echo "waiting for a network: ${missing[*]} install as soon as one is there"
-    write_state waiting-network "packages=${missing[*]}" "attempts=$attempts" "last_try=${prev[last_try]:-}" "error=${prev[error]:-}"
-    exit 0
-fi
 next=${prev[next_try]:-0}
 [[ $next =~ ^[0-9]+$ ]] || next=0
+mode=packages settings='' rows=''
+if ((${#missing[@]} == 0)); then
+    # Every package is there. The later rows that give settings (kernel
+    # arguments, module lines, services): applied already, or by an update
+    # of their own, which needs no network.
+    rows=$(jq -r '[.rows[] | select(.later == true and .status == "pending" and (((.cmdline // []) + (.modprobe // []) + (.services // [])) | length) > 0) | .row] | join(" ")' "$RECORD" 2>/dev/null) || rows=''
+    [[ -n $rows ]] && settings=$(settings_waiting)
+    if [[ -z $settings ]]; then
+        write_state "done" "packages=$(tr '\n' ' ' <<<"$later $later_nf" | xargs)" "attempts=${prev[attempts]:-0}" "last_try=${prev[last_try]:-}"
+        echo "the hardware plan is whole: nothing left for later"
+        finish
+        exit 0
+    fi
+    mode=settings network=''
+else
+    # A network is a default route (IPv4 or IPv6) through anything but lo;
+    # its interfaces, sorted, tell one network from the next.
+    network=$(
+        {
+            awk 'NR > 1 && $2 == "00000000" && $1 != "lo" { print $1 }' "$NET/route" 2>/dev/null
+            awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { print $10 }' "$NET/ipv6_route" 2>/dev/null
+        } | sort -u | paste -sd, -
+    ) || network=''
+    if [[ -z $network ]]; then
+        [[ ${prev[status]:-} == waiting-network ]] ||
+            echo "waiting for a network: ${missing[*]} install as soon as one is there"
+        write_state waiting-network "packages=${missing[*]}" "attempts=$attempts" "last_try=${prev[last_try]:-}" "error=${prev[error]:-}"
+        exit 0
+    fi
+fi
 if [[ ${prev[status]:-} == failed ]] && ((NOW < next)) && [[ $network == "${prev[network]:-}" ]]; then
     exit 0
 fi
 
-echo "installing: ${missing[*]} (network: $network)"
-write_state installing "packages=${missing[*]}" "attempts=$attempts" "last_try=$NOW" "network=$network"
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
 ok=1 why=''
-if ((${#nonfree[@]})) && ! SIMURVAN_NONFREE_WANTED=1 bash "$REPO" "$PACMAN_CONF" >"$log" 2>&1; then
-    ok=0 why="[simurvan-nonfree] cannot be read on this channel: $(tail -n1 "$log")"
-fi
-if ((ok)) && ! simurvan update --yes --add "${missing[@]}" >"$log" 2>&1; then
-    ok=0 why=$(grep -v '^[[:space:]]*$' "$log" | tail -n1)
-    why=${why:-simurvan update failed}
-fi
-cat -- "$log"
-if ((ok)); then
-    left=()
-    for p in "${missing[@]}"; do
-        pacman -Qq -- "$p" >/dev/null 2>&1 || left+=("$p")
-    done
-    if ((${#left[@]})); then
-        ok=0 why="${left[*]} not installed after the update"
+if [[ $mode == settings ]]; then
+    echo "applying the settings of $rows ($settings; nothing to install, no network needed)"
+    write_state installing "packages=" "rows=$rows" "settings=$settings" "attempts=$attempts" "last_try=$NOW" "network="
+    if ! simurvan update --yes --state-only >"$log" 2>&1; then
+        ok=0 why=$(grep -v '^[[:space:]]*$' "$log" | tail -n1)
+        why=${why:-simurvan update --state-only failed}
     fi
-fi
-# The section stays only with one of its packages installed (ADR 0043).
-((${#nonfree[@]})) && bash "$REPO" "$PACMAN_CONF" >/dev/null 2>&1
-if ((ok)); then
-    write_state "done" "packages=${missing[*]}" "attempts=$((attempts + 1))" "last_try=$NOW" "network=$network"
-    echo "installed: ${missing[*]}; they are used from the next boot"
-    finish
-    exit 0
+    cat -- "$log"
+    if ((ok)); then
+        left=$(settings_waiting)
+        [[ -z $left ]] || ok=0 why="$left still not applied after the update"
+    fi
+    if ((ok)); then
+        write_state "done" "packages=" "rows=$rows" "settings=$settings" "attempts=$((attempts + 1))" "last_try=$NOW" "network="
+        echo "applied: the settings of $rows; they take effect from the next boot"
+        finish
+        exit 0
+    fi
+else
+    echo "installing: ${missing[*]} (network: $network)"
+    write_state installing "packages=${missing[*]}" "attempts=$attempts" "last_try=$NOW" "network=$network"
+    if ((${#nonfree[@]})) && ! SIMURVAN_NONFREE_WANTED=1 bash "$REPO" "$PACMAN_CONF" >"$log" 2>&1; then
+        ok=0 why="[simurvan-nonfree] cannot be read on this channel: $(tail -n1 "$log")"
+    fi
+    if ((ok)) && ! simurvan update --yes --add "${missing[@]}" >"$log" 2>&1; then
+        ok=0 why=$(grep -v '^[[:space:]]*$' "$log" | tail -n1)
+        why=${why:-simurvan update failed}
+    fi
+    cat -- "$log"
+    if ((ok)); then
+        left=()
+        for p in "${missing[@]}"; do
+            pacman -Qq -- "$p" >/dev/null 2>&1 || left+=("$p")
+        done
+        if ((${#left[@]})); then
+            ok=0 why="${left[*]} not installed after the update"
+        fi
+    fi
+    # The section stays only with one of its packages installed (ADR 0043).
+    ((${#nonfree[@]})) && bash "$REPO" "$PACMAN_CONF" >/dev/null 2>&1
+    if ((ok)); then
+        write_state "done" "packages=${missing[*]}" "attempts=$((attempts + 1))" "last_try=$NOW" "network=$network"
+        echo "installed: ${missing[*]}; they are used from the next boot"
+        finish
+        exit 0
+    fi
 fi
 attempts=$((attempts + 1))
 i=$((attempts - 1))
 ((i < ${#BACKOFF[@]})) || i=$((${#BACKOFF[@]} - 1))
 wait_min=${BACKOFF[$i]}
+if [[ $mode == settings ]]; then
+    write_state failed "packages=" "rows=$rows" "settings=$settings" "attempts=$attempts" "last_try=$NOW" \
+        "next_try=$((NOW + wait_min * 60))" "network=" "error=$why"
+    echo "the settings of $rows are not applied yet ($why); trying again in $wait_min minutes" >&2
+    exit 0
+fi
 write_state failed "packages=${missing[*]}" "attempts=$attempts" "last_try=$NOW" \
     "next_try=$((NOW + wait_min * 60))" "network=$network" "error=$why"
 echo "not installed yet ($why); trying again in $wait_min minutes, or sooner on another network" >&2

@@ -69,6 +69,22 @@ boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 | 3 | the machine came up from the fallback entry (`simurvan-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
 | 4 | the normal entry boots, with the restored initramfs |
 
+The kernel chain (boots 8 to 13, ADR 0037) ends with a hardware row's
+settings through the later path (`hw-settings-guest.sh`; ADR 0045, 0046,
+and ADR 0029's E2E per fact for `modprobe` and `services`). No table row
+fires in a VM, so on boot 12 the test writes one into the install's record
+(the only test-only step: no product flag or hook): a row left for later
+with nothing to install, a module line for `dummy` and a unit the image
+has. `simurvan-hardware-later.service` then runs `simurvan update
+--state-only`: a first try whose initramfs cannot be built (an mkinitcpio
+drop-in of the test exits 1) is undone whole and backs off; the next try
+enables the unit, writes `/etc/modprobe.d/simurvan-hardware.conf` in
+Simurvan's text (read by kmod), builds both boot images again carrying it,
+leaves every state fact true and a snapshot pair in snapper; then
+`simurvan rollback` to its pre snapshot, and boot 13 finds the system as
+it was before that update. `tests/hardware_settings_e2e_test.sh` runs the
+same checks against a fake root in CI.
+
 On boot 1 the screens are judged by their pixels on the host (QEMU's
 screendump when the guest asks): `greeter` before the password
 (`check_greeter.py`), `desktop` once the shell's layers are up and

@@ -12,7 +12,9 @@
 # the desktop at work by its keys, the time from the login to the shell,
 # and its login screen and desktop screens judged by their pixels here)
 # and kernel (a
-# real kernel update from the fresh install, boots 8 to 12). Each VM has a
+# real kernel update from the fresh install, boots 8 to 12; then a hardware
+# row's settings through the later path, undone and applied, and a rollback
+# checked at boot 13). Each VM has a
 # time limit: ISO_E2E_INSTALL_TIMEOUT (1200 s; an install takes about 500),
 # ISO_E2E_FIRST_BOOT_TIMEOUT (900 s; a first boot about 220, Chromium
 # included) and ISO_E2E_BOOT_TIMEOUT (480 s; any other boot at most 70).
@@ -72,6 +74,8 @@ mkdir -p -- "$WORK/www/guest/pool" "$WORK/iso"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
 e2e_live_script iso "$WORK/www/live.sh"
 install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
+# A hardware row's settings through the later path (iso-guest.sh, boots 12, 13).
+install -m644 "$HERE/hw-settings-guest.sh" "$WORK/www/guest/hw-settings-guest.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
 # The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
 install -m755 "$HERE/portal_chooser.py" "$WORK/www/guest/portal_chooser.py"
@@ -247,7 +251,7 @@ done
 t0=$SECONDS
 chain canary 1 8 > >(sed -u 's/^/[canary] /') 2>&1 &
 canary_pid=$!
-chain kernel 8 12 > >(sed -u 's/^/[kernel] /') 2>&1 &
+chain kernel 8 13 > >(sed -u 's/^/[kernel] /') 2>&1 &
 kernel_pid=$!
 wait "$canary_pid" || true
 wait "$kernel_pid" || true

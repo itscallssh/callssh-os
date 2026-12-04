@@ -44,7 +44,14 @@
 #           is asked for once
 #   boot 11 the previous kernel's slot: it runs with its own modules
 #           (they load, the network comes up)
-#   boot 12 the normal entry again, the new kernel; doctor clean
+#   boot 12 the normal entry again, the new kernel; doctor clean. Then a
+#           hardware row's settings through the later path
+#           (hw-settings-guest.sh: a row with nothing to install written
+#           into the record by the test; simurvan-hardware-later applies its
+#           module line and service with `simurvan update --state-only`: a
+#           first try undone, the next applied, every fact proven); then
+#           `simurvan rollback` to before that update
+#   boot 13 the rolled-back system is the one before that update
 #
 # Two chains (ADR 0037), each on its own copy-on-write layer over the same
 # installed disk, booted side by side by iso-x86_64.sh; the chain comes as
@@ -52,7 +59,7 @@
 #   canary  boots 1 to 8 above; boot 8 ends with the trial of the fix and
 #           doctor clean after that whole history
 #   kernel  the fresh install's first boot is boot 8's setup (the previous
-#           release of linux), then boots 9 to 12 above
+#           release of linux), then boots 9 to 13 above
 #
 # Never run this on a real machine.
 
@@ -64,6 +71,9 @@ REPO=/srv/e2e
 mkdir -p "$STATE"
 FAILS=0
 EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+# A hardware row's settings through the later path (boots 12 and 13).
+# shellcheck source=e2e/hw-settings-guest.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/hw-settings-guest.sh"
 
 # Also on the VM's screen (tty1), where the runner takes screenshots.
 say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
@@ -1418,6 +1428,17 @@ stage12() {
     d=$(simurvan doctor 2>&1)
     printf '%s\n' "$d" >>"$STATE/log"
     ! grep -q '^\[FAIL\]' <<<"$d" && pass "X doctor: no failures" || fail "X doctor" "$(grep -v '^\[ ok' <<<"$d" | tr '\n' ';')"
+    # ADR 0045, 0046, 0029: a row's settings through the later path, last,
+    # so nothing above sees the row this test writes.
+    hws_boot12 && next_boot 13
+    finish
+}
+
+stage13() {
+    say "boot 13: rolled back to before the update that applied the row's settings"
+    say "NOTE boot 13 came through $(efivar LoaderEntrySelected), running $(uname -r)"
+    hws_boot13
+    simurvan doctor >>"$STATE/log" 2>&1
     finish
 }
 
@@ -1463,6 +1484,7 @@ if [[ $chain == kernel ]]; then
         10) stage10 ;;
         11) stage11 ;;
         12) stage12 ;;
+        13) stage13 ;;
         *) fail "kernel chain" "no stage $stage"; finish ;;
     esac
     exit 0

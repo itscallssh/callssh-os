@@ -47,3 +47,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0036](0036-client-software-rendering-and-draw-watchdogs.md) | Clients draw in software where the GPU cannot be shown; watchdogs for a screen that shows nothing | accepted |
 | [0037](0037-fast-pull-request-builds-release-compression.md) | Pull request checks build a fast ISO; releases keep the small one | accepted |
 | [0038](0038-own-hyprland-vmwgfx-handles.md) | Hyprland built by Simurvan, releasing vmwgfx's surface handles | accepted |
+| [0039](0039-faster-install-measured-per-step.md) | A faster install, measured step by step | accepted |

@@ -498,7 +498,7 @@ fn bad(e: &Entry, detail: &str) -> Verdict {
 /// Where a manifest entry is read from: the root image from archiso's copy
 /// in RAM when there is one (what the live system runs on), every other
 /// file from the medium.
-fn source(root: &Path, ram: &Path, rel: &str) -> PathBuf {
+pub(crate) fn source(root: &Path, ram: &Path, rel: &str) -> PathBuf {
     if rel == ROOT_IMAGE {
         let copy = ram.join("airootfs.sfs");
         if copy.is_file() {

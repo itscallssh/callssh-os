@@ -5,6 +5,16 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0039)
+- A faster install: 105.2 s to 57.8 s and 56.8 s by the installer's own count in the ISO E2E install job (runs 47222098652, 47231049804 and 47235727710; release ISO before, fast ISO after, so part of the gain is the compression; the whole install VM went from 440 to 454 s to 378 and 379 s on fast ISOs). The live system's files are copied by threads of their own while the archive unpacks, from a second read-only mount of the live root image that decompresses on every processor, each file checked against its SHA-256 (step 7: 77 s to 30 to 35 s); one `sync` before the installed mark instead of one per file; a package the image already holds in that build is not copied again, and `fc-cache` no longer rebuilds every cache. The boot images stay `mkinitcpio -P`: building both side by side was not measurably faster. 20 s, the target asked for, is not reachable on the CI runners' two vCPUs (floor near 45 s); real hardware is not measured.
+
+### Added (ADR 0039)
+- Each install step's `ok` line shows its seconds, and the installer's log each command with its start and duration; the ISO E2E publishes both (`install-steps.tsv`, `install-timeline.tsv`) for the install and the encrypted dual-boot install, and the speed summary lists the steps.
+
+### Fixed
+- The installer's details view showed `mkdir -p •••` and `lsblk -p •••`: what follows `-p` was masked for every command. Only `useradd` and `usermod` take a password after `-p`; a crypt hash is still masked anywhere.
+- The ISO E2E's desktop check (`check_desktop.py`) read Nautilus' view as the Context Island when a screenshot caught the window opening over the bottom fifth (run 47231049804: its (252, 252, 252) is within the island surface's tolerance), and failed a desktop that drew. The island is now the lowest band of surface rows at the middle column, with its thresholds unchanged; `tests/pixel_checks_test.sh` holds that screen and the same screen without the island.
+
 ### Fixed (ADR 0036, amendment of 2026-12-04)
 - The desktop shell no longer waits 25 s after the login before its island and rail show (25 to 29 s from the login in every run; the rest of that time measured 2.5 s). Its first use of Quickshell's PowerProfiles asked power-profiles-daemon for its interface synchronously, while loading the whole shell, and a daemon not up yet (its unit starts after `multi-user.target`) held that call for D-Bus's 25 s timeout with no island and no rail on the screen. Shown by the ISO E2E (run 47198054034): 25.4 s in one `Introspect` to `org.freedesktop.UPower.PowerProfiles`, no CPU used. The shell now follows the profile live only once the daemon has answered the status process, and takes it from the status process until then.
 - The E2E's test-only switches that make the shell or the greeter show nothing (`/etc/simurvan/e2e/*-draws-nothing`) are read before their windows are created, not by a read on another thread that could answer after the windows were on the screen (seen once the 25 s wait was gone, run 47205294391).

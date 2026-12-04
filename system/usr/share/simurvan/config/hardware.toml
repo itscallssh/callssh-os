@@ -1,0 +1,567 @@
+# The hardware table (ADR 0042): what a machine needs, as data.
+#
+# Read by simurvan-install-core (`hardware_plan`), which embeds this very
+# file when it is built, so the program and the table cannot disagree; the
+# copy in /usr/share/simurvan/config/ is for people and bug reports. The
+# plan of a machine is `simurvan hardware plan`.
+#
+# Each [[row]] says, for hardware it recognises, what to install and set,
+# and why. A row fires when any one of its [[row.when]] blocks matches;
+# within a block every condition given must match:
+#
+#   arch       the machine's architecture: "x86_64", "aarch64"
+#   pci        a PCI device: vendor, and optionally class (the base class
+#              byte: 0x03 is any display controller), devices (exact ids),
+#              ranges ([first, last], inclusive), drivers (the bound one)
+#   with_pci   another PCI device, matched the same way (hybrid graphics)
+#   usb        a USB device: vendor, and optionally products
+#   dmi        /sys/class/dmi/id: sys_vendor, product_name,
+#              product_family, product_version, board_vendor, board_name;
+#              each a pattern where * is any text, case not counted
+#   cpu        /proc/cpuinfo: vendor (vendor_id), family, min_model,
+#              flags (all present), without_flags (none present)
+#   battery    true: the machine has a system battery (a laptop)
+#
+# What a row gives:
+#
+#   packages   from Arch's official repositories, on Simurvan's snapshot
+#   aur        not in Arch's repositories: Simurvan builds them into
+#              [simurvan] before any machine gets them (ADR 0042 H2)
+#   cmdline    kernel command line arguments, key=value
+#   modprobe   lines for /etc/modprobe.d (options, blacklist)
+#   services   systemd units to enable
+#   note       what the owner should know that no package fixes
+#
+# A row with a group is a classifier: each PCI device goes to the first
+# row of the group that matches it, in this file's order. In a group listed
+# in `exclusive`, only one row may fire on a machine (one NVIDIA driver):
+# the first that matches; the plan names any device it leaves out.
+#
+# Every row says where its facts come from (`source`). A row nobody can
+# justify with an official package, or with a kernel or module option we
+# are sure of, is not here: ADR 0042 lists those as later work (H4).
+
+version = 1
+exclusive = ["nvidia-driver"]
+
+# ---------------------------------------------------------------- CPU
+
+[[row]]
+id = "intel-microcode"
+reason = "Intel's CPU microcode updates, loaded by the boot loader before the kernel"
+source = ["https://wiki.archlinux.org/title/Microcode"]
+packages = ["intel-ucode"]
+[[row.when]]
+arch = ["x86_64"]
+[row.when.cpu]
+vendor = "GenuineIntel"
+# A virtual machine's host loads microcode, the guest cannot.
+without_flags = ["hypervisor"]
+
+[[row]]
+id = "amd-microcode"
+reason = "AMD's CPU microcode updates, loaded by the boot loader before the kernel"
+source = ["https://wiki.archlinux.org/title/Microcode"]
+packages = ["amd-ucode"]
+[[row.when]]
+arch = ["x86_64"]
+[row.when.cpu]
+vendor = "AuthenticAMD"
+without_flags = ["hypervisor"]
+
+[[row]]
+id = "intel-thermald"
+reason = "Intel laptops: thermald follows the firmware's thermal tables (DPTF) so the CPU is cooled by the firmware's rules instead of hitting its hard limit and throttling"
+source = [
+    "https://github.com/intel/thermal_daemon (README: Sandy Bridge and newer)",
+    "https://wiki.archlinux.org/title/CPU_frequency_scaling#thermald",
+]
+packages = ["thermald"]
+services = ["thermald.service"]
+[[row.when]]
+arch = ["x86_64"]
+battery = true
+[row.when.cpu]
+vendor = "GenuineIntel"
+family = 6
+# Sandy Bridge is model 42 (0x2a); thermald supports it and later.
+min_model = 42
+without_flags = ["hypervisor"]
+
+# --------------------------------------------------------- Intel graphics
+#
+# The kernel's own lists say which generation an Intel GPU is
+# (include/drm/intel/pciids.h, Linux master of 2026-12-04). The older
+# generations are a closed list: no new id will ever be added to them. Any
+# Intel display device not in them is Gen8 (Broadwell) or newer, which is
+# what the last row of the group takes, so a GPU released after this table
+# is served by it.
+
+[[row]]
+id = "intel-gpu-before-g45"
+group = "intel-gpu"
+reason = "an Intel GPU older than G45: Mesa's OpenGL drives it; no Vulkan or VA-API driver exists for it"
+source = ["linux include/drm/intel/pciids.h"]
+note = "this Intel GPU is older than 2008: the desktop may be slow on it"
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+devices = [
+    # i810 (INTEL_I810_IDS)
+    0x7121, 0x7123, 0x7125,
+    # i815 (INTEL_I815_IDS)
+    0x1132,
+    # i830 (INTEL_I830_IDS)
+    0x3577,
+    # 845G (INTEL_I845G_IDS)
+    0x2562,
+    # 855GM/852GM (INTEL_I85X_IDS)
+    0x3582, 0x358e,
+    # 865G (INTEL_I865G_IDS)
+    0x2572,
+    # 915G (INTEL_I915G_IDS)
+    0x2582, 0x258a,
+    # 915GM (INTEL_I915GM_IDS)
+    0x2592,
+    # 945G (INTEL_I945G_IDS)
+    0x2772,
+    # 945GM (INTEL_I945GM_IDS)
+    0x27a2, 0x27ae,
+    # 965G/Q965/G35 (Broadwater) (INTEL_I965G_IDS)
+    0x2972, 0x2982, 0x2992, 0x29a2,
+    # G33/Q33/Q35 (INTEL_G33_IDS)
+    0x29b2, 0x29c2, 0x29d2,
+    # GM965 (Crestline) (INTEL_I965GM_IDS)
+    0x2a02, 0x2a12,
+    # Pineview (Atom N/D) (INTEL_PNV_IDS)
+    0xa001, 0xa011,
+]
+
+[[row]]
+id = "intel-gpu-g45-to-gen6"
+group = "intel-gpu"
+reason = "an Intel GPU from G45 to Sandy Bridge: video decoding through libva-intel-driver (i965); no Vulkan driver exists for it"
+source = [
+    "linux include/drm/intel/pciids.h",
+    "https://github.com/intel/intel-vaapi-driver (README: G45 and newer)",
+]
+packages = ["libva-intel-driver"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+devices = [
+    # GM45 (Cantiga) (INTEL_GM45_IDS)
+    0x2a42,
+    # G45/Q45/G41/B43 (Eaglelake) (INTEL_G45_IDS)
+    0x2e02, 0x2e12, 0x2e22, 0x2e32, 0x2e42, 0x2e92,
+    # Ironlake (gen5) (INTEL_ILK_IDS)
+    0x0042, 0x0046,
+    # Sandy Bridge (gen6) (INTEL_SNB_IDS)
+    0x0102, 0x0106, 0x010a, 0x0112, 0x0116, 0x0122, 0x0126,
+]
+
+[[row]]
+id = "intel-gpu-gen7"
+group = "intel-gpu"
+reason = "an Intel Gen7 GPU (Ivy Bridge, Bay Trail, Haswell): Vulkan through Mesa's hasvk (vulkan-intel), video decoding through libva-intel-driver; intel-media-driver starts at Gen8"
+source = [
+    "linux include/drm/intel/pciids.h",
+    "https://github.com/intel/media-driver (README: Broadwell and newer)",
+    "Arch vulkan-intel 26.3.1: usr/share/vulkan/icd.d/intel_hasvk_icd.json",
+]
+packages = ["libva-intel-driver", "vulkan-intel"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+devices = [
+    # Ivy Bridge (gen7) (INTEL_IVB_IDS)
+    0x0152, 0x0156, 0x015a, 0x0162, 0x0166, 0x016a,
+    # Bay Trail / Valleyview (gen7) (INTEL_VLV_IDS)
+    0x0f30, 0x0f31, 0x0f32, 0x0f33,
+    # Haswell (gen7.5) (INTEL_HSW_IDS)
+    0x0402, 0x0406, 0x040a, 0x040b, 0x040e, 0x0412, 0x0416, 0x041a,
+    0x041b, 0x041e, 0x0422, 0x0426, 0x042a, 0x042b, 0x042e, 0x0a02,
+    0x0a06, 0x0a0a, 0x0a0b, 0x0a0e, 0x0a12, 0x0a16, 0x0a1a, 0x0a1b,
+    0x0a1e, 0x0a22, 0x0a26, 0x0a2a, 0x0a2b, 0x0a2e, 0x0c02, 0x0c06,
+    0x0c0a, 0x0c0b, 0x0c0e, 0x0c12, 0x0c16, 0x0c1a, 0x0c1b, 0x0c1e,
+    0x0c22, 0x0c26, 0x0c2a, 0x0c2b, 0x0c2e, 0x0d02, 0x0d06, 0x0d0a,
+    0x0d0b, 0x0d0e, 0x0d12, 0x0d16, 0x0d1a, 0x0d1b, 0x0d1e, 0x0d22,
+    0x0d26, 0x0d2a, 0x0d2b, 0x0d2e,
+]
+
+[[row]]
+id = "intel-gpu"
+group = "intel-gpu"
+reason = "an Intel GPU, Gen8 (Broadwell) or newer: Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver"
+source = [
+    "https://github.com/intel/media-driver (README: Broadwell and newer)",
+    "https://wiki.archlinux.org/title/Hardware_video_acceleration",
+]
+packages = ["intel-media-driver", "vulkan-intel"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x8086
+class = 0x03
+
+# ---------------------------------------------------------- AMD graphics
+
+[[row]]
+id = "amd-gpu-radeon-driver"
+group = "amd-gpu"
+reason = "an AMD GPU the kernel drives with radeon (TeraScale, or GCN 1 and 2 left to radeon): Mesa's OpenGL and its VA-API in mesa; Vulkan (RADV) needs amdgpu"
+source = ["https://wiki.archlinux.org/title/AMDGPU"]
+note = "this AMD GPU runs on the older radeon driver: no Vulkan, and the desktop may be slow"
+[[row.when]]
+[row.when.pci]
+vendor = 0x1002
+class = 0x03
+drivers = ["radeon"]
+
+[[row]]
+id = "amd-gpu"
+group = "amd-gpu"
+reason = "an AMD GPU: Vulkan through Mesa's RADV (vulkan-radeon); video decoding is Mesa's own (radeonsi, in mesa since libva-mesa-driver was merged into it)"
+source = [
+    "https://wiki.archlinux.org/title/Vulkan",
+    "Arch mesa 1:26.3.1-3: provides libva-mesa-driver, usr/lib/dri/radeonsi_drv_video.so",
+]
+packages = ["vulkan-radeon"]
+[[row.when]]
+[row.when.pci]
+vendor = 0x1002
+class = 0x03
+
+# -------------------------------------------------------- NVIDIA graphics
+#
+# Which driver an NVIDIA GPU gets is decided by its PCI device id, from
+# NVIDIA's own lists, never by its marketing name:
+#
+# * Turing and newer have the GSP processor NVIDIA's open kernel modules
+#   need. The open modules' README (620.85.02) lists 843 device ids, from
+#   0x1e02 (TITAN RTX) to 0x31c3 (GB300); every NVIDIA GPU older than
+#   Turing has an id below 0x1e00. So any NVIDIA display device from
+#   0x1e00 up gets nvidia-open, including ids newer than this table
+#   (Blackwell 0x2b80.., GB10 0x2e12, and what comes after).
+# * Maxwell, Pascal and Volta: NVIDIA's 590 driver dropped them, and Arch
+#   replaced its `nvidia` package with `nvidia-open` (nvidia-open
+#   620.73.04-2: replaces nvidia<=580.119.02-2). Their last driver is the
+#   580 branch. The ids are exactly those NVIDIA's 580.196.07 README
+#   (Appendix A, "Current NVIDIA GPUs") lists below 0x1e00: 160 of them,
+#   0x1340 to 0x1df6. The list is closed: no new GPU will join it.
+# * Anything else below 0x1e00 (Kepler, whose last driver is 470, and
+#   older) is left to nouveau, the kernel's own driver, with Mesa.
+
+[[row]]
+id = "nvidia-turing-and-newer"
+group = "nvidia-driver"
+reason = "an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm"
+source = [
+    "https://github.com/NVIDIA/open-gpu-kernel-modules (README 620.85.02: supported ids 0x1e02-0x31c3)",
+    "https://wiki.archlinux.org/title/NVIDIA",
+    "Arch nvidia-open 620.73.04-2 on snapshot 2026/11/29",
+]
+packages = ["nvidia-open", "nvidia-utils"]
+# Arch's nvidia-utils turns modeset on by its own patch (since
+# 560.35.03-5), and NVIDIA turns fbdev on with modeset since 570. Written
+# out so Simurvan's boot does not hang on a packager's patch (the AUR's
+# 580 branch is packaged by others).
+cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+ranges = [[0x1e00, 0xffff]]
+
+[[row]]
+id = "nvidia-maxwell-pascal-volta"
+group = "nvidia-driver"
+reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; it is not in Arch's repositories (AUR: nvidia-580xx-dkms, nvidia-580xx-utils)"
+source = [
+    "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/supportedchips.html",
+    "https://aur.archlinux.org/packages/nvidia-580xx-dkms (580.196.07-1 on 2026-12-04)",
+]
+# DKMS builds the module against the installed kernel's headers. ADR 0042
+# H2 may build a module package for Simurvan's kernel into [simurvan]
+# instead; this row changes with it.
+packages = ["linux-headers"]
+aur = ["nvidia-580xx-dkms", "nvidia-580xx-utils"]
+cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+note = "NVIDIA's 580 legacy driver is not in Arch's repositories: it is installed once Simurvan builds it into [simurvan] (ADR 0042 H2); until then this GPU runs on nouveau"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+devices = [
+    0x1340, # NVIDIA GeForce 830M
+    0x1341, # NVIDIA GeForce 840M
+    0x1344, # NVIDIA GeForce 845M
+    0x1346, # NVIDIA GeForce 930M
+    0x1347, # NVIDIA GeForce 940M
+    0x1348, # NVIDIA GeForce 945M
+    0x1349, # NVIDIA GeForce 930M
+    0x134b, # NVIDIA GeForce 940MX
+    0x134d, # NVIDIA GeForce 940MX
+    0x134e, # NVIDIA GeForce 930MX
+    0x134f, # NVIDIA GeForce 920MX
+    0x137a, # Quadro K620M
+    0x137b, # Quadro M520
+    0x1380, # NVIDIA GeForce GTX 750 Ti
+    0x1381, # NVIDIA GeForce GTX 750
+    0x1382, # NVIDIA GeForce GTX 745
+    0x1390, # NVIDIA GeForce 845M
+    0x1391, # NVIDIA GeForce GTX 850M
+    0x1392, # NVIDIA GeForce GTX 860M
+    0x1393, # NVIDIA GeForce 840M
+    0x1398, # NVIDIA GeForce 845M
+    0x1399, # NVIDIA GeForce 945M
+    0x139a, # NVIDIA GeForce GTX 950M
+    0x139b, # NVIDIA GeForce GTX 960M
+    0x139c, # NVIDIA GeForce 940M
+    0x139d, # NVIDIA GeForce GTX 750 Ti
+    0x13b0, # Quadro M2000M
+    0x13b1, # Quadro M1000M
+    0x13b2, # Quadro M600M
+    0x13b3, # Quadro K2200M
+    0x13b4, # Quadro M620
+    0x13b6, # Quadro M1200
+    0x13b9, # NVS 810
+    0x13ba, # Quadro K2200
+    0x13bb, # Quadro K620
+    0x13bc, # Quadro K1200
+    0x13c0, # NVIDIA GeForce GTX 980
+    0x13c2, # NVIDIA GeForce GTX 970
+    0x13d7, # NVIDIA GeForce GTX 980M
+    0x13d8, # NVIDIA GeForce GTX 970M
+    0x13d9, # NVIDIA GeForce GTX 965M
+    0x13da, # NVIDIA GeForce GTX 980
+    0x13f0, # Quadro M5000
+    0x13f1, # Quadro M4000
+    0x13f2, # Tesla M60
+    0x13f3, # Tesla M6
+    0x13f8, # Quadro M5000M
+    0x13f9, # Quadro M4000M
+    0x13fa, # Quadro M3000M
+    0x13fb, # Quadro M5500
+    0x1401, # NVIDIA GeForce GTX 960
+    0x1402, # NVIDIA GeForce GTX 950
+    0x1406, # NVIDIA GeForce GTX 960
+    0x1407, # NVIDIA GeForce GTX 750
+    0x1427, # NVIDIA GeForce GTX 965M
+    0x1430, # Quadro M2000
+    0x1431, # Tesla M4
+    0x1436, # Quadro M2200
+    0x15f0, # Quadro GP100
+    0x15f7, # Tesla P100-PCIE-12GB
+    0x15f8, # Tesla P100-PCIE-16GB
+    0x15f9, # Tesla P100-SXM2-16GB
+    0x1617, # NVIDIA GeForce GTX 980M
+    0x1618, # NVIDIA GeForce GTX 970M
+    0x1619, # NVIDIA GeForce GTX 965M
+    0x161a, # NVIDIA GeForce GTX 980
+    0x1667, # NVIDIA GeForce GTX 965M
+    0x174d, # NVIDIA GeForce MX130
+    0x174e, # NVIDIA GeForce MX110
+    0x179c, # NVIDIA GeForce 940MX
+    0x17c2, # NVIDIA GeForce GTX TITAN X
+    0x17c8, # NVIDIA GeForce GTX 980 Ti
+    0x17f0, # Quadro M6000
+    0x17f1, # Quadro M6000 24GB
+    0x17fd, # Tesla M40
+    0x1b00, # NVIDIA TITAN X (Pascal)
+    0x1b02, # NVIDIA TITAN Xp
+    0x1b06, # NVIDIA GeForce GTX 1080 Ti
+    0x1b30, # Quadro P6000
+    0x1b38, # Tesla P40
+    0x1b80, # NVIDIA GeForce GTX 1080
+    0x1b81, # NVIDIA GeForce GTX 1070
+    0x1b82, # NVIDIA GeForce GTX 1070 Ti
+    0x1b83, # NVIDIA GeForce GTX 1060 6GB
+    0x1b84, # NVIDIA GeForce GTX 1060 3GB
+    0x1b87, # NVIDIA P104-100
+    0x1ba0, # NVIDIA GeForce GTX 1080
+    0x1ba1, # NVIDIA GeForce GTX 1070
+    0x1ba2, # NVIDIA GeForce GTX 1070
+    0x1bb0, # Quadro P5000
+    0x1bb1, # Quadro P4000
+    0x1bb3, # Tesla P4
+    0x1bb4, # Tesla P6
+    0x1bb5, # Quadro P5200
+    0x1bb6, # Quadro P5000
+    0x1bb7, # Quadro P4000
+    0x1bb8, # Quadro P3000
+    0x1bb9, # Quadro P4200
+    0x1bbb, # Quadro P3200
+    0x1bc7, # NVIDIA P104-101
+    0x1be0, # NVIDIA GeForce GTX 1080
+    0x1be1, # NVIDIA GeForce GTX 1070
+    0x1c02, # NVIDIA GeForce GTX 1060 3GB
+    0x1c03, # NVIDIA GeForce GTX 1060 6GB
+    0x1c04, # NVIDIA GeForce GTX 1060 5GB
+    0x1c06, # NVIDIA GeForce GTX 1060 6GB
+    0x1c07, # NVIDIA P106-100
+    0x1c09, # NVIDIA P106-090
+    0x1c20, # NVIDIA GeForce GTX 1060
+    0x1c21, # NVIDIA GeForce GTX 1050 Ti
+    0x1c22, # NVIDIA GeForce GTX 1050
+    0x1c23, # NVIDIA GeForce GTX 1060
+    0x1c30, # Quadro P2000
+    0x1c31, # Quadro P2200
+    0x1c60, # NVIDIA GeForce GTX 1060
+    0x1c61, # NVIDIA GeForce GTX 1050 Ti
+    0x1c62, # NVIDIA GeForce GTX 1050
+    0x1c81, # NVIDIA GeForce GTX 1050
+    0x1c82, # NVIDIA GeForce GTX 1050 Ti
+    0x1c83, # NVIDIA GeForce GTX 1050
+    0x1c8c, # NVIDIA GeForce GTX 1050 Ti
+    0x1c8d, # NVIDIA GeForce GTX 1050
+    0x1c8f, # NVIDIA GeForce GTX 1050 Ti
+    0x1c90, # NVIDIA GeForce MX150
+    0x1c91, # NVIDIA GeForce GTX 1050
+    0x1c92, # NVIDIA GeForce GTX 1050
+    0x1c94, # NVIDIA GeForce MX350
+    0x1c96, # NVIDIA GeForce MX350
+    0x1cb1, # Quadro P1000
+    0x1cb2, # Quadro P600
+    0x1cb3, # Quadro P400
+    0x1cb6, # Quadro P620
+    0x1cba, # Quadro P2000
+    0x1cbb, # Quadro P1000
+    0x1cbc, # Quadro P600
+    0x1cbd, # Quadro P620
+    0x1cfa, # Quadro P2000
+    0x1cfb, # Quadro P1000
+    0x1d01, # NVIDIA GeForce GT 1030
+    0x1d02, # NVIDIA GeForce GT 1010
+    0x1d10, # NVIDIA GeForce MX150
+    0x1d11, # NVIDIA GeForce MX230
+    0x1d12, # NVIDIA GeForce MX150
+    0x1d13, # NVIDIA GeForce MX250
+    0x1d16, # NVIDIA GeForce MX330
+    0x1d33, # Quadro P500
+    0x1d34, # Quadro P520
+    0x1d52, # NVIDIA GeForce MX250
+    0x1d81, # NVIDIA TITAN V
+    0x1db1, # Tesla V100-SXM2-16GB
+    0x1db3, # Tesla V100-FHHL-16GB
+    0x1db4, # Tesla V100-PCIE-16GB
+    0x1db5, # Tesla V100-SXM2-32GB
+    0x1db6, # Tesla V100-PCIE-32GB
+    0x1db7, # Tesla V100-DGXS-32GB
+    0x1db8, # Tesla V100-SXM3-32GB
+    0x1dba, # Quadro GV100
+    0x1df0, # Tesla PG500-216
+    0x1df2, # Tesla PG503-216
+    0x1df6, # Tesla V100S-PCIE-32GB
+]
+
+[[row]]
+id = "nvidia-n1x"
+group = "nvidia-driver"
+reason = "NVIDIA's N1X (RTX Spark) and GB10 on aarch64: its GPU needs NVIDIA's kernel support for the SoC, which Simurvan does not ship yet; scope as Omarchy's: ASUS ProArt P14 and P16, Dell XPS 16"
+source = ["https://github.com/NVIDIA/open-gpu-kernel-modules (README 620.85.02: 0x2e03, 0x2e06, 0x2e13 RTX Spark N1X; 0x2e12 GB10)"]
+note = "N1X support is a placeholder: its kernel comes in a later change (ADR 0042); the desktop draws in software until then (ADR 0036)"
+[[row.when]]
+arch = ["aarch64"]
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+devices = [0x2e03, 0x2e06, 0x2e12, 0x2e13]
+
+[[row]]
+id = "nvidia-nouveau"
+group = "nvidia-driver"
+reason = "an NVIDIA GPU no NVIDIA driver Simurvan ships supports (Kepler and older): nouveau, the kernel's own driver, with Mesa's OpenGL"
+source = ["https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/supportedchips.html (Kepler: the 470 legacy list)"]
+note = "this NVIDIA GPU runs on nouveau: the desktop may be slow; when it cannot draw, the login screen and the shell draw in software (ADR 0036), over the boot screen's night (ADR 0040)"
+[[row.when]]
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+
+[[row]]
+id = "nvidia-hybrid"
+reason = "an NVIDIA GPU beside an Intel or AMD one: the desktop stays on the integrated GPU, and prime-run starts a program on the NVIDIA GPU"
+source = ["https://wiki.archlinux.org/title/PRIME#PRIME_render_offload"]
+packages = ["nvidia-prime"]
+[[row.when]]
+arch = ["x86_64"]
+battery = true
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+ranges = [[0x1e00, 0xffff]]
+[row.when.with_pci]
+vendor = 0x8086
+class = 0x03
+[[row.when]]
+arch = ["x86_64"]
+battery = true
+[row.when.pci]
+vendor = 0x10de
+class = 0x03
+ranges = [[0x1e00, 0xffff]]
+[row.when.with_pci]
+vendor = 0x1002
+class = 0x03
+
+# ------------------------------------------------------- Makers' machines
+
+[[row]]
+id = "framework"
+reason = "a Framework laptop: framework_tool, Framework's own tool for its embedded controller (battery charge limit, firmware versions, expansion cards)"
+source = [
+    "https://github.com/FrameworkComputer/framework-system",
+    "Arch framework-system 0.6.7-1 on snapshot 2026/11/29",
+]
+packages = ["framework-system"]
+[[row.when]]
+[row.when.dmi]
+sys_vendor = "Framework"
+
+[[row]]
+id = "asus-rog"
+reason = "an ASUS ROG or TUF laptop: asusd and asusctl (keyboard light, charge limit, fan and power profiles); its own udev rule starts asusd on these machines, nothing to enable"
+source = [
+    "https://gitlab.com/asus-linux/asusctl (README; data/asusd.rules)",
+    "Arch asusctl 6.5.0-1 on snapshot 2026/11/29",
+]
+packages = ["asusctl"]
+[[row.when]]
+[row.when.dmi]
+sys_vendor = "ASUS*"
+product_family = "*ROG*"
+[[row.when]]
+[row.when.dmi]
+sys_vendor = "ASUS*"
+product_family = "*TUF*"
+[[row.when]]
+# The N-KEY keyboard asusctl names as the mark of a supported laptop.
+[row.when.usb]
+vendor = 0x0b05
+products = [0x1866, 0x19b6]
+
+[[row]]
+id = "microsoft-surface"
+reason = "a Microsoft Surface: its touch screen and pen need iptsd and the linux-surface kernel's patches, neither in Arch's repositories"
+source = ["https://github.com/linux-surface/linux-surface/wiki/Installation-and-Setup"]
+note = "the Surface's touch screen and pen are not supported yet (ADR 0042 H4); its keyboard's modules are read from sysfs like any keyboard's (ADR 0033)"
+[[row.when]]
+[row.when.dmi]
+sys_vendor = "Microsoft Corporation"
+product_name = "Surface*"
+
+[[row]]
+id = "apple-t2"
+reason = "an Intel Mac with Apple's T2 chip (PCI 106b:1801/1802): keyboard, trackpad and sound go through the T2, which needs the t2linux kernel (linux-t2), not in Arch's repositories"
+source = ["https://wiki.t2linux.org/"]
+note = "this Mac's T2 chip needs a kernel Simurvan does not ship: the internal keyboard, trackpad and sound will not work (ADR 0042 H4)"
+[[row.when]]
+arch = ["x86_64"]
+[row.when.pci]
+vendor = 0x106b
+devices = [0x1801, 0x1802]

@@ -867,6 +867,17 @@ stage1() {
         grep -qP '^ok\tfirmware\tUEFI$' /var/log/simurvan/hardware.txt &&
         ! grep -q '^stop' /var/log/simurvan/hardware.txt &&
         pass "the hardware report went with the system (UEFI, no stop)" || fail "hardware record" "$(cat /var/log/simurvan/hardware.txt 2>&1)"
+    # ADR 0042 H2a: the hardware plan's record went with it; this VM (virtio
+    # GPU, a hypervisor CPU) gets no GPU driver, no microcode row, no
+    # kernel argument and no module file, and nothing fell back.
+    jq -e '.format == 1 and .source == "image"
+        and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode"))] | length) == 0
+        and (.added | length) == 0 and (.cmdline | length) == 0
+        and (.fallback | length) == 0
+        and (.kernel_cmdline | type) == "string"' /var/lib/simurvan/hardware-plan.json >/dev/null 2>&1 &&
+        [[ ! -e /etc/modprobe.d/simurvan-hardware.conf ]] &&
+        pass "the hardware plan's record went with the system (no GPU driver for this VM, nothing fell back)" ||
+        fail "hardware plan record" "$(head -c 3000 /var/lib/simurvan/hardware-plan.json 2>&1)"
     # ADR 0027 decision 2: the install's journal went with the system and
     # ends with the install finished.
     tail -n1 /var/log/simurvan/install.jsonl 2>/dev/null | grep -q '"event":"installed"' &&

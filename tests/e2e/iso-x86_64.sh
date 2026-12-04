@@ -76,6 +76,8 @@ e2e_live_script iso "$WORK/www/live.sh"
 install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
 # A hardware row's settings through the later path (iso-guest.sh, boots 12, 13).
 install -m644 "$HERE/hw-settings-guest.sh" "$WORK/www/guest/hw-settings-guest.sh"
+# Each boot keeps its own journal (iso-guest.sh; guest_log below).
+install -m644 "$HERE/journal-lib.sh" "$WORK/www/guest/journal-lib.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
 # The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
 install -m755 "$HERE/portal_chooser.py" "$WORK/www/guest/portal_chooser.py"
@@ -256,17 +258,47 @@ kernel_pid=$!
 wait "$canary_pid" || true
 wait "$kernel_pid" || true
 say "both chains ended in $((SECONDS - t0)) s"
-# The guest's own log (full command output) from its @log subvolume.
+# shellcheck source=tests/e2e/journal-lib.sh
+source "$HERE/journal-lib.sh"
+# The guest's own log (full command output) from its @log subvolume, and
+# the journal of every boot of the chain (journal-lib.sh): the record each
+# boot made before it ended (journal-CHAIN-stageN.log) and the whole
+# persistent journal, shutdowns and boots cut short included
+# (journal-CHAIN.log).
 guest_log() { # guest_log CHAIN: from that chain's layer
     command -v qemu-nbd >/dev/null && sudo -n true 2>/dev/null || return 0
     sudo modprobe nbd max_part=8 || return 0
-    sudo qemu-nbd -r -c /dev/nbd0 "$WORK/chain-$1.qcow2" || return 0
+    # --snapshot, not -r: a layer whose last boot ended without unmounting
+    # (a time limit, a panic, a power cut) has a btrfs log to replay, which
+    # Linux refuses on a read-only device ("log replay required on RO
+    # media"): exactly the run whose journal is wanted would have none.
+    # The replay's writes go to a temporary overlay; the layer is untouched.
+    sudo qemu-nbd --snapshot -c /dev/nbd0 "$WORK/chain-$1.qcow2" || return 0
     sleep 2
-    local mnt
+    local mnt root f
     mnt=$(mktemp -d)
+    root=$(mktemp -d)
     if sudo mount -o ro,subvol=@log /dev/nbd0p2 "$mnt"; then
         # shellcheck disable=SC2024  # the copy belongs to the runner, not root
         sudo cat "$mnt/e2e/log" >"$WORK/guest-$1.log" 2>/dev/null || true
+        for f in "$mnt"/e2e/journal/*.log; do
+            [[ -e $f ]] || continue
+            # shellcheck disable=SC2024
+            sudo cat "$f" >"$WORK/journal-$(basename "$f")" 2>/dev/null || true
+        done
+        # The guest's root, read-only, with its @log, /proc and /dev: its
+        # own journalctl reads its journal there (the host's may be older
+        # than the files' format).
+        if sudo mount -o ro,subvol=@ /dev/nbd0p2 "$root" && sudo mount -o ro,subvol=@log /dev/nbd0p2 "$root/var/log" &&
+            sudo mount -t proc proc "$root/proc" && sudo mount --bind /dev "$root/dev"; then
+            E2E_SUDO="sudo -n" e2e_journal_export "$WORK/journal-$1.log" "$root" "$root/var/log/journal" ||
+                say "$1: no journal read from the layer ($(head -c 300 "$WORK/journal-$1.log"))"
+        else
+            say "$1: cannot mount the layer's root to read its journal"
+        fi
+        for f in dev proc var/log ''; do
+            if mountpoint -q "$root/$f"; then sudo umount "$root/$f" || true; fi
+        done
         # The desktop after the login, as saman's Hyprland drew it (grim).
         if [[ $1 == canary ]]; then
             # shellcheck disable=SC2024

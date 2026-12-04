@@ -1,0 +1,21 @@
+Commit title: feat(packaging): build the NVIDIA 580 legacy driver for [simurvan] (ADR 0042 H2b)
+M .github/workflows/ci.yml
+M CHANGELOG.md
+M crates/simurvan-install-core/src/hardware_install.rs
+M crates/simurvan-install-core/src/hardware_plan.rs
+M crates/simurvan-install-core/src/steps.rs
+M packaging/README.md
+M packaging/build-packages.sh
+M packaging/move-snapshot.sh
+A packaging/nvidia-580xx-utils/PKGBUILD
+A packaging/nvidia-580xx-utils/nvidia-580xx-utils.install
+A packaging/nvidia-580xx/PKGBUILD
+M system/usr/share/simurvan/config/hardware.toml
+M tests/move_snapshot_test.sh
+A tests/nvidia_580xx_test.sh
+Deletions: none
+
+Pull request description:
+Adds Simurvan's own recipes for NVIDIA's 580 legacy driver (Maxwell, Pascal, Volta): nvidia-580xx-utils (user space) and nvidia-580xx (kernel modules prebuilt for the snapshot's exact linux 7.3.6.arch1-1, no DKMS), both from NVIDIA's 580.196.07 .run pinned by sha256 0aab0518…69ce; renames the table's `aur` to `simurvan` (record format 2); move-snapshot.sh follows kernel patch releases and stops at a new series. Not yet built or published by the Packages workflow (Codeberg mirror terms and quota pending), and the installer still leaves these GPUs on nouveau (it does not read [simurvan]).
+Local checks: fmt, clippy -D warnings, cargo test --all --locked, cargo +1.89 check, 4 shellcheck (0.11.0) invocations, all CI shell tests, move_snapshot_test, nvidia_580xx_test (51/51 with the real .run): all pass.
+Not run: makepkg, Packages workflow, package_test/repo_test (Arch), ISO/E2E, real hardware.

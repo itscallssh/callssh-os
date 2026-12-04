@@ -5,6 +5,12 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0040)
+- No black frame between the boot screen and the login screen. greetd puts tty1 in text mode before the login screen, and the kernel then shows the console over anything (`FB_ACTIVATE_KD_TEXT`): that console was black (run 47254330217: a fully black screen for about a second). The console's colour 0 is now the boot screen's night, rgb(10, 16, 39) (`vt.default_red=10 vt.default_grn=16 vt.default_blu=39` on every boot entry; machines installed earlier get it with their next `simurvan update`), the greeter's Hyprland shows the same night, and the login screen fades in over it. Text consoles are on that blue too.
+
+### Added (ADR 0040)
+- The ISO E2E install job and the dual-boot job watch boot 1 from the boot screen to the login screen, a screen every 0.1 s (`qmp_shots.py` `QMP_WATCH`, `check_handoff.py`): a black screen after the boot screen fails the run; `handoff.tsv` and `shots/boot1-handoff-*.png` are published with the run.
+
 ### Changed (ADR 0039)
 - A faster install: 105.2 s to 57.8 s and 56.8 s by the installer's own count in the ISO E2E install job (runs 47222098652, 47231049804 and 47235727710; release ISO before, fast ISO after, so part of the gain is the compression; the whole install VM went from 440 to 454 s to 378 and 379 s on fast ISOs). The live system's files are copied by threads of their own while the archive unpacks, from a second read-only mount of the live root image that decompresses on every processor, each file checked against its SHA-256 (step 7: 77 s to 30 to 35 s); one `sync` before the installed mark instead of one per file; a package the image already holds in that build is not copied again, and `fc-cache` no longer rebuilds every cache. The boot images stay `mkinitcpio -P`: building both side by side was not measurably faster. 20 s, the target asked for, is not reachable on the CI runners' two vCPUs (floor near 45 s); real hardware is not measured.
 

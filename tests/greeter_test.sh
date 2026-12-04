@@ -194,5 +194,37 @@ check "qs's output goes to the journal" grep -qF 'systemd-cat -t simurvan-greete
 check "the instance is written for the watchdog" grep -qF '$SIMURVAN_GREETER_STATE/instance' "$GREETER_LUA"
 check "the greeter's layer is the one the watchdog looks for" grep -qF 'WlrLayershell.namespace: "simurvan-greeter"' "$ROOT/shell/greeter/Greeter.qml"
 
+# ADR 0040: one night from the boot screen to the login screen. The
+# console's colour 0 (the kernel's command line, as the installer and the
+# machine state write it) and the greeter's Hyprland background are the
+# same colour, the middle of the boot screen's gradient; the greeter's
+# window is transparent and rises over it.
+STATE_RS=$ROOT/crates/simurvan-system/src/state.rs
+STEPS_RS=$ROOT/crates/simurvan-install-core/src/steps.rs
+SCRIPT=$ROOT/system/usr/share/simurvan/boot/plymouth/simurvan.script
+night=$(printf '%02x%02x%02x' "$(grep -oP '^ +"vt\.default_red=\K[0-9]+(?=",$)' "$STATE_RS")" \
+    "$(grep -oP '^ +"vt\.default_grn=\K[0-9]+(?=",$)' "$STATE_RS")" "$(grep -oP '^ +"vt\.default_blu=\K[0-9]+(?=",$)' "$STATE_RS")")
+check "the machine state gives the console's colour 0" test "$night" = 0a1027
+for p in vt.default_red=10 vt.default_grn=16 vt.default_blu=39; do
+    check "the installer's command line has $p" grep -qE "pub const QUIET: &str = \".* $p( |\")" "$STEPS_RS"
+done
+check "the greeter's Hyprland shows the same night" grep -qF "background_color = \"rgb($night)\"" "$GREETER_LUA"
+# Within 1 of it on each channel (the script's colours are fractions).
+near_middle() {
+    python3 - "$SCRIPT" "$night" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1]).read()
+top = [float(v) for v in re.search(r"SetBackgroundTopColor\(([^)]*)\)", text).group(1).split(",")]
+bottom = [float(v) for v in re.search(r"SetBackgroundBottomColor\(([^)]*)\)", text).group(1).split(",")]
+night = bytes.fromhex(sys.argv[2])
+sys.exit(0 if all(abs((t + b) / 2 * 255 - n) <= 1 for t, b, n in zip(top, bottom, night)) else 1)
+PY
+}
+check "the night is the middle of the boot screen's gradient" near_middle
+check "the greeter's window is transparent over it" grep -qF 'color: "transparent"' "$ROOT/shell/greeter/Greeter.qml"
+check "and its background rises with the rest" grep -qF 'id: face' "$ROOT/shell/greeter/Greeter.qml"
+
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

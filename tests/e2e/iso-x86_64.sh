@@ -110,7 +110,7 @@ cp -- "$vars" "$WORK/vars.fd"
 e2e_accel
 
 mkdir -p -- "$WORK/shots"
-rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv"
+rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv" "$WORK/handoff.tsv"
 # The runner says here, on the guest's web server, when it has taken a
 # screen the guest asked for (qmp_shots.py QMP_SHOT_ACKS): iso-live.sh
 # changes the screen only after that.
@@ -126,7 +126,11 @@ vm() { # vm <name> <disk> <vars> <seconds> <extra qemu args...>: serial log $WOR
     # install chose (iso-live.sh).
     local layout=de
     [[ $name == install ]] && layout=us
-    QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+    # Boot 1 is also watched closely from the boot screen to the login
+    # screen (ADR 0040, check_handoff.py): a screen every 0.1 s.
+    local watch=''
+    [[ $name == boot1 ]] && watch=$WORK/handoff.tsv
+    QMP_WATCH=$watch QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     local rc=0
@@ -289,6 +293,18 @@ for s in greeter:check_greeter.py desktop:check_desktop.py desktop-apps:check_de
         ok=0
     fi
 done
+# ADR 0040: from the boot screen to the login screen on boot 1, a screen
+# every 0.1 s (handoff.tsv; the screens where it changed are
+# shots/boot1-handoff-*.png): never a black one.
+if [[ ! -s $WORK/handoff.tsv ]]; then
+    say "FAIL boot 1 was not watched from the boot screen to the login screen (no handoff.tsv)"
+    ok=0
+elif verdict=$(python3 "$HERE/check_handoff.py" "$WORK/handoff.tsv"); then
+    say "PASS boot 1 went from the boot screen to the login screen without a black frame: $verdict"
+else
+    say "FAIL boot 1, from the boot screen to the login screen: $verdict (handoff.tsv, shots/boot1-handoff-*.png)"
+    ok=0
+fi
 # Boot 1's login to the shell's layers (iso-guest.sh, E2E-TIME), for the
 # run's speed summary; a missing measure is a failure there.
 login_ms=$(grep -aoE 'E2E-TIME login-to-shell-layers [0-9]+' "$WORK/boot1.log" 2>/dev/null | grep -oE '[0-9]+$' | head -n1)

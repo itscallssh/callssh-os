@@ -33,6 +33,14 @@ when QMP_ONCE_MARKER appears in the log, or QMP_ONCE_AFTER seconds after
 the start (default 10), whichever comes first. The ISO's own boot menu
 (systemd-boot), where the test adds its parameters to the entry's line.
 
+With LOG and QMP_WATCH (a TSV path) in the environment it also watches
+the handoff from the boot screen to the login screen (ADR 0040): every
+QMP_WATCH_EVERY seconds (default 0.1) the screen is taken as raw PPM and
+sorted (check_handoff.py), one TSV line each, until QMP_WATCH_UNTIL
+(default E2E-GREETER-READY) appears in the log; the screens where the
+kind changes, and every black one, are kept as PREFIX-handoff-*.png.
+check_handoff.py TSV judges it.
+
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG [MARKER TEXT]]]
 
 QMP_TYPE_TEXT may be empty: Enter alone, again and again (Ventoy's menus).
@@ -49,6 +57,9 @@ import os
 import socket
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_handoff import Watcher  # noqa: E402
 
 MAX_FRAMES = 400
 # Characters TEXT may hold, as QEMU key codes.
@@ -177,6 +188,17 @@ def main() -> int:
         once_after = float(os.environ.get("QMP_ONCE_AFTER", "10"))
         log_path = sys.argv[5] if len(sys.argv) >= 6 else None
         acks = os.environ.get("QMP_SHOT_ACKS", "")
+        watcher = None
+        if os.environ.get("QMP_WATCH") and log_path:
+            watcher = Watcher(
+                os.environ["QMP_WATCH"],
+                out,
+                prefix,
+                log_path,
+                os.environ.get("QMP_WATCH_UNTIL", "E2E-GREETER-READY"),
+                float(os.environ.get("QMP_WATCH_EVERY", "0.1")),
+            )
+        next_frame = t0
         while True:
             if log_path:
                 try:
@@ -246,29 +268,38 @@ def main() -> int:
                         call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     typed = True
+            watching = watcher is not None and not watcher.done
+            if watching:
+                watcher.tick(call, time.time() - t0)
+                watching = not watcher.done
+            now = time.time()
             if n >= MAX_FRAMES:
-                if not typing or typed:
+                if (not typing or typed) and not watching:
                     break
                 # No more pictures, but still waiting to type: ask QEMU
                 # something cheap, so its exit ends this loop (EOFError)
                 # instead of a wait that outlives the VM (2026-12-03: the
                 # install's 400th frame came before its reboot, and the
                 # job hung until it was cancelled).
-                call({"execute": "query-status"})
-                time.sleep(interval)
-                continue
-            r = call({"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}})
-            if "return" in r and os.path.exists(tmp):
-                data = open(tmp, "rb").read()
-                h = hashlib.sha256(data).hexdigest()
-                if h != last:
-                    n += 1
-                    name = f"{prefix}-{n:03d}-{int(time.time() - t0):04d}s.png"
-                    os.replace(tmp, os.path.join(out, name))
-                    last = h
-            time.sleep(interval)
+                if now >= next_frame:
+                    call({"execute": "query-status"})
+                    next_frame = now + interval
+            elif now >= next_frame:
+                next_frame = now + interval
+                r = call({"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}})
+                if "return" in r and os.path.exists(tmp):
+                    data = open(tmp, "rb").read()
+                    h = hashlib.sha256(data).hexdigest()
+                    if h != last:
+                        n += 1
+                        name = f"{prefix}-{n:03d}-{int(time.time() - t0):04d}s.png"
+                        os.replace(tmp, os.path.join(out, name))
+                        last = h
+            time.sleep(min(interval, watcher.every) if watching else interval)
     except (EOFError, OSError, ValueError):
         pass
+    if watcher is not None:
+        watcher.stop()
     return 0
 
 

@@ -5,7 +5,7 @@
 # screen and the desktop as they drew, at 1280x800 and at 1024x768, and
 # the screens a broken one leaves (black, the text login, the background
 # without the shell, the boot screen). Each checker passes only its own
-# screen.
+# screen. check_handoff.py's kinds of a screen on the same pictures.
 set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -57,6 +57,23 @@ expect 0 "desktop drawn, Nautilus opening over the bottom fifth" desktop "$SHOTS
 for s in black text-login desktop-no-shell desktop-nautilus-no-island greeter-gpu greeter-software greeter-qxl-1024 boot-screen; do
     expect 1 "desktop refuses $s" desktop "$SHOTS/$s.png"
 done
+
+# The text login on the console's night (ADR 0040: colour 0 is the boot
+# screen's night, rgb(10, 16, 39)): text-login.png with its black made
+# that colour. Still the text login, never the greeter.
+expect 0 "the text login on the night console is the text login" greeter --text-login "$SHOTS/text-login-night.png"
+expect 1 "greeter refuses the text login on the night console" greeter "$SHOTS/text-login-night.png"
+
+# What check_handoff.py (ADR 0040) sorts each screen of a boot into, on
+# real screens: the boot screen with the name (run 47254330217, boot 1 at
+# 5 s), the black frame that came 4 s later before the login screen, the
+# login screen, and the boot screen's night.
+kind() { local o; o=$(python3 "$E2E/check_handoff.py" --kind "$SHOTS/$1.png") && [[ $(cut -f2 <<<"$o") == "$2" ]]; }
+expect 0 "the boot screen with the name is the splash" kind boot-screen-name splash
+expect 0 "a black screen is black" kind black black
+expect 0 "the login screen is light" kind greeter-gpu light
+expect 0 "the text login on the night console is dark, not black" kind text-login-night dark
+expect 0 "the boot screen before the name is drawn is dark, not black" kind boot-screen dark
 
 # Not a PNG the reader takes: 2, never a pass.
 printf 'not a png' >"${TMPDIR:-/tmp}/pixel-checks-not.png"

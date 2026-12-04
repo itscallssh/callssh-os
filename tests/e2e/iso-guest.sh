@@ -281,6 +281,11 @@ login_screen() {
     grep -qw 'fbcon=nodefer' /proc/cmdline && grep -qw 'initramfs_async=0' /proc/cmdline &&
         pass "the installed kernel binds its console early (fbcon=nodefer) and unpacks the initramfs before init (initramfs_async=0)" ||
         fail "the installed kernel's command line lacks fbcon=nodefer or initramfs_async=0" "$(cat /proc/cmdline)"
+    # ADR 0040: the console's colour 0 is the boot screen's night,
+    # rgb(10, 16, 39), from the command line; the kernel took it.
+    [[ $(cut -d, -f1 /sys/module/vt/parameters/default_red),$(cut -d, -f1 /sys/module/vt/parameters/default_grn),$(cut -d, -f1 /sys/module/vt/parameters/default_blu) == 10,16,39 ]] &&
+        pass "the console's black is the boot screen's night (vt.default_red/grn/blu: 10,16,39)" ||
+        fail "console colour 0" "$(cat /proc/cmdline); $(cat /sys/module/vt/parameters/default_red /sys/module/vt/parameters/default_grn /sys/module/vt/parameters/default_blu 2>&1)"
     # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
     # partition, and the config written again unchanged (no other system).
     grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
@@ -317,6 +322,9 @@ login_screen() {
     grep -qx 'KEYMAP=de' /etc/vconsole.conf && grep -q 'kb_layout = "de,ir"' /etc/simurvan/keyboard.lua &&
         pass "the keyboard chosen at install: console de, login screen and desktop de,ir" ||
         fail "keyboard" "$(cat /etc/vconsole.conf /etc/simurvan/keyboard.lua 2>&1)"
+    # ADR 0040: when the boot screen let go and the login screen came, on
+    # the guest's clock (the host's handoff.tsv has the screens).
+    say "NOTE handoff: $(journalctl -b -o short-monotonic --no-pager -q -u plymouth-quit -u greetd -t simurvan-greeter 2>&1 | head -n 12 | tr '\n' ';')"
     sleep 3   # the field takes focus, the lights have faded in
     # What reached the screen, judged by its pixels on the host
     # (check_greeter.py): a greeter that runs and shows nothing passes

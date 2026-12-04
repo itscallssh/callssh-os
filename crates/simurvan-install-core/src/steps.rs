@@ -138,7 +138,11 @@ pub const DEVELOPER: [&str; 15] = [
 /// `initramfs_async=0` (ADR 0034): the initramfs is whole before init
 /// runs, so Plymouth never starts on a half-unpacked one and loses the
 /// passphrase prompt to the text console.
-pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0";
+///
+/// `vt.default_red=10 vt.default_grn=16 vt.default_blu=39` (ADR 0040): the
+/// console's black is the boot screen's night, so the console the kernel
+/// shows between the boot screen and the login screen is not black.
+pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39";
 
 /// The name the encrypted root is opened as (ADR 0024).
 pub const MAPPER: &str = "simurvan";
@@ -2160,7 +2164,13 @@ mod tests {
             );
         }
         for c in [cmdline("r", None), cmdline("r", Some("l"))] {
-            for p in ["fbcon=nodefer", "initramfs_async=0"] {
+            for p in [
+                "fbcon=nodefer",
+                "initramfs_async=0",
+                "vt.default_red=10",
+                "vt.default_grn=16",
+                "vt.default_blu=39",
+            ] {
                 assert!(c.split_whitespace().any(|w| w == p), "{p} not in {c}");
             }
         }

@@ -33,6 +33,12 @@ def is_boot_screen(path):
     def px(x, y):
         return rows[y][x * bpp : x * bpp + 3]
 
+    return shows_boot_screen(width, height, px)
+
+
+def shows_boot_screen(width, height, px):
+    """The test itself, on a screen given as px(x, y) -> (r, g, b): also
+    used on the raw screens check_handoff.py sorts while the VM runs."""
     corners = [(1, 1), (width - 2, 1), (1, height - 2), (width - 2, height - 2)]
     top = all(near(px(x, y), TOP) for x, y in corners[:2])
     bottom = all(near(px(x, y), BOTTOM) for x, y in corners[2:])

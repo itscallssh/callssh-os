@@ -10,8 +10,11 @@
 # network (no default route) it only says so and waits. With one, it
 # installs the missing packages through `simurvan update --add`: the
 # update's lock, its snapshot pair, health check and undo, the machine's
-# own Arch snapshot with pacman's signature checks, and the row's kernel
-# arguments written with them (the update's cmdline fact). A failure is not
+# own Arch snapshot with pacman's signature checks, and the rest of each
+# row applied with them exactly as the install applies it (the update's
+# state facts, ADR 0029: `cmdline` its kernel arguments, `modprobe` its
+# module lines with the initramfs built again, `services` its services;
+# simurvan_system::hardware_rows). A failure is not
 # a failed unit nor a failed boot: it is written down, doctor's `hardware`
 # check and the desktop's notice say it, and the next try waits 2, 5, 15,
 # 30, then 60 minutes, or less when a new network appears. Once everything

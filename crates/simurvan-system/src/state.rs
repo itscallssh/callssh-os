@@ -14,7 +14,7 @@
 //! (in the update's own directory, which snapper leaves alone) and written
 //! back by the update's undo ([`restore_config`]).
 
-use crate::{Error, Exec, Machine, gpu, io_err, limine};
+use crate::{Error, Exec, Machine, gpu, hardware_rows, io_err, limine};
 
 /// Kernel parameters every Simurvan boot entry carries, added to the
 /// entries of machines installed before them. The installer writes them
@@ -44,71 +44,24 @@ pub const CMDLINE_PARAMS: &[&str] = &[
 ];
 
 /// The install's record of the hardware plan (ADR 0042 H2a).
-pub const HARDWARE_RECORD: &str = "/var/lib/simurvan/hardware-plan.json";
+pub const HARDWARE_RECORD: &str = hardware_rows::RECORD;
 
 /// The kernel arguments of the hardware plan's rows the install left for
-/// the first boot with a network (ADR 0045: `later` and `pending` in
-/// [`HARDWARE_RECORD`]) whose packages are all installed now, sorted, each
-/// once. `simurvan-hardware-later` installs those packages through
-/// `simurvan update --add`, and this fact then writes the row's arguments
-/// in the same update (its snapshot pair, health check and undo): the row
-/// applied whole. A row whose packages are not all there gives none, so no
-/// driver's argument is ever written for a driver that is not installed.
+/// later (ADR 0045: `later` and `pending` in [`HARDWARE_RECORD`]; a row
+/// found at boot is recorded so too, ADR 0046) whose packages are all
+/// installed now, sorted, each once. `simurvan-hardware-later` installs
+/// those packages through `simurvan update --add`, and this fact then
+/// writes the row's arguments in the same update (its snapshot pair,
+/// health check and undo), as the `modprobe` and `services` facts write
+/// the rest of the row: the row applied whole. A row whose packages are
+/// not all there gives none, so no driver's argument is ever written for a
+/// driver that is not installed.
 pub fn hardware_params<E: Exec>(m: &Machine<E>) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(m.path(HARDWARE_RECORD)) else {
+    let Some(rows) = hardware_rows::read(&m.root) else {
         return Vec::new();
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let installed = installed_names(m);
-    let strs = |x: &serde_json::Value| -> Vec<String> {
-        x.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut out = std::collections::BTreeSet::new();
-    for row in v["rows"].as_array().into_iter().flatten() {
-        if row["later"] != true || row["status"] != "pending" {
-            continue;
-        }
-        let pkgs: Vec<String> = strs(&row["packages"])
-            .into_iter()
-            .chain(strs(&row["nonfree"]))
-            .collect();
-        if pkgs.is_empty() || !pkgs.iter().all(|p| installed.contains(p)) {
-            continue;
-        }
-        for a in strs(&row["cmdline"]) {
-            if !a.is_empty() && !a.contains(char::is_whitespace) {
-                out.insert(a);
-            }
-        }
-    }
-    out.into_iter().collect()
-}
-
-/// The names in pacman's local database (`%NAME%` of each `desc`).
-fn installed_names<E: Exec>(m: &Machine<E>) -> std::collections::BTreeSet<String> {
-    let Ok(dirs) = std::fs::read_dir(m.path("/var/lib/pacman/local")) else {
-        return std::collections::BTreeSet::new();
-    };
-    dirs.flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("desc")).ok())
-        .filter_map(|d| {
-            let mut l = d.lines();
-            while let Some(x) = l.next() {
-                if x == "%NAME%" {
-                    return l.next().map(|n| n.trim().to_owned());
-                }
-            }
-            None
-        })
-        .collect()
+    let installed = hardware_rows::installed_names(&m.root);
+    hardware_rows::cmdline(hardware_rows::later_installed(&rows, &installed))
 }
 
 /// Every parameter the entries must carry: [`CMDLINE_PARAMS`] and
@@ -223,6 +176,14 @@ pub fn check<E: Exec>(m: &Machine<E>) -> Vec<Report> {
             status: fstrim_status(m),
         },
         Report {
+            name: "modprobe",
+            status: modprobe_status(m),
+        },
+        Report {
+            name: "services",
+            status: services_status(m),
+        },
+        Report {
             name: "fallback",
             status: fallback_status(m),
         },
@@ -333,6 +294,113 @@ fn fstrim_status<E: Exec>(m: &Machine<E>) -> Status {
     } else {
         Status::Differs(format!("{FSTRIM_TIMER} is not enabled"))
     }
+}
+
+/// The hardware plan's module lines (ADR 0042 H2a), as the install
+/// writes them: [`hardware_rows::MODPROBE`] holds the lines of every row in
+/// effect, the rows the install applied and the rows left for later whose
+/// packages are installed now (ADR 0045, ADR 0046), in the same text the
+/// install writes. Without a readable record nothing is touched; a file
+/// without Simurvan's first line is the admin's.
+fn modprobe_status<E: Exec>(m: &Machine<E>) -> Status {
+    let Some(rows) = hardware_rows::read(&m.root) else {
+        return Status::Holds;
+    };
+    let installed = hardware_rows::installed_names(&m.root);
+    let effect = hardware_rows::in_effect(&rows, &installed);
+    let want = hardware_rows::modprobe_of(effect.iter().copied());
+    let have = std::fs::read_to_string(m.path(hardware_rows::MODPROBE)).ok();
+    match (want, have) {
+        (want, Some(have)) if want.as_deref() == Some(have.as_str()) => Status::Holds,
+        (_, Some(have)) if !hardware_rows::modprobe_is_ours(&have) => {
+            Status::Kept(format!("{} is the admin's", hardware_rows::MODPROBE))
+        }
+        (Some(_), _) => {
+            let from: Vec<&str> = effect
+                .iter()
+                .filter(|r| !r.modprobe.is_empty())
+                .map(|r| r.row.as_str())
+                .collect();
+            Status::Differs(format!(
+                "{} lacks the module lines of {}",
+                hardware_rows::MODPROBE,
+                from.join(", ")
+            ))
+        }
+        (None, Some(_)) => Status::Differs(format!(
+            "{} has module lines no hardware row in effect gives",
+            hardware_rows::MODPROBE
+        )),
+        (None, None) => Status::Holds,
+    }
+}
+
+/// [`hardware_rows::MODPROBE`] written (or removed) as the plan has it,
+/// then the boot images built again so modconf carries it into early
+/// boot, as the install builds them after writing it. Both images, not
+/// only the fallback: the default one is the one the next boot reads. The
+/// update copies `/boot` after the facts and its undo puts the images
+/// back, so a refused update leaves the initramfs as it was.
+fn converge_modprobe<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let Some(rows) = hardware_rows::read(&m.root) else {
+        return Ok(());
+    };
+    let installed = hardware_rows::installed_names(&m.root);
+    let path = m.path(hardware_rows::MODPROBE);
+    match hardware_rows::modprobe_of(hardware_rows::in_effect(&rows, &installed)) {
+        Some(text) => crate::write_atomic(&path, text.as_bytes())?,
+        None => std::fs::remove_file(&path).map_err(io_err(&path))?,
+    }
+    m.exec.output("mkinitcpio", &["-P"])?;
+    Ok(())
+}
+
+/// The services of the hardware plan's rows left for later whose packages
+/// are installed now (ADR 0045, ADR 0046), enabled as the install enables
+/// an applied row's: only units the system has. The install enabled its
+/// applied rows' services itself; a unit masked by the admin is kept.
+fn services_status<E: Exec>(m: &Machine<E>) -> Status {
+    let (off, masked) = hardware_services(m);
+    if !off.is_empty() {
+        return Status::Differs(format!(
+            "{} of the hardware plan not enabled",
+            off.join(" ")
+        ));
+    }
+    if masked.is_empty() {
+        Status::Holds
+    } else {
+        Status::Kept(format!("masked by the admin: {}", masked.join(" ")))
+    }
+}
+
+/// The hardware rows' services that are not enabled, and those masked.
+fn hardware_services<E: Exec>(m: &Machine<E>) -> (Vec<String>, Vec<String>) {
+    let Some(rows) = hardware_rows::read(&m.root) else {
+        return (Vec::new(), Vec::new());
+    };
+    let installed = hardware_rows::installed_names(&m.root);
+    let wanted = hardware_rows::services(hardware_rows::later_installed(&rows, &installed));
+    let (have, _lack) = hardware_rows::units_present(&m.root, &wanted);
+    let (masked, unmasked): (Vec<String>, Vec<String>) = have
+        .into_iter()
+        .partition(|u| hardware_rows::unit_masked(&m.root, u));
+    let off = unmasked
+        .into_iter()
+        .filter(|u| !hardware_rows::unit_enabled(&m.root, u))
+        .collect();
+    (off, masked)
+}
+
+fn converge_services<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
+    let (off, _) = hardware_services(m);
+    if off.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["enable", "--quiet"];
+    args.extend(off.iter().map(String::as_str));
+    m.exec.output("systemctl", &args)?;
+    Ok(())
 }
 
 /// Where [`PRESET`] stands: Simurvan's current text, mkinitcpio's own
@@ -455,6 +523,8 @@ pub fn converge<E: Exec>(m: &Machine<E>) -> Result<Vec<String>, Error> {
                 m.exec
                     .output("systemctl", &["enable", "--quiet", FSTRIM_TIMER])?;
             }
+            "modprobe" => converge_modprobe(m)?,
+            "services" => converge_services(m)?,
             "fallback" => converge_fallback(m)?,
             _ => continue,
         }
@@ -751,6 +821,162 @@ mod tests {
         // No record, or one that is not JSON: nothing beyond Simurvan's own.
         let _ = std::fs::write(m.path(HARDWARE_RECORD), "not json");
         assert_eq!(hardware_params(&m), Vec::<String>::new());
+    }
+
+    /// The record with Intel's thermald row applied by the install and a
+    /// row left for later (ADR 0045) or found at boot (ADR 0046) that gives
+    /// a package, a service and a module line; `installed` in pacman's
+    /// database, with the units of the installed packages.
+    fn later_row_record(root: &Path, installed: &[&str]) {
+        let rec = root.join(HARDWARE_RECORD.trim_start_matches('/'));
+        let _ = std::fs::create_dir_all(rec.parent().unwrap_or(root));
+        let _ = std::fs::write(
+            &rec,
+            r#"{"format":4,"rows":[
+              {"row":"applied-one","reason":"r","status":"applied","later":false,"packages":["a"],"nonfree":[],"cmdline":[],"modprobe":["options a x=1"],"services":["a.service"]},
+              {"row":"later-one","reason":"Later\n  one","status":"pending","later":true,"found":"boot","packages":["thermald"],"nonfree":[],"cmdline":[],"modprobe":["options thermal y=1"],"services":["thermald.service"]}]}"#,
+        );
+        for n in installed {
+            let d = root.join(format!("var/lib/pacman/local/{n}-1-1"));
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("desc"), format!("%NAME%\n{n}\n\n%VERSION%\n1-1\n"));
+            let u = root.join(format!("usr/lib/systemd/system/{n}.service"));
+            let _ = std::fs::create_dir_all(u.parent().unwrap_or(root));
+            let _ = std::fs::write(
+                &u,
+                "[Service]\nExecStart=/x\n[Install]\nWantedBy=multi-user.target\n",
+            );
+        }
+    }
+
+    fn enable_unit(root: &Path, unit: &str) -> impl Fn() + 'static {
+        let w = root.join("etc/systemd/system/multi-user.target.wants");
+        let unit = unit.to_owned();
+        move || {
+            let _ = std::fs::create_dir_all(&w);
+            let _ = std::os::unix::fs::symlink(
+                format!("/usr/lib/systemd/system/{unit}"),
+                w.join(&unit),
+            );
+        }
+    }
+
+    /// The install's file, for the applied row alone.
+    const APPLIED_MODPROBE: &str = "# Generated by Simurvan from the hardware plan (ADR 0042).\n\
+         # Not for editing: it is written again from the table. Why each line is\n\
+         # here: /var/lib/simurvan/hardware-plan.json, and\n\
+         # /usr/share/simurvan/config/hardware.toml for the rows.\n\
+         \n# applied-one: r\noptions a x=1\n";
+
+    #[test]
+    fn a_later_row_gets_its_services_and_module_lines_once_its_packages_are_installed() {
+        let full = full_cmdline();
+        let t = setup(&full, &full, true);
+        assert!(t.is_some(), "test machine");
+        let Some(t) = t else { return };
+        let r = t.path();
+        // As the install left it: the applied row's file and service.
+        later_row_record(r, &["a"]);
+        let conf = r.join(hardware_rows::MODPROBE.trim_start_matches('/'));
+        let _ = std::fs::create_dir_all(conf.parent().unwrap_or(r));
+        let _ = std::fs::write(&conf, APPLIED_MODPROBE);
+        enable_unit(r, "a.service")();
+        let m = machine(r, Script::default());
+        assert_eq!(status(&m, "modprobe"), Some(Status::Holds));
+        assert_eq!(status(&m, "services"), Some(Status::Holds));
+        assert_eq!(converge(&m).ok(), Some(Vec::new()));
+        // thermald installed (by simurvan-hardware-later's update): the same
+        // update enables its service and writes its lines, then builds the
+        // boot images again so the initramfs carries them.
+        later_row_record(r, &["a", "thermald"]);
+        let m = machine(
+            r,
+            Script::default().out("mkinitcpio -P", "").effect(
+                "systemctl enable --quiet thermald.service",
+                enable_unit(r, "thermald.service"),
+                crate::fake::Reply::Out(String::new()),
+            ),
+        );
+        assert!(
+            matches!(status(&m, "modprobe"), Some(Status::Differs(w)) if w.contains("later-one"))
+        );
+        assert_eq!(
+            status(&m, "services"),
+            Some(Status::Differs(
+                "thermald.service of the hardware plan not enabled".into()
+            ))
+        );
+        let done = converge(&m);
+        assert!(
+            done.as_ref().is_ok_and(|d| d.len() == 2
+                && d[0].starts_with("modprobe:")
+                && d[1].starts_with("services:")),
+            "{done:?}"
+        );
+        assert!(m.exec.done(), "{:?}", m.exec.seen());
+        assert_eq!(
+            std::fs::read_to_string(&conf).ok().as_deref(),
+            Some(
+                format!("{APPLIED_MODPROBE}\n# later-one: Later one\noptions thermal y=1\n")
+                    .as_str()
+            )
+        );
+        assert!(hardware_rows::unit_enabled(r, "thermald.service"));
+        // Once: the next update changes nothing and runs nothing.
+        let m = machine(r, Script::default());
+        assert_eq!(converge(&m).ok(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_admins_module_file_a_masked_service_and_a_missing_unit_are_left_alone() {
+        let full = full_cmdline();
+        let t = setup(&full, &full, true);
+        assert!(t.is_some(), "test machine");
+        let Some(t) = t else { return };
+        let r = t.path();
+        later_row_record(r, &["a", "thermald"]);
+        let conf = r.join(hardware_rows::MODPROBE.trim_start_matches('/'));
+        let _ = std::fs::create_dir_all(conf.parent().unwrap_or(r));
+        let _ = std::fs::write(&conf, "options thermal y=2\n");
+        let unit = r.join("etc/systemd/system/thermald.service");
+        let _ = std::fs::create_dir_all(unit.parent().unwrap_or(r));
+        assert!(std::os::unix::fs::symlink("/dev/null", &unit).is_ok());
+        let m = machine(r, Script::default());
+        assert!(matches!(status(&m, "modprobe"), Some(Status::Kept(_))));
+        assert_eq!(
+            status(&m, "services"),
+            Some(Status::Kept("masked by the admin: thermald.service".into()))
+        );
+        assert_eq!(converge(&m).ok(), Some(Vec::new()));
+        assert_eq!(
+            std::fs::read_to_string(&conf).ok().as_deref(),
+            Some("options thermal y=2\n")
+        );
+        // No unit file at all: nothing to enable, as at install.
+        let _ = std::fs::remove_file(&unit);
+        let _ = std::fs::remove_file(r.join("usr/lib/systemd/system/thermald.service"));
+        assert_eq!(status(&m, "services"), Some(Status::Holds));
+        // No record, or a broken one: nothing of the hardware is touched.
+        let _ = std::fs::write(m.path(HARDWARE_RECORD), "not json");
+        assert_eq!(status(&m, "modprobe"), Some(Status::Holds));
+        assert_eq!(status(&m, "services"), Some(Status::Holds));
+        let _ = std::fs::remove_file(m.path(HARDWARE_RECORD));
+        assert_eq!(converge(&m).ok(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_failed_initramfs_build_fails_the_convergence() {
+        let full = full_cmdline();
+        let t = setup(&full, &full, true);
+        assert!(t.is_some(), "test machine");
+        let Some(t) = t else { return };
+        later_row_record(t.path(), &["thermald"]);
+        let m = machine(
+            t.path(),
+            Script::default().fail("mkinitcpio -P", "==> ERROR: no space"),
+        );
+        assert!(converge(&m).is_err(), "the update is undone");
+        assert!(m.exec.done());
     }
 
     #[test]

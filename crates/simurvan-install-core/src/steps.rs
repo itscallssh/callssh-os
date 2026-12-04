@@ -733,10 +733,7 @@ pub fn hardware_preview<E: Exec>(m: &Machine<E>, env: &Env) -> Vec<String> {
 /// A unit file of the new system at `root`, installed by a package or by
 /// the admin.
 fn unit_exists(root: &Path, unit: &str) -> bool {
-    !unit.contains('/')
-        && ["usr/lib/systemd/system", "etc/systemd/system"]
-            .iter()
-            .any(|d| root.join(d).join(unit).exists())
+    simurvan_system::hardware_rows::unit_exists(root, unit)
 }
 
 /// Step 6 from the image (ADR 0027 decision 3): the root, `/boot` onto the

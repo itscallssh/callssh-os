@@ -226,5 +226,41 @@ check "the night is the middle of the boot screen's gradient" near_middle
 check "the greeter's window is transparent over it" grep -qF 'color: "transparent"' "$ROOT/shell/greeter/Greeter.qml"
 check "and its background rises with the rest" grep -qF 'id: face' "$ROOT/shell/greeter/Greeter.qml"
 
+# ADR 0040, decision 6: before Plymouth quits, the console's framebuffer is
+# painted the same night (console-night, from plymouth-quit.service), so
+# the console never shows an unpainted, all-zero buffer.
+NIGHT_SH=$ROOT/system/usr/share/simurvan/bin/console-night
+QUIT_CONF=$ROOT/system/usr/lib/systemd/system/plymouth-quit.service.d/simurvan-night.conf
+check "console-night's pixel is the night, XRGB8888 (blue, green, red, unused)" \
+    test "$(bash "$NIGHT_SH" --pixel | cut -c1-6)" = "${night:4:2}${night:2:2}${night:0:2}"
+check "Plymouth's quit paints it first, and never fails for it" grep -qx 'ExecStartPre=-/usr/share/simurvan/bin/console-night' "$QUIT_CONF"
+nwork=$(mktemp -d)
+fbsys=$nwork/sys/class/graphics/fb0
+mkdir -p -- "$fbsys"
+paint() { # paint <bpp> <w,h> <stride>: run console-night on a stand-in framebuffer
+    printf '%s\n' "$1" >"$fbsys/bits_per_pixel"
+    printf '%s\n' "$2" >"$fbsys/virtual_size"
+    printf '%s\n' "$3" >"$fbsys/stride"
+    : >"$nwork/fb0"
+    SIMURVAN_SYS=$nwork/sys SIMURVAN_FB=$nwork/fb0 bash "$NIGHT_SH"
+}
+paint 32 640,400 2560
+check "a 32-bit framebuffer is painted whole (stride x height)" test "$(stat -c %s "$nwork/fb0")" = $((2560 * 400))
+check "every pixel is the night" python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+sys.exit(0 if d and all(d[i:i + 3] == bytes.fromhex(sys.argv[2]) for i in range(0, len(d), 4)) else 1)' \
+    "$nwork/fb0" "${night:4:2}${night:2:2}${night:0:2}"
+paint 32 640,400 2600
+check "a padded stride is covered too" test "$(stat -c %s "$nwork/fb0")" = $((2600 * 400))
+paint 16 640,400 1280
+check "a 16-bit framebuffer is left alone" test ! -s "$nwork/fb0"
+paint 32 640,400 100
+check "a stride shorter than a row is left alone" test ! -s "$nwork/fb0"
+rm -f -- "$nwork/fb0"
+check "no framebuffer: nothing written, no failure" env "SIMURVAN_SYS=$nwork/sys" "SIMURVAN_FB=$nwork/fb0" bash "$NIGHT_SH"
+check "and nothing created" test ! -e "$nwork/fb0"
+rm -rf -- "$nwork"
+
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

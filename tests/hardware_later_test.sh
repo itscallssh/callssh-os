@@ -179,7 +179,7 @@ check "no record: ends 0 and disables the timer" bash -c "$(declare -f L); W='$W
 # ---- the notice: what, why, the one thing to do; quiet when nothing waits
 N() {
     env PATH="$W/bin:$PATH" FAKE="$W" SIMURVAN_HW_RECORD="$W/record.json" SIMURVAN_HW_STATE="$W/state" \
-        SIMURVAN_HW_NOTICE_ONCE=1 bash "$B/hardware-notice"
+        SIMURVAN_HW_TOLD="$W/told" SIMURVAN_HW_NOTICE_ONCE=1 bash "$B/hardware-notice"
 }
 reset; record; net none; FAKE_UPDATE=fail
 L 1000
@@ -199,6 +199,34 @@ check "... says it tries again" grep -q 'Drivers will try again' "$W/notify.log"
 FAKE_UPDATE=ok; net eth0; rm -f "$W/state"; L 3000; rm -f "$W/notify.log"
 check "notice: done" N
 check "... says to restart" grep -q 'Restart the computer' "$W/notify.log"
+# The rows stay in the record once installed: the next logins say nothing
+# (ADR 0046; before, "Drivers installed" came back at every login).
+rm -f "$W/notify.log"
+check "notice: the next login after done" N
+check "... says nothing again" fails test -e "$W/notify.log"
+check "... it remembered which install it told" grep -qx 3000 "$W/told"
+# A later install (a new try time) is said again, once.
+sed -i 's/^last_try=.*/last_try=4000/' "$W/state"
+check "notice: a later install" N
+check "... is said once more" grep -q 'Drivers installed' "$W/notify.log"
+rm -f "$W/told"
+
+# ---- hardware found at a later boot (ADR 0046): named as new hardware
+reset; net none
+cat >"$W/record.json" <<'EOF2'
+{"format":4,"rows":[
+ {"row":"intel-gpu","status":"applied","later":false,"packages":["intel-media-driver"],"nonfree":[]},
+ {"row":"nvidia-turing-and-newer","status":"pending","later":true,"packages":["nvidia-open","nvidia-utils"],"nonfree":[],"found":"boot","found_at":1765000000}
+],"later":["nvidia-open","nvidia-utils"]}
+EOF2
+check "found at boot: hardware-later installs it like any later row (no network: waits)" L 1000
+check "... waiting for nvidia-open nvidia-utils" bash -c "grep -qx status=waiting-network '$W/state' && grep -qx 'packages=nvidia-open nvidia-utils' '$W/state'"
+check "notice: new hardware" N
+check "... says new hardware was found, in words, and how to connect" bash -c "grep -q 'New hardware needs a driver' '$W/notify.log' && grep -q 'found new hardware in this computer: it needs the NVIDIA graphics driver' '$W/notify.log' && grep -q 'Connect to Wi-Fi or a network cable' '$W/notify.log'"
+check "... not that the install medium lacked it" fails grep -q 'install medium' "$W/notify.log"
+net eth0; FAKE_UPDATE=ok
+check "found at boot: a network installs it through simurvan update --add" L 2000
+check "... done" bash -c "grep -qx status=done '$W/state' && grep -qx 'update --yes --add nvidia-open nvidia-utils' '$W/simurvan.log'"
 cat >"$W/record.json" <<'EOF'
 {"format":4,"rows":[{"row":"intel-gpu","status":"applied","later":false,"packages":["intel-media-driver"],"nonfree":[]}]}
 EOF
@@ -212,6 +240,57 @@ check "it waits for an unfinished update to be undone first" grep -q '^After=.*s
 check "the timer: a minute after boot, then every minute after a run" bash -c "grep -qx 'OnBootSec=1min' '$U/simurvan-hardware-later.timer' && grep -qx 'OnUnitInactiveSec=1min' '$U/simurvan-hardware-later.timer' && grep -qx 'WantedBy=timers.target' '$U/simurvan-hardware-later.timer'"
 check "the desktop starts the notice" grep -qF 'hl.exec_cmd("/usr/share/simurvan/bin/hardware-notice")' "$ROOT/system/usr/share/simurvan/hypr/autostart.lua"
 check "every exit of hardware-later is 0" bash -c "! grep -E 'exit [1-9]' '$B/hardware-later'"
+
+# ---- the check at every boot (ADR 0046): never on the login's path, never
+# a failed unit, enabled and removed with the package
+C=$U/simurvan-hardware-check.service
+check "the boot check is oneshot, runs simurvan hardware check --apply, its exit ignored" bash -c "grep -qx 'Type=oneshot' '$C' && grep -qx 'ExecStart=-/usr/bin/simurvan hardware check --apply' '$C'"
+check "... at every boot (multi-user.target)" grep -qx 'WantedBy=multi-user.target' "$C"
+check "... only on an installed system with a record" grep -qx 'ConditionPathExists=/var/lib/simurvan/hardware-plan.json' "$C"
+check "... never before the login screen" fails grep -qE '^Before=.*(greetd|display-manager)' "$C"
+check "... after an unfinished update is undone" grep -q '^After=.*simurvan-update-recover.service' "$C"
+check "... bounded" grep -qx 'TimeoutStartSec=60' "$C"
+I=$ROOT/packaging/simurvan/simurvan.install
+check "the package enables it" grep -qx '    systemctl enable --quiet simurvan-hardware-check.service 2>/dev/null ||' "$I"
+check "... and disables it on removal" bash -c "grep -A3 '^pre_remove' '$I' | grep -q 'simurvan-hardware-check.service'"
+
+# ---- every unit Simurvan ships, read as systemd reads it (no
+# systemd-analyze here): sections, Key=Value lines, keys known in their
+# section, one ExecStart per oneshot, units it names spelled as units.
+unit_ok() { # unit_ok FILE
+    local f=$1 sec='' line key val n=0 execs=0
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        [[ -z $line || $line == \#* ]] && continue
+        if [[ $line =~ ^\[(Unit|Service|Install|Timer)\]$ ]]; then sec=${BASH_REMATCH[1]}; continue; fi
+        [[ $line =~ ^([A-Za-z]+)=(.*)$ ]] || { echo "$f:$n: not Key=Value: $line"; return 1; }
+        key=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+        [[ -n $val ]] || { echo "$f:$n: $key is empty"; return 1; }
+        case $sec:$key in
+            Unit:Description | Unit:After | Unit:Before | Unit:Wants | Unit:ConditionPathExists) ;;
+            Service:Type | Service:ExecStart | Service:StandardOutput | Service:StandardError | Service:TimeoutStartSec | \
+                Service:Nice | Service:IOSchedulingClass | Service:RemainAfterExit) ;;
+            Install:WantedBy | Timer:OnBootSec | Timer:OnUnitInactiveSec | Timer:AccuracySec) ;;
+            *) echo "$f:$n: $key is not a key Simurvan's units use in [$sec]"; return 1 ;;
+        esac
+        case $key in
+            After | Before | Wants | WantedBy)
+                for u in $val; do
+                    [[ $u =~ ^[A-Za-z0-9@_.-]+\.(service|target|timer|socket|mount)$ ]] || { echo "$f:$n: $u is not a unit name"; return 1; }
+                done ;;
+            ExecStart) execs=$((execs + 1)); [[ $val =~ ^-?/ ]] || { echo "$f:$n: ExecStart needs an absolute path"; return 1; } ;;
+            Type) [[ $val =~ ^(oneshot|simple|exec|notify)$ ]] || { echo "$f:$n: Type=$val"; return 1; } ;;
+            TimeoutStartSec | OnBootSec | OnUnitInactiveSec | AccuracySec)
+                [[ $val =~ ^[0-9]+(s|min|h)?$ ]] || { echo "$f:$n: $key=$val"; return 1; } ;;
+            StandardOutput | StandardError) [[ $val =~ ^(journal|journal\+console|null|tty)$ ]] || { echo "$f:$n: $key=$val"; return 1; } ;;
+        esac
+    done <"$f"
+    [[ $f == *.timer ]] || ((execs == 1)) || { echo "$f: $execs ExecStart lines"; return 1; }
+    grep -qx '\[Unit\]' "$f" || { echo "$f: no [Unit]"; return 1; }
+}
+for f in "$U"/*.service "$U"/*.timer; do
+    check "unit ${f##*/} reads as a unit" unit_ok "$f"
+done
 
 printf 'hardware later: %d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

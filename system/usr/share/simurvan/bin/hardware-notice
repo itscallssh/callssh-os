@@ -7,15 +7,34 @@
 # (a cable, or a phone shared over USB when the Wi-Fi itself waits). Nothing
 # to type: the install starts on its own once a network is there. When it is
 # done it says so once, with a restart to use the new driver, and ends.
+# Hardware found at a later boot (ADR 0046: rows marked "found": "boot")
+# is named as new hardware, not as something the install medium lacked.
 set -uo pipefail
 
 RECORD=${SIMURVAN_HW_RECORD:-/var/lib/simurvan/hardware-plan.json}
 STATE=${SIMURVAN_HW_STATE:-/var/lib/simurvan/hardware-later.state}
 EVERY=${SIMURVAN_HW_NOTICE_EVERY:-15}
 ONCE=${SIMURVAN_HW_NOTICE_ONCE:-0}
+# Which install it last said "installed" for (the state's last_try), so it
+# is said once, not at every login after: the rows stay in the record.
+TOLD=${SIMURVAN_HW_TOLD:-${XDG_STATE_HOME:-$HOME/.local/state}/simurvan/hardware-told}
 
 later=$(jq -r '[.rows[] | select(.later == true and .status == "pending") | (.packages + .nonfree)[]] | unique | join(" ")' "$RECORD" 2>/dev/null) || exit 0
 [[ -n $later ]] || exit 0
+found_at_boot=$(jq -r '[.rows[] | select(.later == true and .status == "pending" and .found == "boot")] | length' "$RECORD" 2>/dev/null) || found_at_boot=0
+
+# Everything already installed: at most the one "installed" word, once.
+missing=0
+for p in $later; do
+    pacman -Qq -- "$p" >/dev/null 2>&1 || { missing=1; break; }
+done
+told_already() { # told_already LAST_TRY
+    [[ -r $TOLD && $(cat -- "$TOLD" 2>/dev/null) == "$1" ]]
+}
+remember_told() { # remember_told LAST_TRY
+    mkdir -p -- "$(dirname -- "$TOLD")" 2>/dev/null && printf '%s\n' "$1" >"$TOLD" 2>/dev/null
+    return 0
+}
 
 # What a person calls the packages.
 words() {
@@ -51,6 +70,21 @@ notify() { # notify URGENCY TITLE BODY
     got=$(notify-send "${args[@]}" "$2" "$3" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]] && id=$got
 }
 
+if ((!missing)); then
+    st_status='' st_last='' st_pkgs=''
+    if [[ -r $STATE ]]; then
+        st_status=$(sed -n 's/^status=//p' "$STATE" | head -n1)
+        st_last=$(sed -n 's/^last_try=//p' "$STATE" | head -n1)
+        st_pkgs=$(sed -n 's/^packages=//p' "$STATE" | head -n1)
+    fi
+    if [[ $st_status == "done" ]] && ! told_already "$st_last"; then
+        read -ra pkgs <<<"${st_pkgs:-$later}"
+        notify normal "Drivers installed" "$(words "${pkgs[@]}") is installed. Restart the computer to start using it."
+        remember_told "$st_last"
+    fi
+    exit 0
+fi
+
 while :; do
     declare -A st=()
     if [[ -r $STATE ]]; then
@@ -65,8 +99,13 @@ while :; do
     if [[ $key != "$said" ]]; then
         case $status in
             waiting-network)
-                notify normal "Drivers are waiting for a network" \
-                    "This computer needs $what, which was not on the install medium. $(how "${pkgs[@]}") It installs on its own; nothing to type." ;;
+                if ((found_at_boot > 0)); then
+                    notify normal "New hardware needs a driver" \
+                        "Simurvan found new hardware in this computer: it needs $what. $(how "${pkgs[@]}") It installs on its own; nothing to type."
+                else
+                    notify normal "Drivers are waiting for a network" \
+                        "This computer needs $what, which was not on the install medium. $(how "${pkgs[@]}") It installs on its own; nothing to type."
+                fi ;;
             installing)
                 notify low "Installing drivers" "Installing $what. You can keep working; it is used from the next restart." ;;
             failed)
@@ -77,6 +116,7 @@ while :; do
                     "$what could not be installed yet (${st[error]:-no reason given}). Simurvan tries again in about $mins min, or as soon as you connect to another network." ;;
             done)
                 notify normal "Drivers installed" "$what is installed. Restart the computer to start using it."
+                remember_told "${st[last_try]:-}"
                 exit 0 ;;
             error)
                 notify critical "Drivers cannot be installed" \

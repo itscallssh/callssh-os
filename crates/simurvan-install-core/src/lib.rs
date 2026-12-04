@@ -15,6 +15,8 @@
 //! * [`hardware_plan`]: what this machine's hardware needs (packages,
 //!   kernel arguments, module options, services), from a table of data
 //!   matched against `/sys` and `/proc` (ADR 0042).
+//! * [`hardware_boot`]: the plan made again at every boot against the
+//!   install's record: new hardware since the install (ADR 0046).
 //! * [`hardware_install`]: what of that plan an install applies, row by
 //!   row, and the record of it the new system keeps (ADR 0042 H2a).
 //! * [`regions`]: time zones by country and console keymaps, as lists
@@ -35,6 +37,7 @@ pub mod driver_cache;
 pub mod events;
 pub mod firmware;
 pub mod hardware;
+pub mod hardware_boot;
 #[cfg(test)]
 mod hardware_coverage;
 pub mod hardware_install;

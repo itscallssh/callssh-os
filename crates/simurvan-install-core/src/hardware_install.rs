@@ -100,11 +100,11 @@ pub struct RowOutcome {
 }
 
 impl RowOutcome {
-    fn applied(&self) -> bool {
+    pub(crate) fn applied(&self) -> bool {
         self.status == APPLIED
     }
 
-    fn pend(&mut self, why: String) {
+    pub(crate) fn pend(&mut self, why: String) {
         if self.applied() {
             self.status = PENDING;
             self.why = Some(why);
@@ -114,7 +114,7 @@ impl RowOutcome {
     /// Pending for `why`, and installed on the first boot with a network
     /// (ADR 0045): only for a row whose packages that can reach (Arch's
     /// snapshot, `[simurvan-nonfree]`), never one of `[simurvan]`.
-    fn pend_later(&mut self, why: String) {
+    pub(crate) fn pend_later(&mut self, why: String) {
         if self.applied() {
             self.pend(why);
             self.later = self.simurvan.is_empty();
@@ -123,7 +123,7 @@ impl RowOutcome {
 
     /// Whether the row gives anything at all (a row with only a note gives
     /// nothing to apply).
-    fn gives(&self) -> bool {
+    pub(crate) fn gives(&self) -> bool {
         !(self.packages.is_empty()
             && self.simurvan.is_empty()
             && self.nonfree.is_empty()
@@ -532,7 +532,7 @@ impl Decision {
     }
 }
 
-fn outcome(r: &Row, because: &[String]) -> RowOutcome {
+pub(crate) fn outcome(r: &Row, because: &[String]) -> RowOutcome {
     RowOutcome {
         row: r.id.clone(),
         reason: r.reason.clone(),
@@ -553,7 +553,7 @@ fn outcome(r: &Row, because: &[String]) -> RowOutcome {
 /// built for `[simurvan]`, which is not among the install's package
 /// sources (the snapshot of Arch for pacstrap, the system image), so they
 /// cannot join its transaction. Never built at install either.
-fn simurvan_pending(r: &Row) -> String {
+pub(crate) fn simurvan_pending(r: &Row) -> String {
     let mut s = format!(
         "needs {} from [simurvan], which the install does not read yet (ADR 0042 H2b)",
         r.simurvan.join(", ")
@@ -566,7 +566,7 @@ fn simurvan_pending(r: &Row) -> String {
 
 /// Why a row of the `nvidia-driver` group waits, with what the GPU
 /// runs on meanwhile.
-fn stays_on_nouveau(r: &Row, why: String) -> String {
+pub(crate) fn stays_on_nouveau(r: &Row, why: String) -> String {
     if r.group.as_deref() == Some("nvidia-driver") {
         format!("{why}; the GPU stays on the kernel's nouveau driver")
     } else {

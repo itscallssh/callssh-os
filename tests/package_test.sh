@@ -91,6 +91,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/lib/systemd/system/simurvan-apps-online.service \
     /usr/lib/systemd/system/simurvan-hardware-later.service \
     /usr/lib/systemd/system/simurvan-hardware-later.timer \
+    /usr/lib/systemd/system/simurvan-hardware-check.service \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /usr/share/libalpm/hooks/00-simurvan-modules-save.hook \
     /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook \
@@ -145,6 +146,7 @@ check "greetd runs Simurvan's greeter from its one home" bash -c 'grep -qx "Exec
 check "the machine layer service is enabled (ADR 0028)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-machine.service
 check "the recovery service is enabled" test -L /etc/systemd/system/multi-user.target.wants/simurvan-update-recover.service
 check "the boot check is enabled (ADR 0021)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-boot-check.service
+check "the hardware check at every boot is enabled (ADR 0046)" test -L /etc/systemd/system/multi-user.target.wants/simurvan-hardware-check.service
 check "the hook runs the packaged binary" grep -qx 'Exec = /usr/bin/simurvan boot backup' /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook
 check "the modules hooks run the packaged binary" bash -c 'grep -qx "Exec = /usr/bin/simurvan boot modules-save" /usr/share/libalpm/hooks/00-simurvan-modules-save.hook && grep -qx AbortOnFail /usr/share/libalpm/hooks/00-simurvan-modules-save.hook && grep -qx "Exec = /usr/bin/simurvan boot modules-restore" /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook'
 check "the sealed files match their manifest" bash -c 'cd /usr/share/simurvan && sha256sum -c --quiet MANIFEST.sha256'

@@ -3,7 +3,7 @@
 - Status: proposed (2026-12-04; Saman chose option B: cache everything but NVIDIA and Marvell)
 - Date: 2026-12-04
 - Builds on: [0042](0042-the-machine-says-what-it-needs.md) (the hardware table; this is its step H2c, "the ISO's offline cache of every package the table names"), [0043](0043-simurvan-nonfree.md) (`[simurvan-nonfree]`), [0044](0044-the-table-is-held-to-the-kernel.md) (the table held to the snapshot's kernel), [0027](0027-image-install-rescue-and-verified-boot.md) (the install from the system image, which downloads nothing), [0037](0037-fast-pull-request-builds-release-compression.md) (release and fast compression)
-- Measured: (filled from the first green ISO build of this change; a pull request builds the fast ISO, the release size is measured by the first build on main)
+- Measured: a pull request's ISO (fast compression) of 2120 MiB with the driver cache; the cache itself 35 MiB. The release ISO's size is not measured yet: only the release build on main measures it.
 
 ## Context
 

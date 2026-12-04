@@ -1,0 +1,782 @@
+//! The machine's devices, as the person uses them (ADR 0046): `renderer`
+//! (the GPU the desktop draws with, and that the driver the hardware plan
+//! installed is the one in use), `video` (hardware video decoding through
+//! VA-API), `audio` and `wifi`. Read from `/sys`, `/proc` and `/dev`, the
+//! outcome rather than a note of it; each problem is said in plain words
+//! with the one thing to do.
+//!
+//! None of these is ever a failure: the machine works without any of them,
+//! only not as well as it could. Where the kernel's view cannot be read at
+//! all (`/sys` not mounted, such as in a test root) a check says so and
+//! passes. In a virtual machine, a missing render node, video decoder or
+//! sound card is how the machine is, not a fault, and is said as such.
+
+use crate::{CheckResult, Host, pass, warn};
+use std::collections::BTreeSet;
+
+/// A PCI device as `/sys/bus/pci/devices/<slot>` has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pci {
+    slot: String,
+    class: u32,
+    vendor: u16,
+    device: u16,
+    driver: Option<String>,
+}
+
+impl Pci {
+    fn base(&self) -> u32 {
+        self.class >> 16
+    }
+    fn sub(&self) -> u32 {
+        (self.class >> 8) & 0xff
+    }
+    fn ids(&self) -> String {
+        format!("{} [{:04x}:{:04x}]", self.slot, self.vendor, self.device)
+    }
+}
+
+fn hex<T: TryFrom<u32>>(s: Option<String>) -> Option<T> {
+    let s = s?;
+    let v = u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()?;
+    T::try_from(v).ok()
+}
+
+/// Every PCI device, or `None` when `/sys/bus/pci` cannot be read.
+fn pci(host: &Host) -> Option<Vec<Pci>> {
+    let base = host.path("/sys/bus/pci/devices");
+    let dir = std::fs::read_dir(&base).ok()?;
+    let mut v: Vec<Pci> = dir
+        .flatten()
+        .filter_map(|e| {
+            let d = e.path();
+            let rd = |f: &str| std::fs::read_to_string(d.join(f)).ok();
+            Some(Pci {
+                slot: e.file_name().to_string_lossy().into_owned(),
+                class: hex(rd("class"))?,
+                vendor: hex(rd("vendor"))?,
+                device: hex(rd("device"))?,
+                driver: std::fs::read_link(d.join("driver"))
+                    .ok()
+                    .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned())),
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| a.slot.cmp(&b.slot));
+    Some(v)
+}
+
+/// The CPU says it runs under a hypervisor.
+fn virtual_machine(host: &Host) -> bool {
+    host.read("/proc/cpuinfo").is_some_and(|t| {
+        t.lines()
+            .filter(|l| l.starts_with("flags"))
+            .any(|l| l.split_whitespace().any(|f| f == "hypervisor"))
+    })
+}
+
+fn names_in(host: &Host, abs: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(host.path(abs))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The names in pacman's local database.
+fn installed(host: &Host) -> BTreeSet<String> {
+    crate::hardware::installed(host)
+}
+
+/// The GPU the desktop runs on: the firmware's boot display, else the
+/// first GPU (as the hardware plan's primary GPU, without the hybrid
+/// rule: on a hybrid laptop the boot display is the integrated GPU).
+fn primary(host: &Host, gpus: &[&Pci]) -> Option<Pci> {
+    gpus.iter()
+        .find(|g| {
+            host.read(&format!("/sys/bus/pci/devices/{}/boot_vga", g.slot))
+                .is_some_and(|s| s.trim() == "1")
+        })
+        .or_else(|| gpus.first())
+        .map(|g| (*g).clone())
+}
+
+/// Drivers of GPUs that only exist in virtual machines.
+const VIRTUAL_GPU_DRIVERS: [&str; 7] = [
+    "virtio-pci",
+    "virtio_gpu",
+    "bochs-drm",
+    "bochs",
+    "qxl",
+    "vmwgfx",
+    "vboxvideo",
+];
+/// NVIDIA's own driver packages: when one is installed, an NVIDIA GPU
+/// should run on `nvidia`.
+const NVIDIA_PACKAGES: [&str; 6] = [
+    "nvidia-open",
+    "nvidia-open-dkms",
+    "nvidia",
+    "nvidia-dkms",
+    "nvidia-580xx",
+    "nvidia-580xx-dkms",
+];
+
+const KERNEL_LOG: &str = "journalctl -k -b";
+
+/// `renderer`: every GPU has a driver, NVIDIA's driver is the one in use
+/// when it is installed, and there is a render node for apps to draw with.
+pub(crate) fn renderer(host: &Host) -> CheckResult {
+    const ID: &str = "renderer";
+    let Some(devs) = pci(host) else {
+        return pass(ID, "not checked: /sys/bus/pci cannot be read here");
+    };
+    let gpus: Vec<&Pci> = devs.iter().filter(|d| d.base() == 0x03).collect();
+    if gpus.is_empty() {
+        return warn(
+            ID,
+            "no graphics card found: the desktop cannot draw",
+            format!("{KERNEL_LOG} | grep -iE 'drm|gpu' says what the kernel saw"),
+        );
+    }
+    let vm = virtual_machine(host);
+    let have = installed(host);
+    let nvidia_installed = NVIDIA_PACKAGES.iter().find(|p| have.contains(**p));
+    let mut problems = Vec::new();
+    let mut hints = Vec::new();
+    for g in &gpus {
+        match (g.driver.as_deref(), g.vendor, nvidia_installed) {
+            (None, _, _) => {
+                problems.push(format!("the GPU {} has no driver", g.ids()));
+                hints.push(format!(
+                    "simurvan hardware plan says what it needs; {KERNEL_LOG} says why none loaded"
+                ));
+            }
+            (Some(d), 0x10de, Some(pkg)) if d != "nvidia" => {
+                problems.push(format!(
+                    "NVIDIA's driver is installed ({pkg}), but the GPU {} runs on {d}",
+                    g.ids()
+                ));
+                hints.push(format!(
+                    "restart to use it; if it stays on {d}, {KERNEL_LOG} | grep -i nvidia says why (Secure Boot must be off)"
+                ));
+            }
+            _ => {}
+        }
+    }
+    let nodes: Vec<String> = names_in(host, "/dev/dri")
+        .into_iter()
+        .filter(|n| n.starts_with("renderD"))
+        .collect();
+    let main = primary(host, &gpus);
+    let drv = main
+        .as_ref()
+        .and_then(|g| g.driver.clone())
+        .unwrap_or_else(|| "no driver".to_owned());
+    if nodes.is_empty() {
+        if vm {
+            if problems.is_empty() {
+                return pass(
+                    ID,
+                    format!(
+                        "a virtual GPU ({drv}) without 3D: apps draw in software, as a virtual machine does"
+                    ),
+                );
+            }
+        } else {
+            problems.push(
+                "no render node (/dev/dri/renderD*): apps draw with the CPU, slowly".to_owned(),
+            );
+            hints.push(format!("{KERNEL_LOG} | grep -i drm says why"));
+        }
+    }
+    if !problems.is_empty() {
+        hints.dedup();
+        return warn(ID, problems.join("; "), hints.join("; "));
+    }
+    let slot = main.map(|g| g.slot).unwrap_or_default();
+    pass(
+        ID,
+        format!(
+            "the desktop draws on {drv} ({slot}); render node {}",
+            nodes.join(", ")
+        ),
+    )
+}
+
+/// `video`: the primary GPU's VA-API driver, so videos are decoded by the
+/// GPU, not the CPU.
+pub(crate) fn video(host: &Host) -> CheckResult {
+    const ID: &str = "video";
+    let Some(devs) = pci(host) else {
+        return pass(ID, "not checked: /sys/bus/pci cannot be read here");
+    };
+    let gpus: Vec<&Pci> = devs.iter().filter(|d| d.base() == 0x03).collect();
+    let Some(g) = primary(host, &gpus) else {
+        return pass(ID, "not checked: no graphics card (see renderer)");
+    };
+    let Some(drv) = g.driver.as_deref() else {
+        return pass(ID, "not checked: the GPU has no driver (see renderer)");
+    };
+    let dri = |f: &str| host.path("/usr/lib/dri").join(f).is_file();
+    let cpu_decodes = "videos are decoded by the CPU: smooth enough for most, but slower and hungrier on a battery";
+    let (want, files, hint): (&str, &[&str], &str) = match drv {
+        "i915" | "xe" => (
+            "Intel",
+            &["iHD_drv_video.so", "i965_drv_video.so"],
+            "sudo simurvan update --add intel-media-driver (Broadwell and newer; libva-intel-driver for older)",
+        ),
+        "amdgpu" => (
+            "AMD",
+            &["radeonsi_drv_video.so"],
+            "Mesa decodes for AMD: sudo simurvan update --add mesa",
+        ),
+        "nvidia" => (
+            "NVIDIA",
+            &["nvidia_drv_video.so"],
+            "sudo simurvan update --add libva-nvidia-driver",
+        ),
+        d if VIRTUAL_GPU_DRIVERS.contains(&d) => {
+            return pass(
+                ID,
+                format!(
+                    "a virtual GPU ({d}): videos are decoded by the CPU, as in any virtual machine"
+                ),
+            );
+        }
+        d => {
+            return pass(
+                ID,
+                format!(
+                    "not checked for {d}: Simurvan knows the decoders of Intel, AMD and NVIDIA's own driver"
+                ),
+            );
+        }
+    };
+    match files.iter().find(|f| dri(f)) {
+        Some(f) => pass(
+            ID,
+            format!("the {want} GPU decodes video (VA-API: /usr/lib/dri/{f})"),
+        ),
+        None => warn(
+            ID,
+            format!("no VA-API driver for the {want} GPU ({drv}): {cpu_decodes}"),
+            hint,
+        ),
+    }
+}
+
+/// The cards ALSA lists in `/proc/asound/cards`.
+fn sound_cards(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let (n, rest) = l.split_once(' ')?;
+            n.parse::<u32>().ok()?;
+            let name = rest.split_once("]:").map_or(rest, |(_, r)| r).trim();
+            Some(name.split(" - ").last().unwrap_or(name).trim().to_owned())
+        })
+        .collect()
+}
+
+/// `audio`: a sound card came up for every sound device, and `PipeWire` is
+/// there to play through it.
+pub(crate) fn audio(host: &Host) -> CheckResult {
+    const ID: &str = "audio";
+    let devs = pci(host);
+    let cards_text = host.read("/proc/asound/cards");
+    if devs.is_none() && cards_text.is_none() {
+        return pass(ID, "not checked: /sys and /proc/asound cannot be read here");
+    }
+    let cards = cards_text.as_deref().map(sound_cards).unwrap_or_default();
+    let sound: Vec<Pci> = devs
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.base() == 0x04 && matches!(d.sub(), 0x01 | 0x03))
+        .collect();
+    let log = format!("{KERNEL_LOG} | grep -iE 'snd|sof|firmware' says why");
+    if let Some(d) = sound.iter().find(|d| d.driver.is_none()) {
+        return warn(
+            ID,
+            format!(
+                "the sound device {} has no driver: no sound from it",
+                d.ids()
+            ),
+            log,
+        );
+    }
+    if cards.is_empty() {
+        if let Some(d) = sound.first() {
+            return warn(
+                ID,
+                format!(
+                    "the sound device {} has its driver ({}), but no sound card came up: usually firmware it could not load",
+                    d.ids(),
+                    d.driver.as_deref().unwrap_or("?")
+                ),
+                log,
+            );
+        }
+        if virtual_machine(host) {
+            return pass(ID, "no sound card: this virtual machine has none");
+        }
+        return warn(
+            ID,
+            "no sound card found",
+            format!("a USB or Bluetooth headset still plays; {log}"),
+        );
+    }
+    if !host.has_binary("pipewire") && !host.path("/usr/bin/pipewire").is_file() {
+        return warn(
+            ID,
+            format!(
+                "sound card {} found, but PipeWire is not installed: nothing plays through it",
+                cards.join(", ")
+            ),
+            "sudo simurvan update --add pipewire pipewire-pulse wireplumber",
+        );
+    }
+    pass(ID, format!("sound card {}", cards.join(", ")))
+}
+
+/// What `/sys/class/rfkill` says of Wi-Fi: `(hard, soft)` blocked.
+fn wifi_blocked(host: &Host) -> (bool, bool) {
+    let mut hard = false;
+    let mut soft = false;
+    for n in names_in(host, "/sys/class/rfkill") {
+        let at = |f: &str| {
+            host.read(&format!("/sys/class/rfkill/{n}/{f}"))
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default()
+        };
+        if at("type") == "wlan" {
+            hard |= at("hard") == "1";
+            soft |= at("soft") == "1";
+        }
+    }
+    (hard, soft)
+}
+
+/// `wifi`: a Wi-Fi card has its driver and firmware, and is switched on.
+pub(crate) fn wifi(host: &Host) -> CheckResult {
+    const ID: &str = "wifi";
+    let devs = pci(host);
+    let net_dir = host.path("/sys/class/net");
+    if devs.is_none() && !net_dir.is_dir() {
+        return pass(ID, "not checked: /sys cannot be read here");
+    }
+    let ifaces: Vec<String> = names_in(host, "/sys/class/net")
+        .into_iter()
+        .filter(|i| {
+            let d = net_dir.join(i);
+            d.join("wireless").exists() || d.join("phy80211").exists()
+        })
+        .collect();
+    let cards: Vec<Pci> = devs
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.base() == 0x02 && d.sub() == 0x80)
+        .collect();
+    let waits = waiting_firmware(host);
+    if ifaces.is_empty() {
+        if let Some(c) = cards.iter().find(|c| c.driver.is_none()) {
+            return warn(
+                ID,
+                format!("the Wi-Fi card {} has no driver: no Wi-Fi", c.ids()),
+                if waits {
+                    "its firmware waits for a network (see hardware): connect a cable, or share a phone's internet over USB".to_owned()
+                } else {
+                    "simurvan hardware plan says what it needs; a cable or a phone shared over USB gets you online meanwhile".to_owned()
+                },
+            );
+        }
+        if let Some(c) = cards.first() {
+            return warn(
+                ID,
+                format!(
+                    "the Wi-Fi card {} has its driver ({}), but no Wi-Fi came up: usually firmware it could not load",
+                    c.ids(),
+                    c.driver.as_deref().unwrap_or("?")
+                ),
+                format!("{KERNEL_LOG} | grep -i firmware names it"),
+            );
+        }
+        return pass(
+            ID,
+            "no Wi-Fi card: a network cable or a phone over USB connects",
+        );
+    }
+    match wifi_blocked(host) {
+        (true, _) => warn(
+            ID,
+            format!(
+                "Wi-Fi ({}) is switched off by a key or switch on the computer (airplane mode)",
+                ifaces.join(", ")
+            ),
+            "turn it on with the computer's Wi-Fi key or switch",
+        ),
+        (false, true) => warn(
+            ID,
+            format!("Wi-Fi ({}) is turned off", ifaces.join(", ")),
+            "turn it on in the bar's Wi-Fi panel, or: rfkill unblock wifi",
+        ),
+        (false, false) => pass(ID, format!("Wi-Fi ready ({})", ifaces.join(", "))),
+    }
+}
+
+/// Whether the hardware plan has Wi-Fi firmware waiting for a network.
+fn waiting_firmware(host: &Host) -> bool {
+    host.read(crate::hardware::RECORD).is_some_and(|t| {
+        serde_json::from_str::<serde_json::Value>(&t).is_ok_and(|v| {
+            v["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["later"] == true
+                        && r["status"] == "pending"
+                        && r["packages"]
+                            .as_array()
+                            .is_some_and(|p| p.iter().any(|x| x == "linux-firmware-marvell"))
+                })
+            })
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Status;
+
+    struct M {
+        _t: tempfile::TempDir,
+        h: Host,
+    }
+
+    impl M {
+        fn new() -> Self {
+            let t = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+            let h = Host {
+                root: t.path().to_owned(),
+                path_dirs: vec![t.path().join("usr/bin")],
+                config_path: None,
+            };
+            let m = Self { _t: t, h };
+            m.dir("sys/bus/pci/devices");
+            m.dir("sys/class/net");
+            m
+        }
+        fn dir(&self, rel: &str) {
+            let _ = std::fs::create_dir_all(self.h.root.join(rel));
+        }
+        fn put(&self, rel: &str, text: &str) {
+            let p = self.h.root.join(rel);
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&self.h.root));
+            let _ = std::fs::write(p, text);
+        }
+        fn pci(&self, slot: &str, class: &str, ids: &str, drv: Option<&str>) -> &Self {
+            let d = format!("sys/bus/pci/devices/{slot}");
+            let (v, p) = ids.split_once(':').unwrap_or_default();
+            self.put(&format!("{d}/class"), &format!("0x{class}00\n"));
+            self.put(&format!("{d}/vendor"), &format!("0x{v}\n"));
+            self.put(&format!("{d}/device"), &format!("0x{p}\n"));
+            if let Some(drv) = drv {
+                let _ = std::os::unix::fs::symlink(
+                    format!("../../../bus/pci/drivers/{drv}"),
+                    self.h.root.join(&d).join("driver"),
+                );
+            }
+            self
+        }
+        fn pkg(&self, name: &str) -> &Self {
+            self.put(
+                &format!("var/lib/pacman/local/{name}-1-1/desc"),
+                &format!("%NAME%\n{name}\n"),
+            );
+            self
+        }
+        fn vm(&self) -> &Self {
+            self.put(
+                "proc/cpuinfo",
+                "processor\t: 0\nflags\t\t: fpu sse2 hypervisor\n",
+            );
+            self
+        }
+        fn real(&self) -> &Self {
+            self.put("proc/cpuinfo", "processor\t: 0\nflags\t\t: fpu sse2 avx2\n");
+            self
+        }
+    }
+
+    #[test]
+    fn nothing_readable_passes_as_not_checked() {
+        let t = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+        let h = Host {
+            root: t.path().to_owned(),
+            path_dirs: vec![],
+            config_path: None,
+        };
+        for r in [renderer(&h), video(&h), audio(&h), wifi(&h)] {
+            assert_eq!(r.status, Status::Pass, "{r}");
+            assert!(r.summary.starts_with("not checked"), "{r}");
+        }
+    }
+
+    #[test]
+    fn an_intel_laptop_that_works() {
+        let m = M::new();
+        m.real()
+            .pci("0000:00:02.0", "0300", "8086:9a49", Some("i915"))
+            .pci("0000:00:14.3", "0280", "8086:a0f0", Some("iwlwifi"))
+            .pci(
+                "0000:00:1f.3",
+                "0401",
+                "8086:a0c8",
+                Some("sof-audio-pci-intel-tgl"),
+            );
+        m.put("sys/bus/pci/devices/0000:00:02.0/boot_vga", "1\n");
+        m.put("dev/dri/renderD128", "");
+        m.put("dev/dri/card1", "");
+        m.put("usr/lib/dri/iHD_drv_video.so", "");
+        m.put(
+            "proc/asound/cards",
+            " 0 [sofhdadsp      ]: sof-hda-dsp - sof-hda-dsp\n                      LENOVO-20XWCTO1WW\n",
+        );
+        m.put("usr/bin/pipewire", "");
+        m.dir("sys/class/net/wlan0/wireless");
+        m.dir("sys/class/net/lo");
+        m.put("sys/class/rfkill/rfkill0/type", "wlan\n");
+        m.put("sys/class/rfkill/rfkill0/hard", "0\n");
+        m.put("sys/class/rfkill/rfkill0/soft", "0\n");
+        let r = renderer(&m.h);
+        assert_eq!(r.status, Status::Pass, "{r}");
+        assert_eq!(
+            r.summary,
+            "the desktop draws on i915 (0000:00:02.0); render node renderD128"
+        );
+        let r = video(&m.h);
+        assert_eq!(r.status, Status::Pass, "{r}");
+        assert_eq!(
+            r.summary,
+            "the Intel GPU decodes video (VA-API: /usr/lib/dri/iHD_drv_video.so)"
+        );
+        let r = audio(&m.h);
+        assert_eq!(
+            (r.status, r.summary.as_str()),
+            (Status::Pass, "sound card sof-hda-dsp")
+        );
+        let r = wifi(&m.h);
+        assert_eq!(
+            (r.status, r.summary.as_str()),
+            (Status::Pass, "Wi-Fi ready (wlan0)")
+        );
+    }
+
+    #[test]
+    fn the_nvidia_driver_installed_but_nouveau_in_use_says_restart() {
+        let m = M::new();
+        m.real()
+            .pci("0000:01:00.0", "0300", "10de:2684", Some("nouveau"))
+            .pkg("nvidia-open")
+            .pkg("nvidia-utils");
+        m.put("dev/dri/renderD128", "");
+        let r = renderer(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert_eq!(
+            r.summary,
+            "NVIDIA's driver is installed (nvidia-open), but the GPU 0000:01:00.0 [10de:2684] runs on nouveau"
+        );
+        assert!(r.hint.starts_with("restart to use it"), "{r}");
+        // nouveau: decoders not judged.
+        assert_eq!(video(&m.h).status, Status::Pass);
+
+        // After the restart: nvidia bound, but no VA-API driver for it.
+        let m = M::new();
+        m.real()
+            .pci("0000:01:00.0", "0300", "10de:2684", Some("nvidia"))
+            .pkg("nvidia-open");
+        m.put("dev/dri/renderD128", "");
+        assert_eq!(renderer(&m.h).status, Status::Pass);
+        let r = video(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(
+            r.summary.starts_with(
+                "no VA-API driver for the NVIDIA GPU (nvidia): videos are decoded by the CPU"
+            ),
+            "{r}"
+        );
+        assert_eq!(r.hint, "sudo simurvan update --add libva-nvidia-driver");
+    }
+
+    #[test]
+    fn a_gpu_without_a_driver_or_render_node_is_said() {
+        let m = M::new();
+        m.real().pci("0000:03:00.0", "0300", "1002:7550", None);
+        let r = renderer(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(
+            r.summary
+                .starts_with("the GPU 0000:03:00.0 [1002:7550] has no driver; no render node"),
+            "{r}"
+        );
+        assert!(
+            r.hint
+                .starts_with("simurvan hardware plan says what it needs"),
+            "{r}"
+        );
+        assert!(video(&m.h).summary.contains("no driver"));
+
+        let m = M::new();
+        m.real()
+            .pci("0000:03:00.0", "0300", "1002:7550", Some("amdgpu"));
+        let r = video(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(r.hint.contains("mesa"), "{r}");
+        let empty = M::new();
+        let r = renderer(&empty.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(r.summary.starts_with("no graphics card found"));
+    }
+
+    #[test]
+    fn a_virtual_machine_is_never_warned_for_what_it_lacks() {
+        // As the ISO E2E boots: virtio-vga (virtio-pci, a render node),
+        // QEMU's std VGA and bochs-display (bochs-drm, no render node),
+        // and no sound card at all. doctor must not warn about any of it.
+        for (ids, drv, node) in [
+            ("1af4:1050", "virtio-pci", true),
+            ("1234:1111", "bochs-drm", false),
+            ("1b36:0100", "qxl", false),
+            ("15ad:0405", "vmwgfx", true),
+        ] {
+            let m = M::new();
+            m.vm().pci("0000:00:01.0", "0300", ids, Some(drv)).pci(
+                "0000:00:02.0",
+                "0200",
+                "1af4:1000",
+                Some("virtio-pci"),
+            );
+            m.dir("sys/class/net/enp0s2");
+            if node {
+                m.put("dev/dri/renderD128", "");
+            }
+            for r in [renderer(&m.h), video(&m.h), audio(&m.h), wifi(&m.h)] {
+                assert_eq!(r.status, Status::Pass, "{ids}: {r}");
+            }
+            assert!(video(&m.h).summary.starts_with("a virtual GPU"));
+            assert_eq!(
+                audio(&m.h).summary,
+                "no sound card: this virtual machine has none"
+            );
+            assert_eq!(
+                wifi(&m.h).summary,
+                "no Wi-Fi card: a network cable or a phone over USB connects"
+            );
+        }
+    }
+
+    #[test]
+    fn sound_problems_are_said_with_where_to_look() {
+        let m = M::new();
+        m.real().pci("0000:00:1f.3", "0401", "8086:51c8", None);
+        let r = audio(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(r.summary.contains("has no driver"), "{r}");
+        let m = M::new();
+        m.real().pci(
+            "0000:00:1f.3",
+            "0401",
+            "8086:51c8",
+            Some("sof-audio-pci-intel-tgl"),
+        );
+        m.put("proc/asound/cards", "--- no soundcards ---\n");
+        let r = audio(&m.h);
+        assert!(
+            r.summary
+                .contains("no sound card came up: usually firmware"),
+            "{r}"
+        );
+        let m = M::new();
+        m.real();
+        m.put("proc/asound/cards", "--- no soundcards ---\n");
+        assert_eq!(audio(&m.h).summary, "no sound card found");
+        let m = M::new();
+        m.real()
+            .pci("0000:00:1f.3", "0403", "8086:a348", Some("snd_hda_intel"));
+        m.put("proc/asound/cards", " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xa1210000 irq 141\n");
+        let r = audio(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert!(
+            r.summary
+                .starts_with("sound card HDA Intel PCH found, but PipeWire"),
+            "{r}"
+        );
+        assert!(r.hint.contains("pipewire"));
+    }
+
+    #[test]
+    fn wifi_without_driver_firmware_or_switched_off() {
+        // Broadcom BCM4360: no driver in Arch's kernel.
+        let m = M::new();
+        m.real().pci("0000:03:00.0", "0280", "14e4:43a0", None);
+        let r = wifi(&m.h);
+        assert_eq!(r.status, Status::Warn);
+        assert_eq!(
+            r.summary,
+            "the Wi-Fi card 0000:03:00.0 [14e4:43a0] has no driver: no Wi-Fi"
+        );
+        // Marvell, its firmware waiting for a network (ADR 0045).
+        let m = M::new();
+        m.real().pci("0000:03:00.0", "0280", "11ab:2b38", None);
+        m.put(
+            crate::hardware::RECORD.trim_start_matches('/'),
+            r#"{"rows":[{"row":"marvell-wifi","status":"pending","later":true,"packages":["linux-firmware-marvell"],"nonfree":[]}]}"#,
+        );
+        assert!(
+            wifi(&m.h)
+                .hint
+                .starts_with("its firmware waits for a network")
+        );
+        // A driver, but no interface: firmware.
+        let m = M::new();
+        m.real()
+            .pci("0000:00:14.3", "0280", "8086:7af0", Some("iwlwifi"));
+        let r = wifi(&m.h);
+        assert!(
+            r.summary
+                .ends_with("no Wi-Fi came up: usually firmware it could not load"),
+            "{r}"
+        );
+        // Switched off.
+        let m = M::new();
+        m.real()
+            .pci("0000:00:14.3", "0280", "8086:7af0", Some("iwlwifi"));
+        m.dir("sys/class/net/wlan0/wireless");
+        m.put("sys/class/rfkill/rfkill1/type", "wlan\n");
+        m.put("sys/class/rfkill/rfkill1/hard", "0\n");
+        m.put("sys/class/rfkill/rfkill1/soft", "1\n");
+        let r = wifi(&m.h);
+        assert_eq!(r.summary, "Wi-Fi (wlan0) is turned off");
+        assert!(r.hint.contains("rfkill unblock wifi"));
+        m.put("sys/class/rfkill/rfkill1/hard", "1\n");
+        assert!(wifi(&m.h).summary.contains("airplane mode"));
+        // A wired-only desktop.
+        let m = M::new();
+        m.real()
+            .pci("0000:02:00.0", "0200", "10ec:8168", Some("r8169"));
+        assert_eq!(wifi(&m.h).status, Status::Pass);
+    }
+
+    #[test]
+    fn alsa_card_names() {
+        assert_eq!(
+            sound_cards(
+                " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xa1210000\n 1 [NVidia         ]: HDA-Intel - HDA NVidia\n"
+            ),
+            ["HDA Intel PCH", "HDA NVidia"]
+        );
+        assert_eq!(sound_cards("--- no soundcards ---\n"), Vec::<String>::new());
+    }
+}

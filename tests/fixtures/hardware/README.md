@@ -33,6 +33,20 @@ battery where the plan reads them:
 - `surface-laptop-3.txt`: Microsoft Surface Laptop 3 (Ice Lake).
 - `framework-13-intel.txt`: Framework Laptop 13 (Meteor Lake).
 
+Current generation (ADR 0044):
+
+- `laptop-intel-lunar-lake.txt`: Lunar Lake (Arc 140V on xe, NPU, IPU7
+  camera, sensor hub, CNVi Wi-Fi 7 and Bluetooth on PCIe, Thunderbolt).
+- `laptop-intel-panther-lake.txt`: Panther Lake, the same parts.
+- `desktop-intel-arrow-lake.txt`: Arrow Lake-S desktop (i915, NPU, BE200).
+- `laptop-intel-arrow-lake-nvidia-blackwell.txt`: Arrow Lake-H with an RTX
+  5070 Laptop GPU (Blackwell), IPU6 camera, NPU, Thunderbolt.
+- `laptop-amd-strix-point.txt`: Strix Point (Radeon 890M, XDNA 2 NPU,
+  Sensor Fusion Hub, MT7925 Wi-Fi 7, USB4).
+- `laptop-amd-strix-halo.txt`: Strix Halo (Radeon 8060S, NPU).
+- `desktop-amd-rdna4.txt`: Zen 5 desktop with an RX 9070 XT (RDNA 4) and
+  WCN7850 Wi-Fi 7.
+
 The device ids are real (pci.ids, usb.ids, the kernel's and NVIDIA's own
 lists); every file but `qemu-q35-ovmf.txt` is written from those ids and
 the kernel's own messages, not recorded on the machine it names. Their DMI

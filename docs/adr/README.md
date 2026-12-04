@@ -49,3 +49,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0038](0038-own-hyprland-vmwgfx-handles.md) | Hyprland built by Simurvan, releasing vmwgfx's surface handles | accepted |
 | [0039](0039-faster-install-measured-per-step.md) | A faster install, measured step by step | accepted |
 | [0040](0040-one-night-from-boot-screen-to-login.md) | One night from the boot screen to the login screen | accepted |
+| [0041](0041-the-boot-screen-hands-its-frame-on.md) | The boot screen hands its last frame on, to the desktop | proposed |

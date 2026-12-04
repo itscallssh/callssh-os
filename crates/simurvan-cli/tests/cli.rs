@@ -303,3 +303,95 @@ fn hardware_plan_reads_the_machine_and_installs_nothing() {
     // Nothing was written under the root.
     assert!(!t.path().join("etc").exists());
 }
+
+#[test]
+fn hardware_check_finds_new_hardware_records_it_once_and_installs_nothing() {
+    // Installed with no GPU row (the record has none); an Intel GPU found
+    // now (ADR 0046). The Intel rows have no architecture condition, so the
+    // test reads the same on every runner.
+    let t = tempfile::tempdir().expect("tmp");
+    let root = t.path().to_str().expect("utf8");
+    let o = simurvan(&["hardware", "check", "--apply", "--root", root]);
+    assert_eq!(code(&o), 0);
+    assert!(
+        String::from_utf8_lossy(&o.stdout).starts_with("no hardware plan record"),
+        "{o:?}"
+    );
+    let d = t.path().join("sys/bus/pci/devices/0000:00:02.0");
+    std::fs::create_dir_all(&d).expect("mkdir");
+    for (f, v) in [
+        ("class", "0x030000"),
+        ("vendor", "0x8086"),
+        ("device", "0x9a49"),
+    ] {
+        std::fs::write(d.join(f), format!("{v}\n")).expect("write");
+    }
+    let rec = t.path().join("var/lib/simurvan/hardware-plan.json");
+    std::fs::create_dir_all(rec.parent().expect("dir")).expect("mkdir");
+    let before = "{\"format\":4,\"source\":\"image\",\"rows\":[],\"later\":[]}\n";
+    std::fs::write(&rec, before).expect("write");
+
+    // Without --apply: said, nothing written.
+    let o = simurvan(&["hardware", "check", "--root", root]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.starts_with("new hardware: ")
+            && text.contains("intel-media-driver, vpl-gpu-rt, vulkan-intel; installs on its own at the first boot with a network"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_to_string(&rec).expect("read"), before);
+
+    // With --apply: the row is in the record, as the later path reads it.
+    let o = simurvan(&["hardware", "check", "--apply", "--root", root]);
+    assert_eq!(code(&o), 0);
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.contains("recorded in /var/lib/simurvan/hardware-plan.json"),
+        "{text}"
+    );
+    assert!(
+        text.contains("waiting for a network: intel-media-driver vpl-gpu-rt vulkan-intel"),
+        "{text}"
+    );
+    let j: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&rec).expect("read")).expect("json");
+    assert_eq!(j["format"], 4);
+    assert_eq!(j["source"], "image");
+    let rows = j["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{j}");
+    assert_eq!(rows[0]["row"], "intel-gpu");
+    assert_eq!(rows[0]["status"], "pending");
+    assert_eq!(rows[0]["later"], true);
+    assert_eq!(rows[0]["found"], "boot");
+    assert_eq!(
+        j["later"],
+        serde_json::json!(["intel-media-driver", "vpl-gpu-rt", "vulkan-intel"])
+    );
+    assert!(
+        !t.path()
+            .join("var/lib/simurvan/hardware-plan.json.new")
+            .exists()
+    );
+    // Nothing else was written under the root (no timer outside "/").
+    assert!(!t.path().join("etc").exists());
+
+    // The next boot: nothing new, the record unchanged.
+    let after = std::fs::read_to_string(&rec).expect("read");
+    let o = simurvan(&["hardware", "check", "--apply", "--root", root]);
+    assert_eq!(code(&o), 0);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "no new hardware since the install\n"
+    );
+    assert_eq!(std::fs::read_to_string(&rec).expect("read"), after);
+
+    // A broken record: a failure by hand, never at boot; never rewritten.
+    std::fs::write(&rec, "{").expect("write");
+    assert_eq!(code(&simurvan(&["hardware", "check", "--root", root])), 1);
+    assert_eq!(
+        code(&simurvan(&["hardware", "check", "--apply", "--root", root])),
+        0
+    );
+    assert_eq!(std::fs::read_to_string(&rec).expect("read"), "{");
+}

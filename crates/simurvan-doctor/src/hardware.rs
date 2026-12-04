@@ -18,7 +18,7 @@ pub(crate) const STATE: &str = "/var/lib/simurvan/hardware-later.state";
 const TIMER_LINK: &str = "/etc/systemd/system/timers.target.wants/simurvan-hardware-later.timer";
 
 /// The names in pacman's local database under the host's root.
-fn installed(host: &Host) -> BTreeSet<String> {
+pub(crate) fn installed(host: &Host) -> BTreeSet<String> {
     let Ok(dirs) = std::fs::read_dir(host.root.join("var/lib/pacman/local")) else {
         return BTreeSet::new();
     };

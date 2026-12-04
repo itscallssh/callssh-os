@@ -5,6 +5,15 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0046, ADR 0042 H3)
+- The hardware plan is made again at every boot (`simurvan-hardware-check.service`, `simurvan hardware check --apply`): a GPU, Wi-Fi card or camera added since the install is added to `/var/lib/simurvan/hardware-plan.json` as a row left for later (`"found": "boot"`), and `simurvan-hardware-later` installs it at the first boot with a network through `simurvan update --add` (snapshot pair, undo). Never before the login screen, never a failed unit; nothing new, nothing written. `simurvan hardware check` shows it by hand.
+- `hardware-notice` names hardware found at boot as new hardware, and says "Drivers installed" once per install instead of at every login after it.
+- `simurvan doctor`: `renderer` (every GPU has a driver; NVIDIA's driver, when installed, is the one in use; a render node), `video` (the GPU's VA-API driver, else videos are decoded by the CPU), `audio` (a sound card came up for every sound device; PipeWire), `wifi` (driver, firmware, switched on), `kernel` (the running kernel is an installed one, not the copy an update left; no kernel package held with `IgnorePkg`). Each a warning with a plain fix, never a failure; a virtual machine is not warned for what it lacks.
+- Tests: `hardware_boot.rs` on recorded machines (every virtual GPU of the ISO E2E finds nothing), `tests/cli.rs`, and `tests/hardware_later_test.sh` (the notice, the unit, and every Simurvan unit read as systemd reads it).
+
+### Changed (ADR 0045)
+- ADR 0045's Measured line: a pull request's ISO (fast compression) is 2120 MiB with the driver cache, the cache 35 MiB; the release ISO's size is not measured yet.
+
 ### Added (ADR 0045, ADR 0042 H2c)
 - The ISO carries a driver cache (`simurvan/drivers/`): every package of Arch's repositories the hardware table can give on x86_64, with the dependencies the system image lacks, except `nvidia-open`, `nvidia-utils` and `linux-firmware-marvell` (`iso/driver-cache.conf`; too large for GitHub's 2 GiB limit on one release file) and `nvidia-prime`, which needs `nvidia-utils`. Nothing `lib32-`. Arch's own files from the snapshot with their signatures, every file in the medium's signed manifest; the build proves pacman resolves each table package from the cache alone. `simurvan-installer --table-packages` prints the table's list for the build.
 - An install from the image installs a machine's drivers from the cache: the manifest's signature checked again, each file checked as it is copied, pacman with `LocalFileSigLevel = Required`. `/var/lib/simurvan/hardware-plan.json` is format 4: `cached` (installed from the cache) and `later` (left for the first boot with a network), and `later` on each row.

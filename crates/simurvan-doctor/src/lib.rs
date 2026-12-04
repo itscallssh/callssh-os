@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 mod arch_snapshot;
 mod boot;
+mod devices;
 mod graphics;
 mod hardware;
+mod kernel;
 mod layers;
 mod repo_key;
 mod state;
@@ -174,7 +176,12 @@ pub fn run_all(host: &Host) -> Vec<CheckResult> {
         system_files::check(host, host.root == Path::new("/")),
         layers::check(host),
         graphics::check(host),
+        devices::renderer(host),
+        devices::video(host),
+        devices::audio(host),
+        devices::wifi(host),
         hardware::check(host),
+        kernel::check(host),
         repo_key::check(host, now_unix()),
         arch_snapshot::check(host, i64::try_from(now_unix() / 86_400).unwrap_or(0)),
     ]

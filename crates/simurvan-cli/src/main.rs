@@ -159,6 +159,20 @@ enum HardwareCmd {
         #[arg(long, hide = true, default_value = "/")]
         root: PathBuf,
     },
+    /// Make the plan again and compare it with what the install recorded
+    /// (/var/lib/simurvan/hardware-plan.json): hardware added since the
+    /// install, and what it needs (ADR 0046). Installs nothing.
+    Check {
+        /// Add what is new to the record, so simurvan-hardware-later
+        /// installs it at the first boot with a network, and start its
+        /// timer when something waits. Run at every boot by
+        /// simurvan-hardware-check.service; needs root.
+        #[arg(long)]
+        apply: bool,
+        /// Read and write under ROOT (tests); never starts a timer.
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -338,6 +352,7 @@ fn main() -> ExitCode {
         Command::State { check } => sys_cmds::state(check),
         Command::Monitors(MonitorsCmd::Apply { dry_run }) => machine::apply(dry_run),
         Command::Hardware(HardwareCmd::Plan { json, root }) => hardware_plan(&root, json),
+        Command::Hardware(HardwareCmd::Check { apply, root }) => hardware_check(&root, apply),
     }
 }
 
@@ -366,6 +381,103 @@ fn hardware_plan(root: &Path, json: bool) -> ExitCode {
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
     ExitCode::SUCCESS
 }
+/// `simurvan hardware check`: the plan made now against the install's
+/// record (ADR 0046). With `--apply`, new rows go into the record for
+/// simurvan-hardware-later. A boot is never held up or failed by it: with
+/// `--apply` every problem is said and the exit is 0.
+fn hardware_check(root: &Path, apply: bool) -> ExitCode {
+    use simurvan_install_core::{hardware_boot, hardware_install, hardware_plan};
+    let quiet_fail = |msg: String| {
+        eprintln!("{msg}");
+        if apply {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(EXIT_FAILED)
+        }
+    };
+    let record_path = root.join(hardware_install::RECORD.trim_start_matches('/'));
+    let text = match std::fs::read_to_string(&record_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!(
+                "no hardware plan record ({}): installed before ADR 0042, or not by Simurvan's installer; nothing to compare",
+                hardware_install::RECORD
+            );
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => return quiet_fail(format!("error: {}: {e}", hardware_install::RECORD)),
+    };
+    let mut record: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            return quiet_fail(format!(
+                "error: {} cannot be read ({e}); nothing changed",
+                hardware_install::RECORD
+            ));
+        }
+    };
+    let table = match hardware_plan::Table::embedded() {
+        Ok(t) => t,
+        Err(e) => return quiet_fail(format!("error: {e}")),
+    };
+    let plan = hardware_plan::plan_for(&table, &hardware_plan::facts(root, std::env::consts::ARCH));
+    let found = match hardware_boot::compare(&table, &plan, &record) {
+        Ok(f) => f,
+        Err(e) => {
+            return quiet_fail(format!(
+                "error: {}: {e}; nothing changed",
+                hardware_install::RECORD
+            ));
+        }
+    };
+    let installed = hardware_boot::installed(root);
+    print!("{}", found.render(&installed));
+    let waiting = found.waiting(&installed);
+    if !apply || !found.changes() {
+        return ExitCode::SUCCESS;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let written = hardware_boot::merge(&mut record, &found, now).and_then(|()| {
+        let mut out = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
+        out.push('\n');
+        let tmp = record_path.with_extension("json.new");
+        std::fs::write(&tmp, out)
+            .and_then(|()| std::fs::rename(&tmp, &record_path))
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = written {
+        return quiet_fail(format!(
+            "error: {} could not be written ({e}); nothing changed",
+            hardware_install::RECORD
+        ));
+    }
+    println!("recorded in {}", hardware_install::RECORD);
+    if waiting.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "waiting for a network: {} (simurvan-hardware-later installs them; the desktop says what is missing)",
+        waiting.join(" ")
+    );
+    if root == Path::new("/") {
+        // Enabled for the boots to come, started for this one; no reload
+        // of systemd's units at boot (the timer's unit is already known).
+        const TIMER: &str = "simurvan-hardware-later.timer";
+        for args in [
+            ["enable", "--no-reload", TIMER],
+            ["start", "--no-block", TIMER],
+        ] {
+            match std::process::Command::new("systemctl").args(args).status() {
+                Ok(st) if st.success() => {}
+                other => eprintln!("warning: systemctl {} failed: {other:?}", args.join(" ")),
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn load_theme(name: &str) -> Result<simurvan_theme::Theme, ExitCode> {
     match simurvan_theme::builtin(name) {
         Some(Ok(t)) => Ok(t),

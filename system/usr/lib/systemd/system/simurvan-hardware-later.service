@@ -5,8 +5,9 @@
 [Unit]
 Description=Simurvan drivers that wait for a network
 # An unfinished update is undone and a trial boot judged before this one
-# installs anything through simurvan update.
-After=network-online.target simurvan-update-recover.service simurvan-boot-check.service
+# installs anything through simurvan update; hardware found at this boot
+# is in the record first (ADR 0046).
+After=network-online.target simurvan-update-recover.service simurvan-boot-check.service simurvan-hardware-check.service
 ConditionPathExists=/usr/share/simurvan/bin/hardware-later
 
 [Service]

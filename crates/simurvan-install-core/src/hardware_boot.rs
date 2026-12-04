@@ -1,0 +1,497 @@
+//! The hardware plan read again at every boot (ADR 0046, ADR 0042 H3).
+//!
+//! The install keeps its decision in [`crate::hardware_install::RECORD`].
+//! A GPU, a Wi-Fi card or a camera added (or swapped) after the install is
+//! seen here: the plan is made again from `/sys` and `/proc` by the same
+//! matcher and table ([`crate::hardware_plan`]), and every row that fires
+//! now but is not in the record is new hardware. This module only decides;
+//! `simurvan hardware check --apply` (`simurvan-hardware-check.service`,
+//! at every boot) writes what it decided.
+//!
+//! A new row is added to the record the way the install records a row it
+//! could not apply from the medium (ADR 0045): `pending` and `later`, so
+//! the one path that installs drivers after the install,
+//! `simurvan-hardware-later` (through `simurvan update --add`: its snapshot
+//! pair, health check and undo), installs its packages at the first boot
+//! with a network, and the desktop's `hardware-notice` and doctor's
+//! `hardware` check say what waits, in words. Nothing here installs
+//! anything, and nothing here is a second way to.
+//!
+//! * A row that only says something (a note) gives nothing to record: its
+//!   note is shown, the record is left alone.
+//! * A row with packages of Simurvan's own repository (`simurvan`) cannot
+//!   be installed by the later path either: it is recorded `pending`, not
+//!   `later`, with why, exactly as the install records it.
+//! * A row of the record that no longer fires (hardware taken out) is only
+//!   named: its packages stay, a driver that is not used costs nothing.
+//! * The same machine gives the same answer: a row recorded once is never
+//!   recorded again, so a check at every boot changes the record once.
+
+use crate::hardware_install::{RowOutcome, outcome, simurvan_pending, stays_on_nouveau};
+use crate::hardware_plan::{Plan, Table};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// What the boot found against the install's record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Rows that fire now and are not in the record, each as the record
+    /// keeps a row, in the table's order.
+    pub added: Vec<RowOutcome>,
+    /// Rows of the record that do not fire now (hardware taken out).
+    pub gone: Vec<String>,
+    /// `(row, note)` of new rows that only say something.
+    pub notes: Vec<(String, String)>,
+}
+
+impl Found {
+    /// Whether the record changes.
+    pub fn changes(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    /// The packages of the new `later` rows that are not installed: what
+    /// `simurvan-hardware-later` will install. Sorted, once each.
+    pub fn waiting(&self, installed: &BTreeSet<String>) -> Vec<String> {
+        self.added
+            .iter()
+            .filter(|o| o.later)
+            .flat_map(|o| o.packages.iter().chain(&o.nonfree))
+            .filter(|p| !installed.contains(*p))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// What was found, for a person and the boot's journal.
+    pub fn render(&self, installed: &BTreeSet<String>) -> String {
+        let mut s = String::new();
+        for o in &self.added {
+            let pkgs: Vec<&str> = o
+                .packages
+                .iter()
+                .chain(&o.nonfree)
+                .chain(&o.simurvan)
+                .map(String::as_str)
+                .collect();
+            let what = if pkgs.is_empty() {
+                "nothing to install".to_owned()
+            } else {
+                pkgs.join(", ")
+            };
+            let then = if o.later {
+                let missing: Vec<&str> = o
+                    .packages
+                    .iter()
+                    .chain(&o.nonfree)
+                    .filter(|p| !installed.contains(*p))
+                    .map(String::as_str)
+                    .collect();
+                if missing.is_empty() {
+                    "already installed".to_owned()
+                } else {
+                    "installs on its own at the first boot with a network".to_owned()
+                }
+            } else {
+                o.why.clone().unwrap_or_else(|| "not installed".to_owned())
+            };
+            let _ = writeln!(
+                s,
+                "new hardware: {} ({}): {what}; {then}",
+                o.reason,
+                o.because.join(", ")
+            );
+        }
+        for (row, note) in &self.notes {
+            let _ = writeln!(s, "new hardware, row {row}: {note}");
+        }
+        for row in &self.gone {
+            let _ = writeln!(
+                s,
+                "no longer found: row {row} (what it installed stays installed)"
+            );
+        }
+        if s.is_empty() {
+            s.push_str("no new hardware since the install\n");
+        }
+        s
+    }
+}
+
+/// The row ids of a record.
+fn known(record: &serde_json::Value) -> Result<BTreeSet<String>, String> {
+    let rows = record["rows"]
+        .as_array()
+        .ok_or_else(|| "the record has no rows".to_owned())?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r["row"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// `plan` (made now, by `table`) against the install's `record`.
+///
+/// # Errors
+///
+/// When the record is not one the install wrote (no `rows`).
+pub fn compare(table: &Table, plan: &Plan, record: &serde_json::Value) -> Result<Found, String> {
+    let known = known(record)?;
+    let mut found = Found::default();
+    let fired: BTreeSet<&str> = plan.fired.iter().map(|f| f.row.as_str()).collect();
+    for f in &plan.fired {
+        if known.contains(&f.row) {
+            continue;
+        }
+        let Some(r) = table.rows.iter().find(|r| r.id == f.row) else {
+            continue; // never: the plan came from this table
+        };
+        let mut o = outcome(r, &f.because);
+        if !o.gives() {
+            if let Some(n) = &r.note {
+                found.notes.push((r.id.clone(), n.clone()));
+            }
+            continue;
+        }
+        if r.simurvan.is_empty() {
+            o.pend_later(stays_on_nouveau(
+                r,
+                "found at boot, after the install; installed at the first boot with a network"
+                    .to_owned(),
+            ));
+        } else {
+            o.pend(format!(
+                "found at boot, after the install; {}",
+                simurvan_pending(r)
+            ));
+        }
+        found.added.push(o);
+    }
+    found.gone = known
+        .iter()
+        .filter(|id| !fired.contains(id.as_str()))
+        .cloned()
+        .collect();
+    Ok(found)
+}
+
+/// The record with `found`'s rows added (each marked `"found": "boot"`
+/// and the time, `found_at`, in seconds since 1970), and the decision's
+/// `later` list with their packages. Every other field is kept.
+///
+/// # Errors
+///
+/// When the record has no `rows`, or a row cannot be written as JSON.
+pub fn merge(record: &mut serde_json::Value, found: &Found, now: u64) -> Result<(), String> {
+    let mut later: BTreeSet<String> = record["later"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut add = Vec::new();
+    for o in &found.added {
+        let mut v = serde_json::to_value(o).map_err(|e| e.to_string())?;
+        if let Some(m) = v.as_object_mut() {
+            m.insert("found".into(), "boot".into());
+            m.insert("found_at".into(), now.into());
+        }
+        if o.later {
+            later.extend(o.packages.iter().chain(&o.nonfree).cloned());
+        }
+        add.push(v);
+    }
+    let rows = record
+        .get_mut("rows")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "the record has no rows".to_owned())?;
+    rows.extend(add);
+    if let Some(m) = record.as_object_mut() {
+        m.insert(
+            "later".into(),
+            later.into_iter().map(serde_json::Value::from).collect(),
+        );
+    }
+    Ok(())
+}
+
+/// The names in pacman's local database under `root` (`%NAME%` of each
+/// `desc`).
+pub fn installed(root: &Path) -> BTreeSet<String> {
+    let Ok(dirs) = std::fs::read_dir(root.join("var/lib/pacman/local")) else {
+        return BTreeSet::new();
+    };
+    dirs.flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("desc")).ok())
+        .filter_map(|d| {
+            let mut l = d.lines();
+            while let Some(x) = l.next() {
+                if x == "%NAME%" {
+                    return l.next().map(|n| n.trim().to_owned());
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware_install::{Checks, Decision, Source};
+    use crate::hardware_plan::{plan, plan_for};
+
+    fn table() -> Table {
+        let t = Table::embedded();
+        assert!(t.is_ok(), "{t:?}");
+        t.unwrap_or(Table {
+            version: 0,
+            exclusive: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    /// The plan of a recorded machine.
+    fn plan_of(fixture: &str) -> Plan {
+        let Ok(t) = tempfile::tempdir() else {
+            return Plan::default();
+        };
+        let built = crate::fake::machine(t.path(), &crate::fake::fixture(fixture));
+        assert!(built.is_ok(), "{built:?}");
+        let p = plan(t.path(), "x86_64");
+        assert!(p.is_ok(), "{p:?}");
+        p.unwrap_or_default()
+    }
+
+    /// The record an install from the system image writes for `plan`,
+    /// every row's packages in the image (nothing waits).
+    fn record_of(plan: Plan) -> serde_json::Value {
+        let mut arch = |_: &[String]| Ok(());
+        let mut nonfree = |_: &[String], _: &[String]| Ok(());
+        let d = Decision::decide(
+            &table(),
+            plan,
+            "x86_64",
+            Source::Image,
+            &[],
+            &mut Checks {
+                arch: &mut arch,
+                nonfree: &mut nonfree,
+            },
+        );
+        serde_json::from_str(&d.to_json()).unwrap_or_default()
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_same_machine_finds_nothing_new() {
+        for f in [
+            "qemu-virtio-gpu.txt",
+            "qemu-q35-ovmf.txt",
+            "laptop-intel-gen12.txt",
+            "laptop-intel-nvidia-turing.txt",
+            "desktop-nvidia-pascal.txt",
+            "surface-laptop-3.txt",
+        ] {
+            let p = plan_of(f);
+            let rec = record_of(p.clone());
+            let found = compare(&table(), &p, &rec);
+            assert_eq!(found, Ok(Found::default()), "{f}");
+            let found = found.unwrap_or_default();
+            assert!(!found.changes(), "{f}");
+            assert_eq!(
+                found.render(&BTreeSet::new()),
+                "no new hardware since the install\n",
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_virtual_machine_never_gets_a_row_whatever_its_gpu() {
+        // The ISO E2E boots one install on every GPU QEMU and VMware have
+        // (tests/e2e/gpu-x86_64.sh): none may change the record, or a
+        // notice would be drawn over the screens it judges.
+        let installed = record_of(plan_of("qemu-virtio-gpu.txt"));
+        for gpu in [
+            "1af4:1050", // virtio-vga / virtio-gpu-pci
+            "1234:1111", // std VGA, bochs-display
+            "1b36:0100", // qxl-vga
+            "15ad:0405", // VMware SVGA
+            "80ee:beef", // VirtualBox
+        ] {
+            let fixture = crate::fake::fixture("qemu-virtio-gpu.txt")
+                .replace("0300 1af4:1050 virtio-pci", &format!("0300 {gpu} -"));
+            assert!(fixture.contains(&format!("0300 {gpu} -")), "{gpu}");
+            let Ok(t) = tempfile::tempdir() else { return };
+            assert!(crate::fake::machine(t.path(), &fixture).is_ok());
+            let p = plan(t.path(), "x86_64").unwrap_or_default();
+            assert_eq!(
+                compare(&table(), &p, &installed),
+                Ok(Found::default()),
+                "{gpu}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_nvidia_gpu_added_after_the_install_waits_for_a_network() {
+        // Installed with Intel graphics only; an RTX card added later.
+        let before = plan_of("laptop-intel-gen12.txt");
+        let mut rec = record_of(before);
+        let fixture = crate::fake::fixture("laptop-intel-gen12.txt")
+            + "\npci 0000:03:00.0 0300 10de:2684 nouveau\n";
+        let Ok(t) = tempfile::tempdir() else { return };
+        assert!(crate::fake::machine(t.path(), &fixture).is_ok());
+        let now = plan(t.path(), "x86_64").unwrap_or_default();
+        let found = compare(&table(), &now, &rec).unwrap_or_default();
+        let ids: Vec<&str> = found.added.iter().map(|o| o.row.as_str()).collect();
+        assert_eq!(ids, ["nvidia-turing-and-newer", "nvidia-hybrid"]);
+        let nv = &found.added[0];
+        assert_eq!(nv.status, "pending");
+        assert!(nv.later);
+        assert_eq!(nv.packages, ["nvidia-open", "nvidia-utils"]);
+        assert_eq!(nv.cmdline, ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]);
+        assert!(
+            nv.why
+                .as_deref()
+                .is_some_and(|w| w.starts_with("found at boot") && w.ends_with("nouveau driver")),
+            "{nv:?}"
+        );
+        assert!(
+            nv.because.iter().any(|b| b.contains("[10de:2684]")),
+            "{nv:?}"
+        );
+        let have = set(&["intel-media-driver", "vulkan-intel", "vpl-gpu-rt"]);
+        assert_eq!(
+            found.waiting(&have),
+            ["nvidia-open", "nvidia-prime", "nvidia-utils"]
+        );
+        let text = found.render(&have);
+        assert!(
+            text.lines().next().is_some_and(|l| l.starts_with("new hardware: ")
+                && l.ends_with("nvidia-open, nvidia-utils; installs on its own at the first boot with a network")),
+            "{text}"
+        );
+
+        assert_eq!(merge(&mut rec, &found, 1_765_000_000), Ok(()));
+        let rows = rec["rows"].as_array().cloned().unwrap_or_default();
+        let last = rows.iter().find(|r| r["row"] == "nvidia-turing-and-newer");
+        assert!(last.is_some_and(|r| r["found"] == "boot"
+            && r["found_at"] == 1_765_000_000
+            && r["later"] == true
+            && r["status"] == "pending"));
+        assert_eq!(
+            rec["later"],
+            serde_json::json!(["nvidia-open", "nvidia-prime", "nvidia-utils"])
+        );
+        // As hardware-later, the notice and doctor read it.
+        let later: Vec<&str> = rows
+            .iter()
+            .filter(|r| r["later"] == true && r["status"] == "pending")
+            .filter_map(|r| r["row"].as_str())
+            .collect();
+        assert_eq!(later, ["nvidia-turing-and-newer", "nvidia-hybrid"]);
+
+        // The next boot: recorded once, never again.
+        assert_eq!(compare(&table(), &now, &rec), Ok(Found::default()));
+    }
+
+    #[test]
+    fn a_pascal_gpu_added_waits_for_simurvan_nonfree_and_own_builds_do_not_wait() {
+        // An AMD desktop installed with no NVIDIA GPU; a GTX 1080 added.
+        let p = plan_of("desktop-nvidia-pascal.txt");
+        let mut rec = record_of(p.clone());
+        if let Some(rows) = rec["rows"].as_array_mut() {
+            rows.retain(|r| r["row"] != "nvidia-maxwell-pascal-volta");
+        }
+        let found = compare(&table(), &p, &rec).unwrap_or_default();
+        assert_eq!(found.added.len(), 1, "{found:?}");
+        let o = &found.added[0];
+        assert_eq!(o.row, "nvidia-maxwell-pascal-volta");
+        assert!(o.later && o.status == "pending", "{o:?}");
+        assert_eq!(o.nonfree, ["nvidia-580xx", "nvidia-580xx-utils"]);
+        assert_eq!(
+            found.waiting(&BTreeSet::new()),
+            ["nvidia-580xx", "nvidia-580xx-utils"]
+        );
+
+        // The same row, were its driver one of [simurvan]'s own builds:
+        // recorded, but not for the later path (it cannot install it).
+        let mut t = table();
+        for r in &mut t.rows {
+            if r.id == "nvidia-maxwell-pascal-volta" {
+                r.simurvan = std::mem::take(&mut r.nonfree);
+            }
+        }
+        let found = compare(&t, &p, &rec).unwrap_or_default();
+        assert_eq!(found.added.len(), 1, "{found:?}");
+        let o = &found.added[0];
+        assert!(!o.later && o.status == "pending", "{o:?}");
+        assert!(
+            o.why
+                .as_deref()
+                .is_some_and(|w| w.starts_with("found at boot") && w.contains("from [simurvan]")),
+            "{o:?}"
+        );
+        assert_eq!(found.waiting(&BTreeSet::new()), Vec::<String>::new());
+        let mut r2 = rec.clone();
+        assert_eq!(merge(&mut r2, &found, 1), Ok(()));
+        assert_eq!(r2["later"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_note_row_changes_nothing_and_gone_hardware_is_only_named() {
+        // Installed on the Tiger Lake laptop; the disk moved to a Surface.
+        let rec = record_of(plan_of("laptop-intel-gen12.txt"));
+        let p = plan_of("surface-laptop-3.txt");
+        let found = compare(&table(), &p, &rec).unwrap_or_default();
+        assert!(
+            found.notes.iter().any(|(r, _)| r == "microsoft-surface"),
+            "{found:?}"
+        );
+        assert!(found.added.iter().all(|o| o.row != "microsoft-surface"));
+        let text = found.render(&BTreeSet::new());
+        assert!(
+            text.contains("new hardware, row microsoft-surface: "),
+            "{text}"
+        );
+
+        // Hardware taken out: the Turing laptop's NVIDIA GPU removed.
+        let rec = record_of(plan_of("laptop-intel-nvidia-turing.txt"));
+        let p = plan_of("laptop-intel-gen12.txt");
+        let found = compare(&table(), &p, &rec).unwrap_or_default();
+        assert!(
+            found.gone.iter().any(|r| r == "nvidia-turing-and-newer"),
+            "{found:?}"
+        );
+        assert!(found.render(&BTreeSet::new()).contains(
+            "no longer found: row nvidia-turing-and-newer (what it installed stays installed)"
+        ));
+    }
+
+    #[test]
+    fn a_record_without_rows_is_refused_and_installed_reads_pacman() {
+        let p = plan_for(&table(), &crate::hardware_plan::Facts::default());
+        assert!(compare(&table(), &p, &serde_json::json!({"format": 4})).is_err());
+        let mut v = serde_json::json!("x");
+        assert!(merge(&mut v, &Found::default(), 0).is_err());
+
+        let Ok(t) = tempfile::tempdir() else { return };
+        for (dir, name) in [("nvidia-open-1-1", "nvidia-open"), ("mesa-2-1", "mesa")] {
+            let d = t.path().join("var/lib/pacman/local").join(dir);
+            assert!(std::fs::create_dir_all(&d).is_ok());
+            assert!(
+                std::fs::write(d.join("desc"), format!("%NAME%\n{name}\n\n%VERSION%\n1\n")).is_ok()
+            );
+        }
+        assert_eq!(installed(t.path()), set(&["mesa", "nvidia-open"]));
+        assert_eq!(installed(&t.path().join("nowhere")), BTreeSet::new());
+    }
+}

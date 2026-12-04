@@ -67,7 +67,8 @@ screen's gradient (`simurvan.script`: 0.047, 0.078, 0.188 at the top,
    (`Greeter.qml`, `face`: 640 ms, at once when motion is reduced). Its
    first frame is the night.
 4. **Nothing else changes.** Plymouth quits as before
-   (`plymouth-quit.service`, before greetd); greetd, the greeter's
+   (`plymouth-quit.service`, before greetd; decision 6 adds one step
+   before it); greetd, the greeter's
    watchdog (20 s, ADR 0036) and its text login, the software path, the
    passphrase on the boot screen (ADR 0034), VT switching and the shutdown
    splash keep their units and their order.
@@ -80,6 +81,30 @@ screen's gradient (`simurvan.script`: 0.047, 0.078, 0.188 at the top,
    the first boot screen is black (98 % of it with no channel over 12),
    when the login screen never came after it, or when the screens of the
    handoff were more than 0.75 s apart.
+6. **The console's buffer is the night before it is shown.** When
+   Plymouth quits, the kernel's console takes the display back with its
+   framebuffer as it is, and it has drawn nothing into it since Plymouth
+   put tty1 in graphics mode: an unpainted buffer is all zero. The ISO E2E
+   dual-boot job (run 47265746788, boot 1, through the passphrase) saw
+   exactly that: the boot screen until 46.21 s, one screen 100 % rgb(0, 0,
+   0) at 46.32 s, the night at 46.45 s (`handoff.tsv` on the branch
+   `e2e/dual-47265746788`); the install job's boot 1 in the same run went
+   from the boot screen to the night with none, so the black is short and
+   a matter of when the screen is taken. `plymouth-quit.service` therefore
+   first runs `console-night` (`ExecStartPre=-`, a drop-in), which paints
+   `/dev/fb0` the night while Plymouth still holds the display: the whole
+   buffer, stride times height, as XRGB8888 (blue 0x27, green 0x10, red
+   0x0a). A framebuffer of another depth, a stride shorter than a row, or
+   none, is left alone, and it never fails Plymouth's quit. This is the
+   console's counterpart of decision 7.
+7. **Hyprland's first frame is its background.** Hyprland 0.57.2 commits
+   a monitor's first modeset with a swapchain buffer nothing has drawn yet,
+   all zero (ISO E2E run 47261079660: 0.1 to 0.5 s of black between the
+   night console and the greeter). Simurvan's Hyprland
+   (`packaging/hyprland/first-frame-background.patch`) paints that first
+   buffer `misc:background_color` before the commit, once per monitor and
+   only for 8-bit RGB formats with a writable mapping; every later frame is
+   Hyprland's own.
 
 ## Measured
 
@@ -108,6 +133,10 @@ screen's gradient (`simurvan.script`: 0.047, 0.078, 0.188 at the top,
 
 ## Test
 
+- `tests/greeter_test.sh`: `console-night` paints a stand-in framebuffer
+  whole in the night (a padded stride too) and leaves a 16-bit one, a
+  short stride and a missing one alone; `plymouth-quit.service` runs it
+  first, never failing for it.
 - `tests/greeter_test.sh`: the console's colour in the machine state and
   in the installer's command line, the greeter's Hyprland background and
   the middle of the boot screen's gradient are one colour; the greeter's

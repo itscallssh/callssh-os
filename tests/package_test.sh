@@ -94,7 +94,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook \
     /etc/snapper/filters/simurvan.txt \
     /usr/share/simurvan/bin/greeter /usr/share/simurvan/bin/session /usr/share/simurvan/bin/pacman-fetch \
-    /usr/share/simurvan/config/greetd.toml /usr/share/simurvan/config/repo.conf \
+    /usr/share/simurvan/config/greetd.toml /usr/share/simurvan/config/repo.conf /usr/share/simurvan/config/hardware.toml \
     /usr/share/simurvan/greeter/hyprland.lua /usr/share/simurvan/hypr/layers.lua \
     /usr/share/simurvan/shell/greeter.qml /usr/share/simurvan/shell/components/Light.qml \
     /usr/share/simurvan/shell/bar/Island.qml /usr/share/simurvan/shell/panels/Panel.qml \

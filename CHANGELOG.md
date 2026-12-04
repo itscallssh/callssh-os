@@ -5,6 +5,9 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed (ADR 0020)
+- The Codeberg mirror copy failed after every publish and in Promote's daily run. `packaging/mirror-sync.sh` compared files with `cmp`, which `archlinux:latest` does not have (Promote's mirror job failed every day from 2026-11-30, run 47266827471: "cmp: command not found", then "the mirror's database differs from GitHub's"); it now compares SHA-256 sums (coreutils), as `pacman-repo.sh` does. And a database or signature that GitHub briefly does not serve right after a publish (`publish-github.sh` deletes the old asset before it uploads the new one: 404 in Packages run 47258780252 and Packages (aarch64) run 47258780361) is now stale and tried again, like one that does not match its signature, instead of ending the run. `tests/mirror_sync_test.sh` covers a database missing mid-publish, one that never comes back, and a host without `cmp`; the new checks fail on the old script.
+
 ### Changed (ADR 0039)
 - A faster install: 105.2 s to 57.8 s and 56.8 s by the installer's own count in the ISO E2E install job (runs 47222098652, 47231049804 and 47235727710; release ISO before, fast ISO after, so part of the gain is the compression; the whole install VM went from 440 to 454 s to 378 and 379 s on fast ISOs). The live system's files are copied by threads of their own while the archive unpacks, from a second read-only mount of the live root image that decompresses on every processor, each file checked against its SHA-256 (step 7: 77 s to 30 to 35 s); one `sync` before the installed mark instead of one per file; a package the image already holds in that build is not copied again, and `fc-cache` no longer rebuilds every cache. The boot images stay `mkinitcpio -P`: building both side by side was not measurably faster. 20 s, the target asked for, is not reachable on the CI runners' two vCPUs (floor near 45 s); real hardware is not measured.
 

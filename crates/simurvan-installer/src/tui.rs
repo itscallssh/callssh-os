@@ -360,6 +360,9 @@ pub struct App {
     pub ran: Option<simurvan_install_core::plan::Confirmed>,
     /// The hardware report (ADR 0025 decision 3).
     pub hardware: Report,
+    /// What this computer gets from the hardware table, and why (ADR 0042
+    /// H2a): one line per row, shown on *This computer* before the install.
+    pub hardware_plan: Vec<String>,
     /// *Installing*: Enter shows and hides what each step is doing, line
     /// by line (the commands, what they print, every file written).
     pub details: bool,
@@ -438,6 +441,7 @@ impl App {
             pending: None,
             ran: None,
             hardware: Report::default(),
+            hardware_plan: Vec::new(),
             details: false,
             log: VecDeque::new(),
             step_files: 0,
@@ -2059,6 +2063,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &App) {
                     Style::default().fg(WARN),
                 ));
             }
+            plan_lines(app, &mut lines);
             "This computer"
         }
         Screen::Where => {
@@ -2780,6 +2785,7 @@ pub fn run(reboot: bool) -> Result<(), String> {
     let mut app = App::new(checks, found);
     app.model = answers::machine_model(Path::new("/"));
     app.set_hardware(report);
+    app.hardware_plan = steps::hardware_preview(&m, &Env::default());
     app.reboot = reboot;
     app.loadkeys = loadkeys_now;
     app.source = if simurvan_install_core::image::present(&m) {
@@ -2825,6 +2831,32 @@ pub fn run(reboot: bool) -> Result<(), String> {
         let _ = simurvan_system::Exec::output(&m.exec, "systemctl", &["reboot"]);
     }
     Ok(())
+}
+
+/// What this computer gets from the hardware table (ADR 0042 H2a), under
+/// the report: `+` a row the install applies, `~` one that waits, with why.
+fn plan_lines(app: &App, lines: &mut Vec<Line<'static>>) {
+    if app.hardware_plan.is_empty() {
+        return;
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "What the install adds for this hardware, and why:",
+        Style::default().fg(TEXT),
+    ));
+    for l in &app.hardware_plan {
+        let (mark, col) = if l.contains(": pending, ") || l.starts_with("fell back") {
+            ("  ~ ", WARN)
+        } else if l.starts_with("nothing beyond") {
+            ("    ", MUTED)
+        } else {
+            ("  + ", OK)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(mark, Style::default().fg(col).add_modifier(Modifier::BOLD)),
+            Span::styled(l.clone(), Style::default().fg(SUB)),
+        ]));
+    }
 }
 
 /// The disks the hardware report covers: every disk but the boot medium.
@@ -3043,6 +3075,14 @@ fn sample_report() -> Report {
     ))
 }
 
+/// What the sample laptop gets (ADR 0042 H2a), as the preview says it.
+fn sample_plan() -> Vec<String> {
+    vec![
+        "intel-gpu: intel-media-driver, vulkan-intel (an Intel GPU, Gen8 (Broadwell) or newer: Vulkan through Mesa, video decoding through intel-media-driver)".into(),
+        "nvidia-turing-and-newer: pending, nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing (nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)".into(),
+    ]
+}
+
 #[allow(clippy::too_many_lines, reason = "one example per screen")]
 pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
     let d = disks::parse(
@@ -3117,6 +3157,7 @@ pub fn render_all(dir: &std::path::Path) -> Result<(), String> {
         files: 31,
     };
     a.hardware = sample_report();
+    a.hardware_plan = sample_plan();
     a.screen = Screen::Keyboard;
     shot("1-keyboard", &a)?;
     a.screen = Screen::Machine;
@@ -3381,6 +3422,35 @@ mod tests {
         );
         assert!(ans.encrypt && ans.passphrase == "short-enough");
         assert_eq!(a.screen, Screen::Installing);
+    }
+
+    #[test]
+    fn this_computer_says_what_the_install_adds_for_the_hardware_and_why() {
+        let Ok(t) = tempfile::tempdir() else { return };
+        let mut a = app(t.path());
+        a.set_hardware(sample_report());
+        a.screen = Screen::Machine;
+        assert!(!render_text(&a, 100, 34).contains("What the install adds"));
+        a.hardware_plan = sample_plan();
+        let text = render_text(&a, 100, 34);
+        assert!(
+            text.contains("What the install adds for this hardware, and why:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("+ intel-gpu: intel-media-driver, vulkan-intel (an Intel GPU"),
+            "{text}"
+        );
+        assert!(
+            text.contains("~ nvidia-turing-and-newer: pending,"),
+            "{text}"
+        );
+        // The pending row's reason and what it would have given are on the
+        // screen at the console's smallest size, not cut off.
+        assert!(
+            text.contains("nvidia_drm.modeset=1 not installed)"),
+            "{text}"
+        );
     }
 
     #[test]

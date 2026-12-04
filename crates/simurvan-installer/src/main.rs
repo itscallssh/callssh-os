@@ -122,6 +122,11 @@ fn unattended(file: &str, install: bool) -> Result<(), String> {
         };
         println!("      {:<4} {}: {}{todo}", i.level.word(), i.what, i.found);
     }
+    // ADR 0042 H2a: what the install adds for this hardware, and why.
+    println!("    What the install adds for this hardware (ADR 0042):");
+    for l in steps::hardware_preview(&m, &Env::default()) {
+        println!("      {l}");
+    }
     if !install {
         return Ok(());
     }

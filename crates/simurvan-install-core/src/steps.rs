@@ -433,12 +433,12 @@ fn decide_pacstrap<E: Exec>(
         Err(why) => return Decision::unavailable(arch, Source::Pacstrap, why),
     };
     // Only rows that can apply: a row waiting for [simurvan] packages
-    // (`aur`) brings none of its own either.
+    // (`simurvan`) brings none of its own either.
     let all: Vec<String> = plan
         .fired
         .iter()
         .filter_map(|f| table.rows.iter().find(|r| r.id == f.row))
-        .filter(|r| r.aur.is_empty())
+        .filter(|r| r.simurvan.is_empty())
         .flat_map(|r| r.packages.iter())
         .filter(|p| !base.contains(p))
         .cloned()
@@ -3453,7 +3453,7 @@ mod install_tests {
     }
 
     #[test]
-    fn a_pascal_desktop_installs_without_building_and_says_it_waits() {
+    fn a_pascal_desktop_installs_without_its_simurvan_driver_and_says_it_waits() {
         let (_t, seen, events, v) =
             hardware_install("desktop-nvidia-pascal.txt", script(), &["amd-ucode"]);
         assert!(
@@ -3465,7 +3465,7 @@ mod install_tests {
         assert_eq!(v["rows"][1]["row"], "nvidia-maxwell-pascal-volta");
         assert_eq!(v["rows"][1]["status"], "pending");
         assert!(notes(&events).iter().any(|n| n.starts_with(
-            "nvidia-maxwell-pascal-volta: pending, needs [simurvan] packages of nvidia-580xx-dkms, nvidia-580xx-utils (ADR 0042 H2b)"
+            "nvidia-maxwell-pascal-volta: pending, needs nvidia-580xx, nvidia-580xx-utils from [simurvan], which the install does not read yet (ADR 0042 H2b)"
         )), "{events:?}");
         assert!(
             v["kernel_cmdline"]

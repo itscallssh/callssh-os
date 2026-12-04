@@ -73,10 +73,11 @@ pub struct Row {
     pub source: Vec<String>,
     #[serde(default)]
     pub packages: Vec<String>,
-    /// Packages not in Arch's repositories, which Simurvan builds into
-    /// `[simurvan]` (ADR 0042 H2).
+    /// Packages not in Arch's repositories that Simurvan builds for its
+    /// own `[simurvan]` repository, each from a recipe under `packaging/`
+    /// (ADR 0042 H2b; the tests refuse a name no recipe builds).
     #[serde(default)]
-    pub aur: Vec<String>,
+    pub simurvan: Vec<String>,
     #[serde(default)]
     pub cmdline: Vec<String>,
     #[serde(default)]
@@ -248,7 +249,7 @@ impl Table {
                 out.push(bad("no source".into()));
             }
             if r.packages.is_empty()
-                && r.aur.is_empty()
+                && r.simurvan.is_empty()
                 && r.cmdline.is_empty()
                 && r.modprobe.is_empty()
                 && r.services.is_empty()
@@ -259,7 +260,7 @@ impl Table {
             if r.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
                 out.push(bad("empty note".into()));
             }
-            for p in r.packages.iter().chain(&r.aur) {
+            for p in r.packages.iter().chain(&r.simurvan) {
                 if p.is_empty()
                     || !p.chars().all(|c| {
                         c.is_ascii_lowercase() || c.is_ascii_digit() || "@._+-".contains(c)
@@ -268,9 +269,9 @@ impl Table {
                     out.push(bad(format!("package name {p:?}")));
                 }
             }
-            for p in &r.aur {
+            for p in &r.simurvan {
                 if r.packages.contains(p) {
-                    out.push(bad(format!("{p} is both in packages and aur")));
+                    out.push(bad(format!("{p} is both in packages and simurvan")));
                 }
             }
             for a in &r.cmdline {
@@ -478,8 +479,8 @@ pub struct Fired {
 pub struct Plan {
     /// From Arch's official repositories.
     pub packages: Vec<String>,
-    /// To be built into `[simurvan]` first (ADR 0042 H2).
-    pub aur: Vec<String>,
+    /// From Simurvan's own `[simurvan]` repository (ADR 0042 H2b).
+    pub simurvan: Vec<String>,
     pub cmdline: Vec<String>,
     pub modprobe: Vec<String>,
     pub services: Vec<String>,
@@ -503,7 +504,7 @@ impl Plan {
         }
         for (kind, list) in [
             ("package", &self.packages),
-            ("aur", &self.aur),
+            ("simurvan", &self.simurvan),
             ("cmdline", &self.cmdline),
             ("modprobe", &self.modprobe),
             ("service", &self.services),
@@ -657,7 +658,7 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
     // Exclusive groups: the row that won, and the devices it left out.
     let mut won: BTreeMap<&str, &str> = BTreeMap::new();
     let mut plan = Plan::default();
-    let (mut packages, mut aur, mut cmdline, mut modprobe, mut services) = (
+    let (mut packages, mut simurvan, mut cmdline, mut modprobe, mut services) = (
         BTreeSet::new(),
         BTreeSet::new(),
         BTreeSet::new(),
@@ -705,7 +706,7 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
             }
         }
         packages.extend(r.packages.iter().cloned());
-        aur.extend(r.aur.iter().cloned());
+        simurvan.extend(r.simurvan.iter().cloned());
         cmdline.extend(r.cmdline.iter().cloned());
         modprobe.extend(r.modprobe.iter().cloned());
         services.extend(r.services.iter().cloned());
@@ -720,7 +721,7 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
     }
     plan.notes.extend(left_out);
     plan.packages = packages.into_iter().collect();
-    plan.aur = aur.into_iter().collect();
+    plan.simurvan = simurvan.into_iter().collect();
     plan.cmdline = cmdline.into_iter().collect();
     plan.modprobe = modprobe.into_iter().collect();
     plan.services = services.into_iter().collect();
@@ -900,7 +901,7 @@ mod tests {
                 "vulkan-intel"
             ]
         );
-        assert!(p.aur.is_empty() && p.cmdline.is_empty() && p.modprobe.is_empty());
+        assert!(p.simurvan.is_empty() && p.cmdline.is_empty() && p.modprobe.is_empty());
         assert_eq!(strs(&p.services), ["thermald.service"]);
         assert_eq!(rows(&p), ["intel-microcode", "intel-thermald", "intel-gpu"]);
         assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
@@ -988,10 +989,11 @@ mod tests {
     }
 
     #[test]
-    fn desktop_nvidia_pascal_needs_the_legacy_driver_built() {
+    fn desktop_nvidia_pascal_needs_the_legacy_driver_from_simurvan() {
         let p = file("desktop-nvidia-pascal.txt");
-        assert_eq!(strs(&p.packages), ["amd-ucode", "linux-headers"]);
-        assert_eq!(strs(&p.aur), ["nvidia-580xx-dkms", "nvidia-580xx-utils"]);
+        // Simurvan's prebuilt modules: no DKMS, so no linux-headers.
+        assert_eq!(strs(&p.packages), ["amd-ucode"]);
+        assert_eq!(strs(&p.simurvan), ["nvidia-580xx", "nvidia-580xx-utils"]);
         assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
         assert_eq!(rows(&p), ["amd-microcode", "nvidia-maxwell-pascal-volta"]);
         assert_eq!(p.primary_gpu.as_deref(), Some("0000:01:00.0"));
@@ -999,11 +1001,47 @@ mod tests {
         assert!(p.notes[0].1.contains("[simurvan]"), "{:?}", p.notes);
     }
 
+    /// The `pkgname`s Simurvan's recipes build (`packaging/*/PKGBUILD`,
+    /// a `pkgname=` line each).
+    fn recipes() -> BTreeSet<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
+        let mut out = BTreeSet::new();
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path().join("PKGBUILD")) else {
+                continue;
+            };
+            out.extend(
+                text.lines()
+                    .filter_map(|l| l.strip_prefix("pkgname="))
+                    .map(|n| n.trim_matches(|c| c == '\'' || c == '"').to_owned()),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn every_simurvan_package_of_the_table_has_a_recipe() {
+        let built = recipes();
+        assert!(
+            built.contains("hyprland") && built.contains("nvidia-580xx"),
+            "packaging/ not read: {built:?}"
+        );
+        let t = table();
+        let named: Vec<&String> = t.rows.iter().flat_map(|r| &r.simurvan).collect();
+        assert!(!named.is_empty(), "the table names no [simurvan] package");
+        for p in named {
+            assert!(
+                built.contains(p),
+                "{p} is in the table's simurvan list, but no packaging/*/PKGBUILD builds it"
+            );
+        }
+    }
+
     #[test]
     fn desktop_nvidia_kepler_stays_on_nouveau() {
         let p = file("desktop-nvidia-kepler.txt");
         assert_eq!(strs(&p.packages), ["intel-ucode"]);
-        assert!(p.aur.is_empty() && p.cmdline.is_empty(), "{p:?}");
+        assert!(p.simurvan.is_empty() && p.cmdline.is_empty(), "{p:?}");
         assert_eq!(rows(&p), ["intel-microcode", "nvidia-nouveau"]);
         assert!(p.notes[0].1.contains("nouveau"));
     }
@@ -1142,7 +1180,7 @@ mod tests {
             "x86_64",
         );
         assert_eq!(rows(&p), ["nvidia-turing-and-newer"]);
-        assert_eq!(p.aur, Vec::<String>::new());
+        assert_eq!(p.simurvan, Vec::<String>::new());
         assert_eq!(p.notes.len(), 1);
         assert_eq!(p.notes[0].0, "nvidia-maxwell-pascal-volta");
         assert!(p.notes[0].1.contains("0000:02:00.0"), "{:?}", p.notes);
@@ -1174,7 +1212,7 @@ id = "A"
 reason = ""
 source = []
 packages = ["Bad Name"]
-aur = ["Bad Name"]
+simurvan = ["Bad Name"]
 cmdline = ["x=1"]
 modprobe = ["install foo /bin/true"]
 services = ["foo"]
@@ -1205,7 +1243,7 @@ battery = true
             "row A: no reason",
             "row A: no source",
             "row A: package name \"Bad Name\"",
-            "row A: Bad Name is both in packages and aur",
+            "row A: Bad Name is both in packages and simurvan",
             "row A: modprobe line",
             "row A: unit \"foo\"",
             "row A: when #1: arch \"riscv64\"",

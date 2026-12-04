@@ -1,0 +1,148 @@
+# What the hardware table does for each driver of the snapshot's kernel
+# (ADR 0044). The coverage test
+# (crates/simurvan-install-core/src/hardware_coverage.rs) reads this with
+# linux.tsv, which packaging/hardware-coverage.sh makes from the kernel, and
+# fails when the two disagree with hardware.toml.
+#
+# Every driver of linux.tsv has exactly one decision naming it with no
+# vendor, devices or class (its own); a decision that also gives vendor,
+# devices or class is an exception for those ids only, and is read first.
+# A decision says one of:
+#
+#   rows         every id of the driver is taken by one of these rows of
+#                hardware.toml (a row id, or a prefix ending in *); the row
+#                must install every firmware package the driver loads that
+#                the base set does not
+#   base         no row takes any id of it: the kernel and the base set
+#                (its linux-firmware parts, wireless-regdb) are all it
+#                needs; the firmware check holds as for rows
+#   unsupported  Simurvan does nothing for this hardware, for the reason
+#                given; no firmware check
+#
+# A decision nothing in linux.tsv uses is refused, so this file cannot keep
+# a decision for a driver the kernel dropped. A new driver in the kernel, a
+# new id a row does not take, or firmware moved to a part of
+# linux-firmware the base set lacks is refused until a decision is written
+# here or the table changes. Simulated devices have no battery and no CPU,
+# on x86_64: rows that need more (hybrid graphics) are not what covers an id.
+
+# ------------------------------------------------------------- Graphics
+
+[[decision]]
+drivers = ["i915"]
+rows = ["intel-gpu*"]
+
+[[decision]]
+drivers = ["xe"]
+rows = ["intel-gpu"]
+
+[[decision]]
+# Crescent Island: Intel's data-centre inference card (xe_pci.c v7.3:
+# cri_desc, has_display = false, require_force_probe), listed by any class.
+drivers = ["xe"]
+vendor = 0x8086
+devices = [0x674c, 0x674d, 0x674e, 0x674f, 0x6750]
+unsupported = "Intel Crescent Island, a data-centre inference card with no display; xe needs force_probe for it on 7.3"
+
+[[decision]]
+drivers = ["gma500_gfx"]
+rows = ["intel-gpu-gma500"]
+
+[[decision]]
+drivers = ["amdgpu"]
+rows = ["amd-gpu"]
+
+[[decision]]
+# amdgpu takes every AMD processing accelerator (class 0x12): Instinct
+# compute cards, which have no display.
+drivers = ["amdgpu"]
+class = "120000"
+unsupported = "AMD Instinct compute accelerators (PCI class 0x12): no display; ROCm is not part of Simurvan"
+
+[[decision]]
+drivers = ["radeon"]
+rows = ["amd-gpu-radeon-driver"]
+
+[[decision]]
+drivers = ["nouveau", "nvidia"]
+rows = ["nvidia-*"]
+
+[[decision]]
+# nouveau's second alias: the NV1/Riva 128 era, sold under SGS-Thomson's id.
+drivers = ["nouveau"]
+vendor = 0x12d2
+unsupported = "NVIDIA Riva 128 (1997, SGS-Thomson's vendor id): far below what a Wayland desktop needs"
+
+[[decision]]
+drivers = ["bochs", "cirrus_qemu", "qxl", "vmwgfx", "hyperv_drm", "vboxvideo"]
+base = "a virtual machine's GPU: the kernel drives it and Mesa (in the base set) draws; ADR 0042 decision 4 gives virtual machines no GPU row, and the ISO E2E's VM checks it"
+
+[[decision]]
+drivers = ["ast", "mgag200", "hibmc_drm"]
+base = "a server's management controller display (ASPEED, Matrox G200, HiSilicon): the kernel gives a framebuffer and the desktop draws in software (ADR 0036); there is nothing to install"
+
+# ----------------------------------------------------------------- NPUs
+
+[[decision]]
+drivers = ["intel_vpu"]
+rows = ["intel-npu"]
+
+[[decision]]
+drivers = ["amdxdna"]
+rows = ["amd-npu"]
+
+[[decision]]
+drivers = ["habanalabs", "qaic"]
+unsupported = "data-centre AI accelerators (Intel Gaudi, Qualcomm Cloud AI 100): not desktop hardware"
+
+# ---------------------------------------------------------------- Wi-Fi
+
+[[decision]]
+drivers = ["mwifiex_pcie", "mwl8k"]
+rows = ["marvell-wifi"]
+
+[[decision]]
+drivers = [
+    "iwlwifi", "iwl3945", "iwl4965", "ipw2100", "ipw2200",
+    "mt7603e", "mt7615e", "mt76x0e", "mt76x2e", "mt7915e", "mt7921e", "mt7925e", "mt7996e",
+    "ath5k", "ath9k", "ath9k_pci_owl_loader", "ath10k_pci", "ath11k_pci", "ath12k_wifi7", "wil6210",
+    "brcmfmac",
+    "rtl8188ee", "rtl818x_pci", "rtl8192ce", "rtl8192de", "rtl8192ee", "rtl8192se", "rtl8723ae",
+    "rtl8723be", "rtl8821ae",
+    "rtw88_8723de", "rtw88_8814ae", "rtw88_8821ce", "rtw88_8822be", "rtw88_8822ce",
+    "rtw89_8851be", "rtw89_8852ae", "rtw89_8852be", "rtw89_8852bte", "rtw89_8852ce",
+    "rtw89_8922ae", "rtw89_8922de",
+    "rt2400pci", "rt2500pci", "rt2800pci", "rt61pci",
+    "adm8211", "p54pci", "qtnfmac_pcie",
+]
+base = "Wi-Fi: the kernel's driver and its firmware, which is in the parts of linux-firmware the base set installs (Wi-Fi 7 included: Intel BE200/BE201, MediaTek MT7925, Qualcomm WCN7850, Realtek RTL8922AE), with wireless-regdb; NetworkManager does the rest"
+
+# ------------------------------------------------------------ Bluetooth
+
+[[decision]]
+drivers = ["btintel_pcie", "btusb"]
+base = "Bluetooth: the kernel's driver and its firmware (Intel, MediaTek, Realtek parts of linux-firmware), all in the base set, with bluez"
+
+[[decision]]
+drivers = ["hci_bcm4377"]
+unsupported = "the Bluetooth of Apple's T2 and later Macs: its board files come from macOS (t2linux), see the apple-t2 row"
+
+# -------------------------------------------------------------- Cameras
+
+[[decision]]
+drivers = ["ipu3_cio2", "intel_ipu6"]
+rows = ["intel-ipu-camera"]
+
+[[decision]]
+drivers = ["intel_ipu7"]
+rows = ["intel-ipu7-camera"]
+
+# -------------------------------------------- Sensors, Thunderbolt, USB4
+
+[[decision]]
+drivers = ["intel_ish_ipc", "amd_sfh"]
+rows = ["sensor-hub"]
+
+[[decision]]
+drivers = ["thunderbolt"]
+rows = ["thunderbolt"]

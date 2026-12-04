@@ -76,7 +76,7 @@ for p in "${want[@]}"; do
     while read -r n f; do
         [[ -n $n && -n $f ]] || continue
         [[ $n != lib32-* ]] || die "$p brings $n: nothing lib32- in the cache"
-        [[ " $LEAVE_OUT " != *" $n "* ]] || die "$p brings $n, which LEAVE_OUT leaves out"
+        [[ " $LEAVE_OUT " != *" $n "* ]] || die "$p brings $n, which LEAVE_OUT leaves out: add $p to LEAVE_OUT in iso/driver-cache.conf (it then installs on the first boot with a network, with $n)"
         [[ -s $out/$f ]] || die "$f ($n, for $p) was not downloaded"
         [[ -s $out/$f.sig ]] || die "$f has no signature beside it"
         printf 'package %s %s\n' "$n" "$f" >>"$tmp/packages"

@@ -44,7 +44,10 @@ should have to know about, look for, or type for.
    puts under `simurvan/drivers/` every package of Arch's repositories the
    hardware table can give on x86_64, with every dependency the system
    image lacks, except what `iso/driver-cache.conf` leaves out:
-   `nvidia-open`, `nvidia-utils`, `linux-firmware-marvell`. Nothing
+   `nvidia-open`, `nvidia-utils`, `linux-firmware-marvell`, and
+   `nvidia-prime` (the hybrid row's `prime-run`), which needs
+   `nvidia-utils`: a package that brings one left out is left out too,
+   named in the file, and the build refuses one that is not. Nothing
    `lib32-`. Every file is Arch's own, from the snapshot, beside its
    packager's signature, each signature checked at build time; the build
    proves that pacman resolves each table package from the cache onto the

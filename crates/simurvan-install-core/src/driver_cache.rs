@@ -476,7 +476,12 @@ mod tests {
         let out = leave_out();
         assert_eq!(
             out,
-            ["nvidia-open", "nvidia-utils", "linux-firmware-marvell"]
+            [
+                "nvidia-open",
+                "nvidia-utils",
+                "nvidia-prime",
+                "linux-firmware-marvell"
+            ]
         );
         for p in &out {
             assert!(all.contains(p), "{p} is left out but no row gives it");

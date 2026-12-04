@@ -1210,7 +1210,7 @@ vendor = 0x046d
                 ("intel-thermald", "applied"),
                 ("intel-gpu-gen8-to-gen11", "applied"),
                 ("nvidia-turing-and-newer", "pending"),
-                ("nvidia-hybrid", "applied"),
+                ("nvidia-hybrid", "pending"),
             ]
         );
         assert_eq!(
@@ -1219,19 +1219,19 @@ vendor = 0x046d
                 "nvidia-open, nvidia-utils not in this medium's driver cache (it lacks nvidia-open, nvidia-utils); the GPU stays on the kernel's nouveau driver"
             )
         );
-        assert!(d.rows[3].later && !d.rows[2].later);
-        // What the image lacks comes from the cache; NVIDIA's driver and
-        // its arguments wait for the first boot.
+        // nvidia-prime needs nvidia-utils, so the cache leaves it out too
+        // (iso/driver-cache.conf) and the hybrid row waits with NVIDIA's.
+        assert!(d.rows[3].later && d.rows[4].later && !d.rows[2].later);
+        // What the image lacks comes from the cache; NVIDIA's driver, its
+        // prime-run and its arguments wait for the first boot.
         assert_eq!(
             strs(&d.added),
-            [
-                "intel-media-driver",
-                "nvidia-prime",
-                "thermald",
-                "vulkan-intel"
-            ]
+            ["intel-media-driver", "thermald", "vulkan-intel"]
         );
-        assert_eq!(strs(&d.later), ["nvidia-open", "nvidia-utils"]);
+        assert_eq!(
+            strs(&d.later),
+            ["nvidia-open", "nvidia-prime", "nvidia-utils"]
+        );
         assert_eq!(d.cmdline, Vec::<String>::new());
         assert_eq!(strs(&d.services), ["thermald.service"]);
         assert!(

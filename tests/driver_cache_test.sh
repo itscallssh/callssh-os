@@ -38,13 +38,14 @@ mkdir -p "$W/bin" "$W/img/var/lib/pacman/local" "$W/img/var/lib/pacman/sync" "$W
 cat >"$W/installer" <<'S'
 #!/usr/bin/env bash
 [[ $1 == --table-packages && $2 == x86_64 ]] || exit 2
-printf '%s\n' intel-ucode intel-media-driver linux-firmware-marvell nvidia-open nvidia-utils thermald vulkan-intel
+printf '%s\n' intel-ucode intel-media-driver linux-firmware-marvell nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel
 S
 # What each package brings that the image lacks ($FAKE/deps: NAME DEP...).
 cat >"$W/deps" <<'S'
 intel-media-driver intel-gmmlib libva
 vulkan-intel vulkan-icd-loader
 thermald
+nvidia-prime nvidia-utils
 S
 # pacman: -Qq (the image), -Sw (download into --cachedir), -Sp (closure),
 # -Up (FAKE_UP_FAIL names a package that does not install).
@@ -96,7 +97,14 @@ refuse "a file without its signature" 'thermald-1.0-1-x86_64.pkg.tar.zst has no 
 refuse "a signature that does not verify" 'libva-1.0-1-x86_64.pkg.tar.zst: its signature does not verify' env FAKE_BADSIG=libva bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
 refuse "a package that needs more than the cache and the image" 'vulkan-intel does not install onto the image from the cache alone' env FAKE_UP_FAIL=vulkan-intel bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
 refuse "a cache over CACHE_MAX_MIB" 'over its CACHE_MAX_MIB of 1' env FAKE_SIZE=400000 SIMURVAN_DRIVER_CACHE_MAX_MIB=1 bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
-check "the conf's LEAVE_OUT is what the build reads" bash -c "source '$ROOT/iso/driver-cache.conf' && [[ \$LEAVE_OUT == 'nvidia-open nvidia-utils linux-firmware-marvell' && \$ISO_MARGIN_MIB == 64 ]]"
+# A package that brings one LEAVE_OUT leaves out (nvidia-prime needs
+# nvidia-utils) is refused, saying the fix, until it is left out too.
+cp "$W/deps" "$W/deps.good"
+echo "thermald nvidia-utils" >>"$W/deps"
+refuse "a package that brings one left out" 'thermald brings nvidia-utils, which LEAVE_OUT leaves out: add thermald to LEAVE_OUT' D
+mv -f "$W/deps.good" "$W/deps"
+check "and the cache builds again without it" D
+check "the conf's LEAVE_OUT is what the build reads" bash -c "source '$ROOT/iso/driver-cache.conf' && [[ \$LEAVE_OUT == 'nvidia-open nvidia-utils nvidia-prime linux-firmware-marvell' && \$ISO_MARGIN_MIB == 64 ]]"
 
 # ---- the release ISO's size guard (ADR 0045)
 S() { bash -c 'source "$1/iso/compression.sh" && iso_size_check "$2" "$3" "$4"' _ "$ROOT" "$@"; }

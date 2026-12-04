@@ -18,6 +18,16 @@
 //!   packages cannot come with this install (not in Simurvan's snapshot of
 //!   Arch, not in the system image on the medium, or refused by pacman
 //!   together with the base set).
+//! * **Not free software from its own repository** (`nonfree`, ADR 0043).
+//!   A row's `nonfree` packages come from `[simurvan-nonfree]` only, and
+//!   only into an install that downloads its packages: the install reads
+//!   that repository for the pacstrap transaction when such a row fired,
+//!   pacman resolves the row with the base set first (the modules'
+//!   `linux=` must be the linux this install installs), and the row is
+//!   pending, with why, whenever any of that cannot happen (an install from
+//!   the system image, the repository unreachable or not published for the
+//!   channel, no build for this linux). The new system's `pacman.conf`
+//!   gets `[simurvan-nonfree]` only when one of its packages is installed.
 //! * **The base set is never put at risk.** Every failure of the hardware
 //!   part (the table, the machine unreadable, a package check, the download,
 //!   the transaction, a file, a service, a conflicting kernel argument)
@@ -45,8 +55,11 @@ pub const RECORD: &str = "/var/lib/simurvan/hardware-plan.json";
 pub const MODPROBE: &str = "/etc/modprobe.d/simurvan-hardware.conf";
 /// [`RECORD`]'s format. 2 (ADR 0042 H2b): the packages of Simurvan's own
 /// repository are `simurvan` in each row and in the plan (1 called them
-/// `aur`).
-pub const FORMAT: u32 = 2;
+/// `aur`). 3 (ADR 0043): `nonfree` in each row, the plan and the decision,
+/// and `nonfree_repo`.
+pub const FORMAT: u32 = 3;
+/// The repository a row's `nonfree` packages come from (ADR 0043).
+pub const NONFREE_REPO: &str = "simurvan-nonfree";
 
 /// How the new system's packages reach it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -73,6 +86,8 @@ pub struct RowOutcome {
     pub why: Option<String>,
     pub packages: Vec<String>,
     pub simurvan: Vec<String>,
+    /// From `[simurvan-nonfree]` (ADR 0043).
+    pub nonfree: Vec<String>,
     pub cmdline: Vec<String>,
     pub modprobe: Vec<String>,
     pub services: Vec<String>,
@@ -95,6 +110,7 @@ impl RowOutcome {
     fn gives(&self) -> bool {
         !(self.packages.is_empty()
             && self.simurvan.is_empty()
+            && self.nonfree.is_empty()
             && self.cmdline.is_empty()
             && self.modprobe.is_empty()
             && self.services.is_empty())
@@ -103,6 +119,41 @@ impl RowOutcome {
 
 const APPLIED: &str = "applied";
 const PENDING: &str = "pending";
+
+/// `[simurvan-nonfree]` as the install read it (ADR 0043).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NonfreeRepo {
+    /// Its `Server`, the channel's `-nonfree` release on GitHub.
+    pub server: String,
+    /// The linux of this install's transaction: the version the modules'
+    /// exact `linux=` dependency was resolved against.
+    pub linux: Option<String>,
+    /// Whether the new system's `/etc/pacman.conf` has the section (only
+    /// when one of its packages was installed), so its updates arrive.
+    pub in_pacman_conf: bool,
+}
+
+/// How a row's packages are checked: `arch` for the packages of Arch's
+/// repositories a row adds to the base set, `nonfree` for a row with
+/// `[simurvan-nonfree]` packages (its Arch packages missing from the base
+/// set, then its nonfree ones), together. Each answers `Err` with the
+/// reason when they cannot come with this install.
+pub struct Checks<'a> {
+    pub arch: &'a mut ArchCheck<'a>,
+    pub nonfree: &'a mut NonfreeCheck<'a>,
+}
+
+/// [`Checks::arch`]: a row's packages of Arch's repositories.
+pub type ArchCheck<'a> = dyn FnMut(&[String]) -> Result<(), String> + 'a;
+/// [`Checks::nonfree`]: a row's missing Arch packages, then its
+/// `[simurvan-nonfree]` packages.
+pub type NonfreeCheck<'a> = dyn FnMut(&[String], &[String]) -> Result<(), String> + 'a;
+
+impl std::fmt::Debug for Checks<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Checks")
+    }
+}
 
 /// What the install does with the hardware plan, and what it did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -121,8 +172,15 @@ pub struct Decision {
     pub rows: Vec<RowOutcome>,
     /// The applied rows' packages from Arch's repositories, each once.
     pub packages: Vec<String>,
-    /// Of those, the ones the install added to the base set's pacstrap
-    /// transaction (empty with the system image).
+    /// The applied rows' packages from `[simurvan-nonfree]` (ADR 0043),
+    /// each once.
+    pub nonfree: Vec<String>,
+    /// `[simurvan-nonfree]` as the install read it; `None` when no row
+    /// needed it, or it was not read.
+    pub nonfree_repo: Option<NonfreeRepo>,
+    /// The packages the install added to the base set's pacstrap
+    /// transaction: those of `packages` the base set lacks, then `nonfree`
+    /// (empty with the system image).
     pub added: Vec<String>,
     /// The applied rows' kernel arguments.
     pub cmdline: Vec<String>,
@@ -168,6 +226,8 @@ impl Decision {
             plan,
             rows: Vec::new(),
             packages: Vec::new(),
+            nonfree: Vec::new(),
+            nonfree_repo: None,
             added: Vec::new(),
             cmdline: Vec::new(),
             kernel_cmdline: None,
@@ -180,17 +240,16 @@ impl Decision {
     }
 
     /// Row by row, what of `plan` this install applies. `base` is the base
-    /// set (what is installed anyway); `available` answers for the packages
-    /// of one row that are not in it: `Err` with the reason when they
-    /// cannot come with this install. A row is asked about once, and only
-    /// when it has such packages.
+    /// set (what is installed anyway); `check` answers for the packages of
+    /// one row that are not in it ([`Checks`]). A row is asked about once,
+    /// and only when it has such packages.
     pub fn decide(
         table: &Table,
         plan: Plan,
         arch: &str,
         source: Source,
         base: &[String],
-        available: &mut dyn FnMut(&[String]) -> Result<(), String>,
+        check: &mut Checks<'_>,
     ) -> Self {
         let mut d = Self::empty(arch, source, plan);
         for f in &d.plan.fired {
@@ -204,6 +263,7 @@ impl Decision {
                     why: Some("the row is not in this table".into()),
                     packages: Vec::new(),
                     simurvan: Vec::new(),
+                    nonfree: Vec::new(),
                     cmdline: Vec::new(),
                     modprobe: Vec::new(),
                     services: Vec::new(),
@@ -211,20 +271,22 @@ impl Decision {
                 continue;
             };
             let mut o = outcome(r, &f.because);
-            if r.simurvan.is_empty() {
-                let missing: Vec<String> = r
-                    .packages
-                    .iter()
-                    .filter(|p| !base.contains(p))
-                    .cloned()
-                    .collect();
-                if !missing.is_empty()
-                    && let Err(why) = available(&missing)
-                {
-                    o.pend(why);
-                }
-            } else {
+            let missing: Vec<String> = r
+                .packages
+                .iter()
+                .filter(|p| !base.contains(p))
+                .cloned()
+                .collect();
+            if !r.simurvan.is_empty() {
                 o.pend(simurvan_pending(r));
+            } else if !r.nonfree.is_empty() {
+                if let Err(why) = (check.nonfree)(&missing, &r.nonfree) {
+                    o.pend(stays_on_nouveau(r, why));
+                }
+            } else if !missing.is_empty()
+                && let Err(why) = (check.arch)(&missing)
+            {
+                o.pend(why);
             }
             d.rows.push(o);
         }
@@ -249,6 +311,7 @@ impl Decision {
         }
         self.fallback.push(why.to_owned());
         self.packages.clear();
+        self.nonfree.clear();
         self.added.clear();
         self.cmdline.clear();
         self.modprobe.clear();
@@ -267,6 +330,7 @@ impl Decision {
             let gone: Vec<&str> = o
                 .packages
                 .iter()
+                .chain(&o.nonfree)
                 .filter(|p| !installed.contains(*p))
                 .map(String::as_str)
                 .collect();
@@ -287,6 +351,7 @@ impl Decision {
     fn recompute(&mut self, base: &[String]) {
         let applied = || self.rows.iter().filter(|o| o.applied());
         self.packages = sorted(applied().flat_map(|o| o.packages.iter().cloned()));
+        self.nonfree = sorted(applied().flat_map(|o| o.nonfree.iter().cloned()));
         self.cmdline = sorted(applied().flat_map(|o| o.cmdline.iter().cloned()));
         self.modprobe = sorted(applied().flat_map(|o| o.modprobe.iter().cloned()));
         self.services = sorted(applied().flat_map(|o| o.services.iter().cloned()));
@@ -295,6 +360,7 @@ impl Decision {
                 .packages
                 .iter()
                 .filter(|p| !base.contains(p))
+                .chain(&self.nonfree)
                 .cloned()
                 .collect(),
             Source::Image => Vec::new(),
@@ -364,6 +430,13 @@ impl Decision {
                 ));
             }
         }
+        if let Some(r) = self.nonfree_repo.as_ref().filter(|r| r.in_pacman_conf) {
+            out.push(format!(
+                "[{NONFREE_REPO}] is in the new system's pacman.conf ({}): {} get their updates from it",
+                r.server,
+                self.nonfree.join(", ")
+            ));
+        }
         if out.is_empty() && self.fallback.is_empty() {
             out.push("nothing beyond the base set: no row of the table needs anything here".into());
         }
@@ -383,6 +456,7 @@ fn outcome(r: &Row, because: &[String]) -> RowOutcome {
         why: None,
         packages: sorted(r.packages.iter().cloned()),
         simurvan: sorted(r.simurvan.iter().cloned()),
+        nonfree: sorted(r.nonfree.iter().cloned()),
         cmdline: sorted(r.cmdline.iter().cloned()),
         modprobe: r.modprobe.clone(),
         services: sorted(r.services.iter().cloned()),
@@ -404,13 +478,37 @@ fn simurvan_pending(r: &Row) -> String {
     s
 }
 
+/// Why a row of the `nvidia-driver` group waits, with what the GPU
+/// runs on meanwhile.
+fn stays_on_nouveau(r: &Row, why: String) -> String {
+    if r.group.as_deref() == Some("nvidia-driver") {
+        format!("{why}; the GPU stays on the kernel's nouveau driver")
+    } else {
+        why
+    }
+}
+
+/// Why a row's `nonfree` packages cannot come with an install from the
+/// system image (ADR 0043): it downloads nothing, and the image holds only
+/// free software.
+pub fn nonfree_not_in_image(nonfree: &[String]) -> String {
+    format!(
+        "{} come from [{NONFREE_REPO}], and an install from the system image downloads nothing",
+        nonfree.join(", ")
+    )
+}
+
 /// What a row gives, in words: `intel-media-driver, vulkan-intel; kernel
-/// nvidia_drm.modeset=1; service thermald.service`.
+/// nvidia_drm.modeset=1; service thermald.service`; packages of
+/// `[simurvan-nonfree]` say so.
 fn gives_words(o: &RowOutcome) -> String {
     let mut parts = Vec::new();
     let all: Vec<String> = o.packages.iter().chain(&o.simurvan).cloned().collect();
     if !all.is_empty() {
         parts.push(all.join(", "));
+    }
+    if !o.nonfree.is_empty() {
+        parts.push(format!("{} from [{NONFREE_REPO}]", o.nonfree.join(", ")));
     }
     if !o.cmdline.is_empty() {
         parts.push(format!("kernel {}", o.cmdline.join(" ")));
@@ -508,15 +606,34 @@ pub fn not_in_image(missing: &[String]) -> String {
 /// What the installer shows before the install: the decision with the
 /// availability it can know without touching anything. With the system
 /// image, a package counts as there when the base set names it (the image
-/// is built from that list); without, every package of the snapshot counts
-/// (the install checks them against it).
+/// is built from that list), and a `[simurvan-nonfree]` package never does;
+/// without, every package of the snapshot and of `[simurvan-nonfree]`
+/// counts (the install checks them against both, and says why a row waits).
 pub fn preview(table: &Table, plan: Plan, arch: &str, image: bool, base: &[String]) -> Decision {
     if image {
-        Decision::decide(table, plan, arch, Source::Image, base, &mut |m| {
-            Err(not_in_image(m))
-        })
+        Decision::decide(
+            table,
+            plan,
+            arch,
+            Source::Image,
+            base,
+            &mut Checks {
+                arch: &mut |m| Err(not_in_image(m)),
+                nonfree: &mut |_, nf| Err(nonfree_not_in_image(nf)),
+            },
+        )
     } else {
-        Decision::decide(table, plan, arch, Source::Pacstrap, base, &mut |_| Ok(()))
+        Decision::decide(
+            table,
+            plan,
+            arch,
+            Source::Pacstrap,
+            base,
+            &mut Checks {
+                arch: &mut |_| Ok(()),
+                nonfree: &mut |_, _| Ok(()),
+            },
+        )
     }
 }
 
@@ -554,7 +671,26 @@ mod tests {
             "x86_64",
             Source::Pacstrap,
             &base(),
-            &mut |_| Ok(()),
+            &mut Checks {
+                arch: &mut |_| Ok(()),
+                nonfree: &mut |_, _| Ok(()),
+            },
+        )
+    }
+
+    /// A Pascal desktop whose `[simurvan-nonfree]` check refuses with
+    /// `refused`, or takes it.
+    fn pascal_with(refused: Option<&str>) -> Decision {
+        Decision::decide(
+            &table(),
+            plan_of("desktop-nvidia-pascal.txt"),
+            "x86_64",
+            Source::Pacstrap,
+            &base(),
+            &mut Checks {
+                arch: &mut |_| Ok(()),
+                nonfree: &mut |_, _| refused.map_or(Ok(()), |e| Err(e.to_owned())),
+            },
         )
     }
 
@@ -630,77 +766,212 @@ mod tests {
     }
 
     #[test]
-    fn pascal_waits_for_its_simurvan_package_and_stays_on_nouveau() {
+    fn pascal_gets_its_driver_from_simurvan_nonfree_in_the_one_transaction() {
         let d = pacstrap("desktop-nvidia-pascal.txt");
         assert_eq!(
             status(&d),
             [
                 ("amd-microcode", "applied"),
-                ("nvidia-maxwell-pascal-volta", "pending")
+                ("nvidia-maxwell-pascal-volta", "applied")
             ]
         );
-        let o = &d.rows[1];
+        assert_eq!(strs(&d.packages), ["amd-ucode"]);
+        assert_eq!(strs(&d.nonfree), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        // amd-ucode is in the base set; the driver joins the transaction.
+        assert_eq!(strs(&d.added), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        let list = pacstrap_list(&base(), &d);
         assert_eq!(
-            o.why.as_deref(),
+            &list[base().len()..],
+            ["nvidia-580xx", "nvidia-580xx-utils"]
+        );
+        assert_eq!(
+            strs(&d.cmdline),
+            ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+        );
+        assert!(d.summary()[1].starts_with(
+            "nvidia-maxwell-pascal-volta: nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 ("
+        ), "{:?}", d.summary());
+        assert!(d.nonfree_repo.is_none(), "set by the install, once read");
+    }
+
+    #[test]
+    fn pascal_waits_with_the_reason_when_simurvan_nonfree_cannot_give_it() {
+        let d = pascal_with(Some(
+            "no build for this install's linux in [simurvan-nonfree] yet",
+        ));
+        assert_eq!(d.rows[1].status, "pending");
+        assert_eq!(
+            d.rows[1].why.as_deref(),
             Some(
-                "needs nvidia-580xx, nvidia-580xx-utils from [simurvan], which the install does not read yet (ADR 0042 H2b); the GPU stays on the kernel's nouveau driver"
+                "no build for this install's linux in [simurvan-nonfree] yet; the GPU stays on the kernel's nouveau driver"
             )
         );
         // Nothing of the row: no NVIDIA argument for a driver that is not
         // there, nothing added to the transaction.
         assert_eq!(strs(&d.packages), ["amd-ucode"]);
-        assert_eq!(
-            d.added,
-            Vec::<String>::new(),
-            "amd-ucode is in the base set"
-        );
-        assert_eq!(d.cmdline, Vec::<String>::new());
+        assert!(d.nonfree.is_empty() && d.added.is_empty() && d.cmdline.is_empty());
         assert!(d.modprobe_conf().is_none() && d.services.is_empty());
-        assert!(
-            d.summary()[1].starts_with("nvidia-maxwell-pascal-volta: pending, needs nvidia-580xx")
-        );
+        assert!(d.summary()[1].starts_with(
+            "nvidia-maxwell-pascal-volta: pending, no build for this install's linux"
+        ));
         assert!(d.summary()[1].ends_with(
-            "(nvidia-580xx, nvidia-580xx-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
+            "(nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)"
         ));
     }
 
     #[test]
-    fn a_simurvan_row_is_never_offered_to_pacman_nor_the_image() {
-        // However available the snapshot says everything is, the row
-        // waits: [simurvan] is not one of the install's package sources,
-        // so its packages cannot be in the transaction (ADR 0042 H2b).
-        let mut asked: Vec<Vec<String>> = Vec::new();
-        for source in [Source::Pacstrap, Source::Image] {
-            let d = Decision::decide(
-                &table(),
-                plan_of("desktop-nvidia-pascal.txt"),
-                "x86_64",
-                source,
-                &base(),
-                &mut |m| {
-                    asked.push(m.to_vec());
+    fn a_nonfree_row_is_checked_by_the_nonfree_check_only_with_its_own_packages() {
+        let mut arch_asked: Vec<Vec<String>> = Vec::new();
+        let mut nf_asked: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        let d = Decision::decide(
+            &table(),
+            plan_of("desktop-nvidia-pascal.txt"),
+            "x86_64",
+            Source::Pacstrap,
+            &base(),
+            &mut Checks {
+                arch: &mut |m| {
+                    arch_asked.push(m.to_vec());
                     Ok(())
                 },
-            );
-            assert_eq!(d.rows[1].status, "pending", "{source:?}");
-            assert!(!d.packages.iter().any(|p| p.starts_with("nvidia")));
-            assert_eq!(d.cmdline, Vec::<String>::new());
-        }
-        assert!(
-            !asked.iter().flatten().any(|p| p.starts_with("nvidia")),
-            "{asked:?}"
+                nonfree: &mut |m, nf| {
+                    nf_asked.push((m.to_vec(), nf.to_vec()));
+                    Ok(())
+                },
+            },
         );
-        // The preview the installer shows says the same.
-        for image in [false, true] {
-            let p = preview(
-                &table(),
-                plan_of("desktop-nvidia-pascal.txt"),
+        assert_eq!(d.rows[1].status, "applied");
+        assert!(
+            !arch_asked.iter().flatten().any(|p| p.starts_with("nvidia")),
+            "{arch_asked:?}"
+        );
+        assert_eq!(
+            nf_asked,
+            [(
+                Vec::<String>::new(),
+                vec!["nvidia-580xx".to_owned(), "nvidia-580xx-utils".to_owned()]
+            )]
+        );
+    }
+
+    #[test]
+    fn with_the_system_image_a_nonfree_row_waits_and_says_why() {
+        let p = preview(
+            &table(),
+            plan_of("desktop-nvidia-pascal.txt"),
+            "x86_64",
+            true,
+            &base(),
+        );
+        assert_eq!(p.rows[1].status, "pending");
+        assert_eq!(
+            p.rows[1].why.as_deref(),
+            Some(
+                "nvidia-580xx, nvidia-580xx-utils come from [simurvan-nonfree], and an install from the system image downloads nothing; the GPU stays on the kernel's nouveau driver"
+            )
+        );
+        assert!(p.added.is_empty() && p.nonfree.is_empty() && p.cmdline.is_empty());
+        // Without the image, the preview takes it (the install checks it).
+        let p = preview(
+            &table(),
+            plan_of("desktop-nvidia-pascal.txt"),
+            "x86_64",
+            false,
+            &base(),
+        );
+        assert_eq!(p.rows[1].status, "applied");
+    }
+
+    #[test]
+    fn a_simurvan_row_is_never_offered_to_pacman_nor_the_image() {
+        // A row naming a package of [simurvan] (built, not read by the
+        // install yet; ADR 0042 H2b) waits, however available everything is.
+        let t = Table::parse(
+            r#"
+version = 1
+[[row]]
+id = "own"
+reason = "r"
+source = ["s"]
+simurvan = ["hyprland"]
+packages = ["mesa"]
+[[row.when]]
+[row.when.usb]
+vendor = 0x046d
+"#,
+        );
+        assert!(t.is_ok(), "{t:?}");
+        let Ok(t) = t else { return };
+        let m = crate::hardware_plan::Facts {
+            usb: vec![(0x046d, 0xc52b)],
+            ..crate::hardware_plan::Facts::default()
+        };
+        let asked = std::cell::Cell::new(0);
+        for source in [Source::Pacstrap, Source::Image] {
+            let d = Decision::decide(
+                &t,
+                crate::hardware_plan::plan_for(&t, &m),
                 "x86_64",
-                image,
-                &base(),
+                source,
+                &[],
+                &mut Checks {
+                    arch: &mut |_| {
+                        asked.set(asked.get() + 1);
+                        Ok(())
+                    },
+                    nonfree: &mut |_, _| {
+                        asked.set(asked.get() + 1);
+                        Ok(())
+                    },
+                },
             );
-            assert_eq!(p.rows[1].status, "pending");
+            assert_eq!(d.rows[0].status, "pending", "{source:?}");
+            assert_eq!(
+                d.rows[0].why.as_deref(),
+                Some(
+                    "needs hyprland from [simurvan], which the install does not read yet (ADR 0042 H2b)"
+                )
+            );
+            assert!(d.packages.is_empty() && d.added.is_empty());
         }
+        assert_eq!(asked.get(), 0);
+    }
+
+    #[test]
+    fn a_nonfree_package_missing_after_the_transaction_demotes_its_row() {
+        let mut d = pacstrap("desktop-nvidia-pascal.txt");
+        let mut installed: BTreeSet<String> = base().into_iter().collect();
+        installed.insert("nvidia-580xx-utils".into());
+        d.verify(&installed, &base());
+        assert_eq!(d.rows[1].status, "pending");
+        assert_eq!(
+            d.rows[1].why.as_deref(),
+            Some("nvidia-580xx not installed on the new system")
+        );
+        assert!(d.nonfree.is_empty() && d.cmdline.is_empty());
+    }
+
+    #[test]
+    fn the_summary_says_when_simurvan_nonfree_went_into_pacman_conf() {
+        let mut d = pacstrap("desktop-nvidia-pascal.txt");
+        d.nonfree_repo = Some(NonfreeRepo {
+            server: "https://example.invalid/testing-nonfree".into(),
+            linux: Some("7.3.6.arch1-1".into()),
+            in_pacman_conf: true,
+        });
+        assert_eq!(
+            d.summary().last().map(String::as_str),
+            Some(
+                "[simurvan-nonfree] is in the new system's pacman.conf (https://example.invalid/testing-nonfree): nvidia-580xx, nvidia-580xx-utils get their updates from it"
+            )
+        );
+        let v: serde_json::Value = serde_json::from_str(&d.to_json()).unwrap_or_default();
+        assert_eq!(v["format"], 3);
+        assert_eq!(v["nonfree"][0], "nvidia-580xx");
+        assert_eq!(v["nonfree_repo"]["linux"], "7.3.6.arch1-1");
+        assert_eq!(v["nonfree_repo"]["in_pacman_conf"], true);
+        assert_eq!(v["rows"][1]["nonfree"][1], "nvidia-580xx-utils");
+        assert_eq!(v["plan"]["nonfree"][0], "nvidia-580xx");
     }
 
     #[test]
@@ -726,12 +997,15 @@ mod tests {
             "x86_64",
             Source::Image,
             &base(),
-            &mut |m| {
-                if m.iter().all(|p| installed.contains(p)) {
-                    Ok(())
-                } else {
-                    Err(not_in_image(m))
-                }
+            &mut Checks {
+                arch: &mut |m| {
+                    if m.iter().all(|p| installed.contains(p)) {
+                        Ok(())
+                    } else {
+                        Err(not_in_image(m))
+                    }
+                },
+                nonfree: &mut |_, nf| Err(nonfree_not_in_image(nf)),
             },
         );
         assert_eq!(
@@ -777,13 +1051,16 @@ mod tests {
             "x86_64",
             Source::Pacstrap,
             &base(),
-            &mut |m| {
-                asked.push(m.to_vec());
-                if m.iter().any(|p| p == "nvidia-open") {
-                    Err("pacman: nvidia-open: target not found".into())
-                } else {
-                    Ok(())
-                }
+            &mut Checks {
+                arch: &mut |m| {
+                    asked.push(m.to_vec());
+                    if m.iter().any(|p| p == "nvidia-open") {
+                        Err("pacman: nvidia-open: target not found".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                nonfree: &mut |_, _| Err("not asked".into()),
             },
         );
         // Each row asked once, only for what the base set lacks.
@@ -924,7 +1201,17 @@ vendor = 0x046d
             ..crate::hardware_plan::Facts::default()
         };
         let plan = crate::hardware_plan::plan_for(&t, &m);
-        let d = Decision::decide(&t, plan, "x86_64", Source::Pacstrap, &[], &mut |_| Ok(()));
+        let d = Decision::decide(
+            &t,
+            plan,
+            "x86_64",
+            Source::Pacstrap,
+            &[],
+            &mut Checks {
+                arch: &mut |_| Ok(()),
+                nonfree: &mut |_, _| Ok(()),
+            },
+        );
         assert_eq!(
             d.modprobe_conf().as_deref(),
             Some(
@@ -950,6 +1237,28 @@ vendor = 0x046d
             guest.contains(&format!(".format == {FORMAT} and")),
             "tests/e2e/iso-guest.sh must check .format == {FORMAT}"
         );
+        // And the fields it reads are the ones this code writes (ADR 0043:
+        // nothing of [simurvan-nonfree] on the VM, which has no NVIDIA GPU).
+        let d = Decision::unavailable("x86_64", Source::Image, "x");
+        let v: serde_json::Value = serde_json::from_str(&d.to_json()).unwrap_or_default();
+        for (field, check) in [
+            ("nonfree", "(.nonfree | length) == 0"),
+            ("nonfree_repo", ".nonfree_repo == null"),
+            ("added", "(.added | length) == 0"),
+            ("kernel_cmdline", "(.kernel_cmdline | type)"),
+        ] {
+            assert!(v.get(field).is_some(), "the record has no {field}");
+            assert!(
+                guest.contains(check),
+                "tests/e2e/iso-guest.sh must check {check}"
+            );
+        }
+        assert!(v["plan"].get("nonfree").is_some());
+        assert!(guest.contains("(.plan.nonfree | length) == 0"));
+        assert!(
+            guest.contains(&format!("\\[{NONFREE_REPO}\\]")),
+            "tests/e2e/iso-guest.sh must check that pacman.conf has no [{NONFREE_REPO}]"
+        );
     }
 
     #[test]
@@ -961,7 +1270,7 @@ vendor = 0x046d
         assert!(j.ends_with("}\n"));
         assert_eq!(j, pacstrap_with(&d).to_json(), "byte for byte");
         let v: serde_json::Value = serde_json::from_str(&j).unwrap_or_default();
-        assert_eq!(v["format"], 2);
+        assert_eq!(v["format"], 3);
         assert_eq!(v["source"], "pacstrap");
         assert_eq!(v["arch"], "x86_64");
         assert_eq!(v["table_sha256"].as_str().map(str::len), Some(64));
@@ -978,11 +1287,14 @@ vendor = 0x046d
         );
         assert!(v["modprobe_file"].is_null());
         assert_eq!(v["fallback"].as_array().map(Vec::len), Some(0));
-        let p = pacstrap("desktop-nvidia-pascal.txt").to_json();
+        assert_eq!(v["nonfree"].as_array().map(Vec::len), Some(0));
+        assert!(v["nonfree_repo"].is_null());
+        let p = pascal_with(Some("x")).to_json();
         let v: serde_json::Value = serde_json::from_str(&p).unwrap_or_default();
         assert_eq!(v["rows"][1]["status"], "pending");
-        assert_eq!(v["plan"]["simurvan"][0], "nvidia-580xx");
-        assert_eq!(v["rows"][1]["simurvan"][1], "nvidia-580xx-utils");
+        assert_eq!(v["plan"]["nonfree"][0], "nvidia-580xx");
+        assert_eq!(v["rows"][1]["nonfree"][1], "nvidia-580xx-utils");
+        assert_eq!(v["plan"]["simurvan"].as_array().map(Vec::len), Some(0));
     }
 
     /// The same decision made again from scratch, with what was written.

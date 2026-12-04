@@ -339,17 +339,17 @@ fn download<E: Exec>(
     env: &Env,
     mnt: &str,
     fr: &str,
+    conf: Option<&str>,
     pkgs: &[String],
 ) -> Result<(), Error> {
     let fetch = env.share.join("packaging/pacman-fetch.sh");
     let cache = format!("{mnt}/var/cache/pacman/pkg");
-    let mut args = vec![
-        fetch.to_str().unwrap_or_default(),
-        "--root",
-        fr,
-        "--cachedir",
-        &cache,
-    ];
+    let mut args = vec![fetch.to_str().unwrap_or_default()];
+    // With [simurvan-nonfree] (ADR 0043): the configuration that reads it.
+    if let Some(c) = conf {
+        args.extend(["--config", c]);
+    }
+    args.extend(["--root", fr, "--cachedir", &cache]);
     args.extend(pkgs.iter().map(String::as_str));
     run(m, STEPS[5], "bash", &args)?;
     Ok(())
@@ -416,29 +416,178 @@ fn first_line(s: &str) -> String {
         .to_owned()
 }
 
+/// The pacman configuration of an install that reads `[simurvan-nonfree]`
+/// (ADR 0043), in the install's scratch space: the live system's, and the
+/// section `pacman-repo.sh --print-nonfree` gives.
+pub const NONFREE_CONF: &str = "pacman-nonfree.conf";
+
+/// `[simurvan-nonfree]` as this install reads it.
+struct Nonfree {
+    /// The pacman configuration with the section ([`NONFREE_CONF`]).
+    conf: String,
+    /// Its `Server`.
+    server: String,
+}
+
+/// The most telling line of a refusal by pacman: the dependency it could
+/// not satisfy, the target it did not find, the conflict; else the first.
+fn pacman_reason(e: &str) -> String {
+    const TELLING: [&str; 5] = [
+        "unable to satisfy dependency",
+        "breaks dependency",
+        "target not found",
+        "conflict",
+        "signature",
+    ];
+    e.lines()
+        .map(str::trim)
+        .find(|l| TELLING.iter().any(|t| l.contains(t)))
+        .map_or_else(|| first_line(e), |l| l.trim_start_matches(":: ").to_owned())
+}
+
+/// Read `[simurvan-nonfree]` for this install (ADR 0043): its section from
+/// repo.conf (the channel must have it), the repository key trusted by the
+/// live system (the medium's simurvan-keyring, so pacstrap's new keyring
+/// takes it too), and its signed database synced into the fetch root.
+///
+/// # Errors
+///
+/// Says why the repository cannot be read; the rows that need it wait.
+fn nonfree_setup<E: Exec>(
+    m: &Machine<E>,
+    env: &Env,
+    fr: &str,
+    work: &Path,
+) -> Result<Nonfree, String> {
+    let repo_sh = env.share.join("packaging/pacman-repo.sh");
+    let section = m
+        .exec
+        .output("bash", &[&repo_sh.to_string_lossy(), "--print-nonfree"])
+        .map_err(|e| {
+            format!(
+                "[simurvan-nonfree] is not offered to this install: {}",
+                pacman_reason(&e.to_string())
+            )
+        })?;
+    let server = section
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == "Server").then(|| v.trim().to_owned())
+        })
+        .filter(|s| s.starts_with("https://"))
+        .ok_or("[simurvan-nonfree] has no https server in repo.conf")?;
+    if !section
+        .lines()
+        .any(|l| l.trim() == "SigLevel = Required DatabaseRequired")
+    {
+        return Err("[simurvan-nonfree] is not signature-checked in repo.conf: not read".into());
+    }
+    let live = std::fs::read_to_string(m.path("/etc/pacman.conf"))
+        .map_err(|e| format!("the live system's /etc/pacman.conf: {e}"))?;
+    let conf = work.join(NONFREE_CONF);
+    std::fs::write(
+        &conf,
+        format!(
+            "{}\n\n# [simurvan-nonfree] for this install's transaction (ADR 0043).\n{}\n",
+            live.trim_end(),
+            section.trim_end()
+        ),
+    )
+    .map_err(|e| format!("{}: {e}", conf.display()))?;
+    let conf = conf.to_string_lossy().into_owned();
+    // The key the repository and its packages are signed with.
+    let keyring = iso_pkg(m, env, "simurvan-keyring-").map_err(|e| why(&e))?;
+    m.exec
+        .output(
+            "pacman",
+            &["-U", "--noconfirm", "--needed", &keyring.to_string_lossy()],
+        )
+        .map_err(|e| {
+            format!(
+                "the repository key could not be trusted: {}",
+                first_line(&e.to_string())
+            )
+        })?;
+    m.exec
+        .output("pacman", &["--config", &conf, "--root", fr, "-Sy"])
+        .map_err(|e| {
+            format!(
+                "[simurvan-nonfree] could not be read ({server}): {}",
+                pacman_reason(&e.to_string())
+            )
+        })?;
+    Ok(Nonfree { conf, server })
+}
+
+/// Whether pacman takes a row's packages from `[simurvan-nonfree]` with the
+/// base set, in one transaction on the empty fetch root; the linux of that
+/// transaction when it does. The modules depend on exactly one linux
+/// (`linux=VERSION`), so pacman refuses them unless that is the linux this
+/// install installs: such a refusal says there is no build for it yet.
+fn nonfree_resolvable<E: Exec>(
+    m: &Machine<E>,
+    nf: &Nonfree,
+    fr: &str,
+    base: &[String],
+    pkgs: &[String],
+) -> Result<String, String> {
+    let mut args = vec![
+        "--config",
+        nf.conf.as_str(),
+        "-Sp",
+        "--root",
+        fr,
+        "--print-format",
+        "%n %v",
+        "--",
+    ];
+    args.extend(base.iter().chain(pkgs).map(String::as_str));
+    let out = m.exec.output("pacman", &args).map_err(|e| {
+        let r = pacman_reason(&e.to_string());
+        if r.contains("'linux=") {
+            format!("no build for this install's linux in [simurvan-nonfree] yet (pacman: {r})")
+        } else {
+            format!("refused by pacman: {r}")
+        }
+    })?;
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("linux ").map(str::to_owned))
+        .ok_or_else(|| "pacman's transaction has no linux: not taken".into())
+}
+
 /// What the hardware plan adds to pacstrap (ADR 0042 H2a): every row's
 /// packages checked with the base set at once, and when that is refused,
 /// row by row, so one row pacman cannot take never holds back the others,
-/// nor the base set.
+/// nor the base set. A row with `[simurvan-nonfree]` packages (ADR 0043) is
+/// checked on its own, with that repository read; the configuration that
+/// reads it comes back when such a row applies, for the download and
+/// pacstrap.
 fn decide_pacstrap<E: Exec>(
     m: &Machine<E>,
+    env: &Env,
     fr: &str,
+    work: &Path,
     hw: &Hardware,
     arch: &str,
     base: &[String],
-) -> crate::hardware_install::Decision {
-    use crate::hardware_install::{Decision, Source};
+) -> (crate::hardware_install::Decision, Option<String>) {
+    use crate::hardware_install::{Checks, Decision, NonfreeRepo, Source};
     let (table, plan) = match hw {
         Ok(tp) => tp,
-        Err(why) => return Decision::unavailable(arch, Source::Pacstrap, why),
+        Err(why) => return (Decision::unavailable(arch, Source::Pacstrap, why), None),
     };
-    // Only rows that can apply: a row waiting for [simurvan] packages
-    // (`simurvan`) brings none of its own either.
-    let all: Vec<String> = plan
+    let rows: Vec<&crate::hardware_plan::Row> = plan
         .fired
         .iter()
         .filter_map(|f| table.rows.iter().find(|r| r.id == f.row))
-        .filter(|r| r.simurvan.is_empty())
+        .collect();
+    // Only rows that can apply: a row waiting for [simurvan] packages
+    // (`simurvan`) brings none of its own either; a nonfree row is checked
+    // on its own.
+    let all: Vec<String> = rows
+        .iter()
+        .filter(|r| r.simurvan.is_empty() && r.nonfree.is_empty())
         .flat_map(|r| r.packages.iter())
         .filter(|p| !base.contains(p))
         .cloned()
@@ -446,20 +595,49 @@ fn decide_pacstrap<E: Exec>(
         .into_iter()
         .collect();
     let together = all.is_empty() || resolvable(m, fr, base, &all).is_ok();
-    Decision::decide(
+    // [simurvan-nonfree], read only when a row that can apply needs it.
+    let nonfree = rows
+        .iter()
+        .any(|r| r.simurvan.is_empty() && !r.nonfree.is_empty())
+        .then(|| nonfree_setup(m, env, fr, work));
+    let mut linux: Option<String> = None;
+    let mut d = Decision::decide(
         table,
         plan.clone(),
         arch,
         Source::Pacstrap,
         base,
-        &mut |row| {
-            if together {
-                Ok(())
-            } else {
-                resolvable(m, fr, base, row).map_err(|e| format!("refused by pacman: {e}"))
-            }
+        &mut Checks {
+            arch: &mut |row| {
+                if together {
+                    Ok(())
+                } else {
+                    resolvable(m, fr, base, row).map_err(|e| format!("refused by pacman: {e}"))
+                }
+            },
+            nonfree: &mut |missing, nf| match &nonfree {
+                Some(Ok(n)) => {
+                    let pkgs: Vec<String> = missing.iter().chain(nf).cloned().collect();
+                    nonfree_resolvable(m, n, fr, base, &pkgs).map(|l| {
+                        linux = Some(l);
+                    })
+                }
+                Some(Err(why)) => Err(why.clone()),
+                None => Err("[simurvan-nonfree] was not read".into()),
+            },
         },
-    )
+    );
+    match nonfree {
+        Some(Ok(n)) if !d.nonfree.is_empty() => {
+            d.nonfree_repo = Some(NonfreeRepo {
+                server: n.server,
+                linux,
+                in_pacman_conf: false,
+            });
+            (d, Some(n.conf))
+        }
+        _ => (d, None),
+    }
 }
 
 /// The table and the plan this machine gets, or why there is none.
@@ -1454,6 +1632,9 @@ fn install_steps<E: Exec>(
     // The hardware part (ADR 0042 H2a): decided with the packages, so its
     // packages join the base set's one download and one transaction.
     let mut hwd = Decision::unavailable(arch, Source::Image, "not decided yet");
+    // The pacman configuration that reads [simurvan-nonfree] (ADR 0043),
+    // when a row of it is in the transaction.
+    let mut nonfree_conf: Option<String> = None;
     let base = if let Some(f) = &found {
         progress(Event::Note(format!(
             "the system image is as built ({} files come from the live system)",
@@ -1463,9 +1644,9 @@ fn install_steps<E: Exec>(
     } else {
         let base = packages(m, env)?;
         let fr = fetch_root(m, &work)?;
-        hwd = decide_pacstrap(m, &fr, hw, arch, &base);
+        (hwd, nonfree_conf) = decide_pacstrap(m, env, &fr, &work, hw, arch, &base);
         let all = hwi::pacstrap_list(&base, &hwd);
-        if let Err(e) = download(m, env, mnt, &fr, &all) {
+        if let Err(e) = download(m, env, mnt, &fr, nonfree_conf.as_deref(), &all) {
             if hwd.added.is_empty() {
                 return Err(e);
             }
@@ -1475,7 +1656,8 @@ fn install_steps<E: Exec>(
             );
             progress(Event::Note(format!("hardware: {why}")));
             hwd.fall_back(&why);
-            download(m, env, mnt, &fr, &base)?;
+            nonfree_conf = None;
+            download(m, env, mnt, &fr, None, &base)?;
         }
         base
     };
@@ -1490,14 +1672,29 @@ fn install_steps<E: Exec>(
         // when the image already holds all its packages.
         let held: Vec<String> = hwi::installed_names(&m.path(mnt)).into_iter().collect();
         hwd = match hw {
-            Ok((t, p)) => Decision::decide(t, p.clone(), arch, Source::Image, &held, &mut |miss| {
-                Err(hwi::not_in_image(miss))
-            }),
+            Ok((t, p)) => Decision::decide(
+                t,
+                p.clone(),
+                arch,
+                Source::Image,
+                &held,
+                &mut hwi::Checks {
+                    arch: &mut |miss| Err(hwi::not_in_image(miss)),
+                    nonfree: &mut |_, nf| Err(hwi::nonfree_not_in_image(nf)),
+                },
+            ),
             Err(why) => Decision::unavailable(arch, Source::Image, why),
         };
     } else {
         let pkgs = hwi::pacstrap_list(&base, &hwd);
-        let mut args = vec!["-K", mnt];
+        let mut args = Vec::new();
+        // [simurvan-nonfree] (ADR 0043): only for the transaction that
+        // takes its packages; the new system's pacman.conf is pacman's own
+        // until step 9.
+        if let Some(c) = &nonfree_conf {
+            args.extend(["-C", c.as_str()]);
+        }
+        args.extend(["-K", mnt]);
         args.extend(pkgs.iter().map(String::as_str));
         if let Err(e) = run(m, STEPS[6], "pacstrap", &args) {
             if hwd.added.is_empty() {
@@ -1822,6 +2019,25 @@ fn install_steps<E: Exec>(
             &format!("{mnt}/etc/pacman.conf"),
         ],
     )?;
+    // pacman-repo.sh adds [simurvan-nonfree] when, and only when, one of its
+    // packages is installed (ADR 0043): read back, never assumed.
+    let has_nonfree =
+        std::fs::read_to_string(m.path(&format!("{mnt}/etc/pacman.conf"))).is_ok_and(|c| {
+            c.lines()
+                .any(|l| l.trim() == format!("[{}]", hwi::NONFREE_REPO))
+        });
+    if let Some(r) = hwd.nonfree_repo.as_mut() {
+        r.in_pacman_conf = has_nonfree;
+    }
+    if !hwd.nonfree.is_empty() && !has_nonfree {
+        let why = format!(
+            "[{}] is not in the new system's pacman.conf: {} will not get updates",
+            hwi::NONFREE_REPO,
+            hwd.nonfree.join(", ")
+        );
+        progress(Event::Note(format!("hardware: {why}")));
+        hwd.fallback.push(why);
+    }
     run(
         m,
         STEPS[9],
@@ -3231,6 +3447,21 @@ mod install_tests {
                 serde_json::Value::Null,
             );
         };
+        hardware_install_in(t, fixture, exec, names)
+    }
+
+    /// [`hardware_install`] in the root `t`.
+    fn hardware_install_in(
+        t: tempfile::TempDir,
+        fixture: &str,
+        exec: Script,
+        names: &[&str],
+    ) -> (
+        tempfile::TempDir,
+        Vec<String>,
+        Vec<Event>,
+        serde_json::Value,
+    ) {
         setup(t.path());
         let built = crate::fake::machine(t.path(), &crate::fake::fixture(fixture));
         assert!(built.is_ok(), "{built:?}");
@@ -3452,21 +3683,226 @@ mod install_tests {
         assert_eq!(v["enabled"], serde_json::json!(["thermald.service"]));
     }
 
-    #[test]
-    fn a_pascal_desktop_installs_without_its_simurvan_driver_and_says_it_waits() {
-        let (_t, seen, events, v) =
-            hardware_install("desktop-nvidia-pascal.txt", script(), &["amd-ucode"]);
+    const REPO_SH: &str = "bash /usr/local/share/simurvan/packaging/pacman-repo.sh";
+    const NONFREE_SECTION: &str = "[simurvan-nonfree]\nSigLevel = Required DatabaseRequired\nServer = https://github.com/simurlabs/pkgs/releases/download/testing-nonfree\n";
+
+    /// The live system's pacman.conf, and what `pacman-repo.sh` writes into
+    /// the new system's when it finds a nonfree package installed.
+    fn with_nonfree(exec: Script, t: &Path, writes_section: bool) -> Script {
+        assert!(std::fs::create_dir_all(t.join("etc")).is_ok());
         assert!(
-            !seen.iter().any(|c| c.contains("580xx")
-                || c.contains("linux-headers")
-                || c.contains("makepkg")),
+            std::fs::write(
+                t.join("etc/pacman.conf"),
+                "[options]\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n"
+            )
+            .is_ok()
+        );
+        let conf = t.join("mnt/etc/pacman.conf");
+        exec.effect(&format!("{REPO_SH} /mnt/etc/pacman.conf"), move || {
+            let mut c =
+                String::from("[options]\n# BEGIN simurvan repository\n[simurvan]\nServer = x\n");
+            if writes_section {
+                c.push('\n');
+                c.push_str(NONFREE_SECTION);
+            }
+            c.push_str("# END simurvan repository\n\n[core]\n");
+            assert!(std::fs::create_dir_all(conf.parent().unwrap_or(Path::new("/"))).is_ok());
+            assert!(std::fs::write(&conf, c).is_ok());
+        })
+    }
+
+    /// An install of the Pascal desktop with `exec`, `names` installed by
+    /// pacstrap, and the live pacman.conf in place (ADR 0043).
+    fn pascal_install(
+        exec: impl FnOnce(&Path) -> Script,
+        names: &[&str],
+    ) -> (
+        tempfile::TempDir,
+        Vec<String>,
+        Vec<Event>,
+        serde_json::Value,
+    ) {
+        // hardware_install makes its own root; the live pacman.conf and the
+        // effects need it before the run, so the script is made from it.
+        let holder = tempfile::tempdir().unwrap_or_else(|_| std::process::abort());
+        let script = exec(holder.path());
+        let (t, seen, events, v) =
+            hardware_install_in(holder, "desktop-nvidia-pascal.txt", script, names);
+        (t, seen, events, v)
+    }
+
+    #[test]
+    fn a_pascal_desktop_gets_its_driver_from_simurvan_nonfree_in_the_one_pacstrap() {
+        let (t, seen, events, v) = pascal_install(
+            |t| {
+                with_nonfree(script(), t, true)
+                    .ok(&format!("{REPO_SH} --print-nonfree"), NONFREE_SECTION)
+                    .ok("pacman --config", "")
+                    .ok(
+                        "pacman --config",
+                        "base 1-1\nlinux 7.3.6.arch1-1\nnvidia-580xx-utils 580.196.07-1\nnvidia-580xx 580.196.07-2\n",
+                    )
+            },
+            &["amd-ucode", "nvidia-580xx", "nvidia-580xx-utils"],
+        );
+        let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
+        let conf = t.path().join("tmp/simurvan-install").join(NONFREE_CONF);
+        let c = conf.to_string_lossy();
+        // The key first, then the repository's database, then the check
+        // with the base set, all before anything is downloaded.
+        let trust = pos("pacman -U --noconfirm --needed ");
+        let sync = pos(&format!("pacman --config {c} --root "));
+        let check = seen.iter().position(|l| {
+            l.starts_with(&format!("pacman --config {c} -Sp --root "))
+                && l.contains(" --print-format %n %v -- base linux ")
+                && l.ends_with(" nvidia-580xx nvidia-580xx-utils")
+        });
+        let fetch = pos(&format!(
+            "bash /usr/local/share/simurvan/packaging/pacman-fetch.sh --config {c} --root "
+        ));
+        assert!(
+            trust.is_some() && trust < sync && sync < check && check < fetch,
+            "{seen:?}"
+        );
+        assert!(
+            seen[trust.unwrap_or_default()]
+                .contains("/pkgs/simurvan-keyring-20261128-1-any.pkg.tar.zst")
+        );
+        assert!(seen[sync.unwrap_or_default()].ends_with(" -Sy"));
+        // The configuration: the live one, and the section.
+        let text = std::fs::read_to_string(&conf).unwrap_or_default();
+        assert!(text.starts_with("[options]\n"), "{text}");
+        assert!(text.ends_with(NONFREE_SECTION), "{text}");
+        // One pacstrap, reading it, with the driver.
+        let straps: Vec<&String> = seen.iter().filter(|l| l.starts_with("pacstrap")).collect();
+        assert_eq!(straps.len(), 1, "{seen:?}");
+        assert!(straps[0].starts_with(&format!("pacstrap -C {c} -K /mnt base linux ")));
+        assert!(straps[0].ends_with(" nvidia-580xx nvidia-580xx-utils"));
+        // Applied and kept: the record says from where, for which linux, and
+        // that updates arrive.
+        assert_eq!(v["format"], 3);
+        assert_eq!(v["rows"][1]["status"], "applied");
+        assert_eq!(v["nonfree"][0], "nvidia-580xx");
+        assert_eq!(
+            v["nonfree_repo"]["server"],
+            "https://github.com/simurlabs/pkgs/releases/download/testing-nonfree"
+        );
+        assert_eq!(v["nonfree_repo"]["linux"], "7.3.6.arch1-1");
+        assert_eq!(v["nonfree_repo"]["in_pacman_conf"], true);
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| l.ends_with("nvidia_drm.fbdev=1 nvidia_drm.modeset=1"))
+        );
+        assert_eq!(v["fallback"].as_array().map(Vec::len), Some(0), "{v}");
+        assert!(notes(&events).iter().any(|n| n.starts_with(
+            "[simurvan-nonfree] is in the new system's pacman.conf (https://github.com/simurlabs/pkgs/releases/download/testing-nonfree): nvidia-580xx, nvidia-580xx-utils"
+        )), "{events:?}");
+    }
+
+    /// A Pascal install whose `[simurvan-nonfree]` part answers as `then`
+    /// scripts it: the driver waits, the rest is installed as without it.
+    fn pascal_pending(
+        then: impl FnOnce(Script) -> Script,
+    ) -> (Vec<String>, Vec<Event>, serde_json::Value) {
+        let (_t, seen, events, v) =
+            pascal_install(|t| then(with_nonfree(script(), t, false)), &["amd-ucode"]);
+        // Never in the transaction, nor the download; pacstrap reads only
+        // the snapshot; nothing compiled.
+        assert!(
+            !seen.iter().any(
+                |c| (c.starts_with("pacstrap") || c.contains("pacman-fetch.sh"))
+                    && (c.contains("580xx") || c.contains(" -C "))
+                    || c.contains("linux-headers")
+                    || c.contains("makepkg")
+            ),
             "{seen:?}"
         );
         assert_eq!(v["rows"][1]["row"], "nvidia-maxwell-pascal-volta");
         assert_eq!(v["rows"][1]["status"], "pending");
-        assert!(notes(&events).iter().any(|n| n.starts_with(
-            "nvidia-maxwell-pascal-volta: pending, needs nvidia-580xx, nvidia-580xx-utils from [simurvan], which the install does not read yet (ADR 0042 H2b)"
-        )), "{events:?}");
+        assert!(v["nonfree_repo"].is_null(), "{v}");
+        assert_eq!(v["nonfree"].as_array().map(Vec::len), Some(0));
+        assert!(
+            v["kernel_cmdline"]
+                .as_str()
+                .is_some_and(|l| !l.contains("nvidia"))
+        );
+        (seen, events, v)
+    }
+
+    #[test]
+    fn a_pascal_desktop_without_a_build_for_this_linux_waits_and_says_so() {
+        let (_seen, events, v) = pascal_pending(|s| {
+            s.ok(&format!("{REPO_SH} --print-nonfree"), NONFREE_SECTION)
+                .ok("pacman --config", "")
+                .fail(
+                    "pacman --config",
+                    "error: failed to prepare transaction (could not satisfy dependencies)\n:: unable to satisfy dependency 'linux=7.3.7.arch1-1' required by nvidia-580xx",
+                )
+        });
+        let why = "no build for this install's linux in [simurvan-nonfree] yet (pacman: unable to satisfy dependency 'linux=7.3.7.arch1-1' required by nvidia-580xx); the GPU stays on the kernel's nouveau driver";
+        assert_eq!(v["rows"][1]["why"], why);
+        assert!(notes(&events).iter().any(|n| *n
+            == format!("nvidia-maxwell-pascal-volta: pending, {why} (nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 not installed)")), "{events:?}");
+    }
+
+    #[test]
+    fn a_pascal_desktop_waits_when_simurvan_nonfree_cannot_be_read() {
+        let (seen, _events, v) = pascal_pending(|s| {
+            s.ok(&format!("{REPO_SH} --print-nonfree"), NONFREE_SECTION)
+                .fail("pacman --config", "error: failed retrieving file 'simurvan-nonfree.db' from github.com : Could not resolve host")
+        });
+        assert!(v["rows"][1]["why"].as_str().is_some_and(|w| w.starts_with(
+            "[simurvan-nonfree] could not be read (https://github.com/simurlabs/pkgs/releases/download/testing-nonfree): "
+        )), "{v}");
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.contains("-Sp") && c.contains("--config"))
+        );
+    }
+
+    #[test]
+    fn a_pascal_desktop_waits_on_a_channel_without_simurvan_nonfree() {
+        let (seen, _events, v) = pascal_pending(|s| {
+            s.fail(
+                &format!("{REPO_SH} --print-nonfree"),
+                "pacman-repo: [simurvan-nonfree] is not published for the stable channel (NONFREE_CHANNELS: testing)",
+            )
+        });
+        assert_eq!(
+            v["rows"][1]["why"],
+            "[simurvan-nonfree] is not offered to this install: bash failed (exit 1): pacman-repo: [simurvan-nonfree] is not published for the stable channel (NONFREE_CHANNELS: testing); the GPU stays on the kernel's nouveau driver"
+        );
+        // Nothing trusted, nothing synced.
+        assert!(
+            !seen
+                .iter()
+                .any(|c| c.starts_with("pacman -U") || c.starts_with("pacman --config")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_pacstrap_with_simurvan_nonfree_installs_the_base_set_from_the_snapshot_alone() {
+        let (_t, seen, _events, v) = pascal_install(
+            |t| {
+                with_nonfree(script(), t, false)
+                    .ok(&format!("{REPO_SH} --print-nonfree"), NONFREE_SECTION)
+                    .ok("pacman --config", "")
+                    .ok("pacman --config", "linux 7.3.6.arch1-1\n")
+                    .fail(
+                        "pacstrap -C",
+                        "error: nvidia-580xx: signature is unknown trust",
+                    )
+            },
+            &["amd-ucode"],
+        );
+        let straps: Vec<&String> = seen.iter().filter(|c| c.starts_with("pacstrap")).collect();
+        assert_eq!(straps.len(), 2, "{seen:?}");
+        assert!(straps[0].starts_with("pacstrap -C "));
+        assert!(straps[1].starts_with("pacstrap -K /mnt base ") && !straps[1].contains("580xx"));
+        assert_eq!(v["rows"][1]["status"], "pending");
         assert!(
             v["kernel_cmdline"]
                 .as_str()

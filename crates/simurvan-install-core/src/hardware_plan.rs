@@ -78,6 +78,12 @@ pub struct Row {
     /// (ADR 0042 H2b; the tests refuse a name no recipe builds).
     #[serde(default)]
     pub simurvan: Vec<String>,
+    /// Packages that are not free software, which Simurvan builds for its
+    /// `[simurvan-nonfree]` repository (ADR 0043: GitHub only, never
+    /// mirrored), each one of `NONFREE_PACKAGES` in `packaging/repo.conf`
+    /// (the tests refuse any other).
+    #[serde(default)]
+    pub nonfree: Vec<String>,
     #[serde(default)]
     pub cmdline: Vec<String>,
     #[serde(default)]
@@ -250,6 +256,7 @@ impl Table {
             }
             if r.packages.is_empty()
                 && r.simurvan.is_empty()
+                && r.nonfree.is_empty()
                 && r.cmdline.is_empty()
                 && r.modprobe.is_empty()
                 && r.services.is_empty()
@@ -260,7 +267,7 @@ impl Table {
             if r.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
                 out.push(bad("empty note".into()));
             }
-            for p in r.packages.iter().chain(&r.simurvan) {
+            for p in r.packages.iter().chain(&r.simurvan).chain(&r.nonfree) {
                 if p.is_empty()
                     || !p.chars().all(|c| {
                         c.is_ascii_lowercase() || c.is_ascii_digit() || "@._+-".contains(c)
@@ -272,6 +279,13 @@ impl Table {
             for p in &r.simurvan {
                 if r.packages.contains(p) {
                     out.push(bad(format!("{p} is both in packages and simurvan")));
+                }
+            }
+            for p in &r.nonfree {
+                if r.packages.contains(p) || r.simurvan.contains(p) {
+                    out.push(bad(format!(
+                        "{p} is in nonfree and in packages or simurvan"
+                    )));
                 }
             }
             for a in &r.cmdline {
@@ -481,6 +495,8 @@ pub struct Plan {
     pub packages: Vec<String>,
     /// From Simurvan's own `[simurvan]` repository (ADR 0042 H2b).
     pub simurvan: Vec<String>,
+    /// From `[simurvan-nonfree]` (ADR 0043): not free software.
+    pub nonfree: Vec<String>,
     pub cmdline: Vec<String>,
     pub modprobe: Vec<String>,
     pub services: Vec<String>,
@@ -505,6 +521,7 @@ impl Plan {
         for (kind, list) in [
             ("package", &self.packages),
             ("simurvan", &self.simurvan),
+            ("nonfree", &self.nonfree),
             ("cmdline", &self.cmdline),
             ("modprobe", &self.modprobe),
             ("service", &self.services),
@@ -658,7 +675,8 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
     // Exclusive groups: the row that won, and the devices it left out.
     let mut won: BTreeMap<&str, &str> = BTreeMap::new();
     let mut plan = Plan::default();
-    let (mut packages, mut simurvan, mut cmdline, mut modprobe, mut services) = (
+    let (mut packages, mut simurvan, mut nonfree, mut cmdline, mut modprobe, mut services) = (
+        BTreeSet::new(),
         BTreeSet::new(),
         BTreeSet::new(),
         BTreeSet::new(),
@@ -707,6 +725,7 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
         }
         packages.extend(r.packages.iter().cloned());
         simurvan.extend(r.simurvan.iter().cloned());
+        nonfree.extend(r.nonfree.iter().cloned());
         cmdline.extend(r.cmdline.iter().cloned());
         modprobe.extend(r.modprobe.iter().cloned());
         services.extend(r.services.iter().cloned());
@@ -722,6 +741,7 @@ pub fn plan_for(table: &Table, m: &Facts) -> Plan {
     plan.notes.extend(left_out);
     plan.packages = packages.into_iter().collect();
     plan.simurvan = simurvan.into_iter().collect();
+    plan.nonfree = nonfree.into_iter().collect();
     plan.cmdline = cmdline.into_iter().collect();
     plan.modprobe = modprobe.into_iter().collect();
     plan.services = services.into_iter().collect();
@@ -989,16 +1009,19 @@ mod tests {
     }
 
     #[test]
-    fn desktop_nvidia_pascal_needs_the_legacy_driver_from_simurvan() {
+    fn desktop_nvidia_pascal_needs_the_legacy_driver_from_simurvan_nonfree() {
         let p = file("desktop-nvidia-pascal.txt");
         // Simurvan's prebuilt modules: no DKMS, so no linux-headers.
         assert_eq!(strs(&p.packages), ["amd-ucode"]);
-        assert_eq!(strs(&p.simurvan), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        // Not free software: [simurvan-nonfree] (ADR 0043), not [simurvan].
+        assert_eq!(strs(&p.nonfree), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        assert!(p.simurvan.is_empty(), "{p:?}");
         assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
         assert_eq!(rows(&p), ["amd-microcode", "nvidia-maxwell-pascal-volta"]);
         assert_eq!(p.primary_gpu.as_deref(), Some("0000:01:00.0"));
         assert_eq!(p.notes.len(), 1);
-        assert!(p.notes[0].1.contains("[simurvan]"), "{:?}", p.notes);
+        assert!(p.notes[0].1.contains("[simurvan-nonfree]"), "{:?}", p.notes);
+        assert!(p.render().contains("\nnonfree\tnvidia-580xx\n"));
     }
 
     /// The `pkgname`s Simurvan's recipes build (`packaging/*/PKGBUILD`,
@@ -1027,13 +1050,63 @@ mod tests {
             "packaging/ not read: {built:?}"
         );
         let t = table();
-        let named: Vec<&String> = t.rows.iter().flat_map(|r| &r.simurvan).collect();
-        assert!(!named.is_empty(), "the table names no [simurvan] package");
+        let named: Vec<&String> = t
+            .rows
+            .iter()
+            .flat_map(|r| r.simurvan.iter().chain(&r.nonfree))
+            .collect();
+        assert!(
+            !named.is_empty(),
+            "the table names no package Simurvan builds"
+        );
         for p in named {
             assert!(
                 built.contains(p),
-                "{p} is in the table's simurvan list, but no packaging/*/PKGBUILD builds it"
+                "{p} is in the table's simurvan or nonfree list, but no packaging/*/PKGBUILD builds it"
             );
+        }
+    }
+
+    /// `NONFREE_PACKAGES` of `packaging/repo.conf`: what `[simurvan-nonfree]`
+    /// may carry (ADR 0043).
+    fn nonfree_packages() -> BTreeSet<String> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/repo.conf");
+        std::fs::read_to_string(p)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("NONFREE_PACKAGES="))
+            .flat_map(|v| v.trim_matches('"').split_whitespace())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn every_nonfree_package_of_the_table_is_one_the_nonfree_repository_carries() {
+        // A package the table calls nonfree but repo.conf does not would be
+        // refused by every publish (publish-github.sh), and one that is not
+        // free but listed under packages or simurvan would end up in the
+        // mirrored [simurvan]: both are caught here.
+        let carried = nonfree_packages();
+        assert!(
+            carried.contains("nvidia-580xx") && carried.contains("nvidia-580xx-utils"),
+            "packaging/repo.conf not read: {carried:?}"
+        );
+        let t = table();
+        for r in &t.rows {
+            for p in &r.nonfree {
+                assert!(
+                    carried.contains(p),
+                    "row {}: {p} is nonfree here but not in NONFREE_PACKAGES",
+                    r.id
+                );
+            }
+            for p in r.packages.iter().chain(&r.simurvan) {
+                assert!(
+                    !carried.contains(p),
+                    "row {}: {p} is not free software: it belongs under nonfree",
+                    r.id
+                );
+            }
         }
     }
 
@@ -1181,6 +1254,7 @@ mod tests {
         );
         assert_eq!(rows(&p), ["nvidia-turing-and-newer"]);
         assert_eq!(p.simurvan, Vec::<String>::new());
+        assert_eq!(p.nonfree, Vec::<String>::new());
         assert_eq!(p.notes.len(), 1);
         assert_eq!(p.notes[0].0, "nvidia-maxwell-pascal-volta");
         assert!(p.notes[0].1.contains("0000:02:00.0"), "{:?}", p.notes);
@@ -1213,6 +1287,7 @@ reason = ""
 source = []
 packages = ["Bad Name"]
 simurvan = ["Bad Name"]
+nonfree = ["Bad Name"]
 cmdline = ["x=1"]
 modprobe = ["install foo /bin/true"]
 services = ["foo"]
@@ -1244,6 +1319,7 @@ battery = true
             "row A: no source",
             "row A: package name \"Bad Name\"",
             "row A: Bad Name is both in packages and simurvan",
+            "row A: Bad Name is in nonfree and in packages or simurvan",
             "row A: modprobe line",
             "row A: unit \"foo\"",
             "row A: when #1: arch \"riscv64\"",

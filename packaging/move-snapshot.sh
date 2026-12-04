@@ -19,6 +19,12 @@
 #   soname) gives pkgrel=<Arch's>.1; another pkgver stops the move, since the
 #   patch must be checked against the new source by hand
 #   (packaging/hyprland, tests/hyprland_patch_test.sh).
+# - NVIDIA's 580 legacy modules (ADR 0042 H2b) are built for one exact
+#   linux (packaging/nvidia-580xx, _linux): a new linux of the same series
+#   (7.3.6 -> 7.3.7, or Arch's rebuild 7.3.6.arch1-2) is written there with
+#   the next pkgrel; a new series (7.3 -> 7.4) stops the move, since
+#   NVIDIA's code must be checked against it first (the AUR's 580.196.07
+#   needs a patch for 7.4).
 #
 # Prints what it changed. ARCHIVE_URL from snapshot.conf, or MOVE_ARCHIVE_URL
 # (and MOVE_TODAY, YYYYMMDD) for tests (tests/move_snapshot_test.sh).
@@ -31,6 +37,7 @@ CONF=$HERE/snapshot.conf
 SNAP_PKGBUILD=$HERE/simurvan-snapshot/PKGBUILD
 QS_PKGBUILD=$HERE/quickshell/PKGBUILD
 HY_PKGBUILD=$HERE/hyprland/PKGBUILD
+NV_PKGBUILD=$HERE/nvidia-580xx/PKGBUILD
 die() { printf 'move-snapshot: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
@@ -68,6 +75,20 @@ hy_base=${BASH_REMATCH[1]}
     die "$new has Hyprland $hy_arch and Simurvan builds $hy_ver: move packaging/hyprland to it first (source, checksum, the patch checked by tests/hyprland_patch_test.sh; ADR 0038)"
 hy_arch_rel=${hy_arch##*-}
 [[ $hy_arch_rel =~ ^[0-9]+$ ]] || die "Arch's hyprland pkgrel is not a number: $hy_arch"
+# The kernel NVIDIA's 580 modules are built for: decided before anything is
+# written too. A series is the version up to its second dot (7.3 of 7.3.6,
+# 7.4 of 7.4.arch1).
+series() { [[ $1 =~ ^([0-9]+\.[0-9]+)[.] ]] && printf '%s' "${BASH_REMATCH[1]}"; }
+lx_new=$(tar -tzf "$work/core.db" | sed -n 's|^\(\./\)\{0,1\}linux-\([0-9][^/]*-[^/-]*\)/$|\2|p' | head -n1)
+[[ -n $lx_new ]] || die "linux not found in $new's core.db"
+lx_old=$(sed -n 's/^_linux=//p' "$NV_PKGBUILD")
+nv_rel=$(sed -n 's/^pkgrel=//p' "$NV_PKGBUILD")
+[[ -n $lx_old ]] || die "no _linux= in $NV_PKGBUILD"
+[[ $nv_rel =~ ^[0-9]+$ ]] || die "nvidia-580xx pkgrel is not a number: $nv_rel"
+s_old=$(series "$lx_old") || die "not a linux version: _linux=$lx_old"
+s_new=$(series "$lx_new") || die "not a linux version: $lx_new in $new's core.db"
+[[ $s_old == "$s_new" ]] ||
+    die "$new has linux $lx_new, a new series after $lx_old: check NVIDIA's 580 modules against Linux $s_new first (packaging/nvidia-580xx: build it on that kernel, then set _linux; ADR 0042 H2b)"
 
 sed -i -e "s|^SNAPSHOT=.*|SNAPSHOT=$new|" -e "s|^LIMINE=.*|LIMINE=$lim|" "$CONF"
 sed -i -e "s|^pkgver=.*|pkgver=${new//\//.}|" -e "s|^pkgrel=.*|pkgrel=1|" "$SNAP_PKGBUILD"
@@ -98,4 +119,15 @@ if [[ $hy_arch_rel != "$hy_base" ]]; then
     say "hyprland: Arch rebuilt it ($hy_ver-$hy_base -> $hy_arch); Simurvan's pkgrel $hy_rel -> $hy_arch_rel.1"
 else
     say "hyprland: $hy_arch, as Simurvan's $hy_ver-$hy_rel is built on; unchanged"
+fi
+
+if [[ $lx_new != "$lx_old" ]]; then
+    nv_next=$((nv_rel + 1))
+    sed -i -e "s|^_linux=.*|_linux=$lx_new|" -e "s|^pkgrel=.*|pkgrel=$nv_next|" "$NV_PKGBUILD"
+    for want in "_linux=$lx_new" "pkgrel=$nv_next"; do
+        grep -qx -- "$want" "$NV_PKGBUILD" || die "could not move nvidia-580xx to linux $lx_new ($want)"
+    done
+    say "linux: $lx_old -> $lx_new; nvidia-580xx pkgrel $nv_rel -> $nv_next (to be built for it)"
+else
+    say "linux: $lx_new, as nvidia-580xx is built for; unchanged"
 fi

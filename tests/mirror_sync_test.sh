@@ -165,6 +165,45 @@ out=$(PATH="$work/nocmp:$PATH" bash "$ROOT/packaging/mirror-sync.sh" testing 2>&
 check "and a second run there uploads nothing" fails grep -q uploaded <<<"$out"
 
 check "channels the mirror does not carry are refused" fails sync candidates
+
+# [simurvan-nonfree] (ADR 0043) is never copied: Codeberg takes free
+# software only. A -nonfree channel is refused before anything is read,
+# and a free channel whose database names a nonfree package (by name, or by
+# a LicenseRef-* license) is refused before anything is uploaded.
+before=$(cat "$work/fj/state.json")
+for c in testing-nonfree stable-nonfree; do
+    mkdir -p "$work/src/$c" && cp "$src"/* "$work/src/$c/"
+    out=$(sync "$c" 2>&1)
+    check "$c is refused" fails sync "$c"
+    check "$c: and says why" grep -q 'never copied to a mirror' <<<"$out"
+done
+check "a -nonfree channel among others stops the run before anything" fails sync testing testing-nonfree
+check "and nothing reached the mirror" bash -c "[[ \"\$(cat '$work/fj/state.json')\" == '$before' ]]"
+# with_desc NAME LICENSE: the channel's database, with NAME and LICENSE added
+# to its one package's desc, as repo-add writes them.
+with_desc() {
+    make_channel "$1-580.196.07-1"
+    local d=$work/db/$1-580.196.07-1
+    printf '%%NAME%%\n%s\n\n%%LICENSE%%\n%s\n\n' "$1" "$2" >>"$d/desc"
+    tar -czf "$src/simurvan.db" -C "$work/db" .
+    cp "$src/simurvan.db" "$src/simurvan.files"
+    sign "$src/simurvan.db"
+    sign "$src/simurvan.files"
+}
+with_desc nvidia-580xx GPL-2.0-only
+out=$(sync testing 2>&1)
+check "a database naming nvidia-580xx is refused" grep -q 'refusing to copy a channel with software that is not free: nvidia-580xx (one of NONFREE_PACKAGES)' <<<"$out"
+check "and nothing was uploaded" bash -c "[[ \"\$(cat '$work/fj/state.json')\" == '$before' ]]"
+with_desc some-driver LicenseRef-Vendor
+out=$(sync testing 2>&1)
+check "a LicenseRef-* license is refused" grep -q 'some-driver (license LicenseRef-Vendor)' <<<"$out"
+check "and nothing was uploaded, again" bash -c "[[ \"\$(cat '$work/fj/state.json')\" == '$before' ]]"
+with_desc some-tool MIT
+check "a free package with a license is copied" sync testing
+# Every workflow that runs mirror-sync.sh names its channels: none -nonfree.
+for wf in "$ROOT"/.github/workflows/*.yml; do
+    check "$(basename "$wf"): no -nonfree channel goes to mirror-sync.sh" fails grep -E '^[^#]*(mirror-sync\.sh[^#]*nonfree|for c in [^#]*nonfree)' "$wf"
+done
 check "a missing token is refused" fails env -u MIRROR_TOKEN bash "$ROOT/packaging/mirror-sync.sh" testing
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

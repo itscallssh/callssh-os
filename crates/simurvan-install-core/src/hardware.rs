@@ -549,7 +549,7 @@ pub fn report(root: &Path, x: &Extra) -> Report {
             (0x15ad, Some("vmwgfx")) => (
                 Level::Note,
                 "VMware's virtual GPU, driver vmwgfx".into(),
-                "the login screen and the shell draw in software here (ADR 0028); virtio-gpu with 3D is faster".into(),
+                "the login screen and the shell draw in software here (ADR 0036); virtio-gpu with 3D is faster".into(),
             ),
             (0x1234 | 0x15ad | 0x80ee | 0x1b36, _) => (
                 Level::Note,

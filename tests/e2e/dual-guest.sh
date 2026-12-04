@@ -113,7 +113,7 @@ greeter_login() {
         sleep 1
     done
     pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null ||
-        { fail "login screen" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15)"; return; }
+        { fail "login screen" "$(login_report)"; return; }
     sleep 3   # the field takes focus
     say "E2E-GREETER-READY"
     for i in $(seq 1 120); do
@@ -122,7 +122,21 @@ greeter_login() {
     done
     pgrep -u saman -x Hyprland >/dev/null &&
         pass "the Latin password logs in at the login screen of a Russian-keyboard machine" ||
-        fail "login with a Russian keyboard" "$(journalctl -b -u greetd --no-pager 2>&1 | tail -n 15)"
+        fail "login with a Russian keyboard" "$(login_report)"
+}
+
+# What a failed login leaves to read, the shortest first (fail keeps
+# 3000 characters): any core dump, saman's processes, the session's
+# journal (start-hyprland says there how Hyprland ended), then greetd's.
+login_report() {
+    echo "core dumps:"
+    coredumpctl list --no-pager -q 2>&1 | tail -n 3
+    echo "| saman's processes:"
+    pgrep -a -u saman 2>&1 | cut -c1-80 | tail -n 20
+    echo "| simurvan-session:"
+    journalctl -b -q --no-pager -o cat -t simurvan-session 2>&1 | cut -c1-160 | tail -n 15
+    echo "| greetd:"
+    journalctl -b -q --no-pager -o cat -u greetd 2>&1 | grep -v '^config:' | tail -n 6
 }
 
 stage1() {

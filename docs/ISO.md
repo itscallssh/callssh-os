@@ -28,7 +28,8 @@ pacman owns every file, and adds the signed `[simurvan]` repository to its
 
 ## Test in a VM (QEMU / virt-manager)
 
-Hyprland needs 3D acceleration, so use virtio-gpu with OpenGL.
+The desktop is fastest with 3D acceleration, so use virtio-gpu with
+OpenGL. Every VM's settings are under *Virtual machines* below.
 
 ```sh
 sudo pacman -S --needed qemu-full edk2-ovmf
@@ -88,34 +89,221 @@ the installer printed (its last screen names the step that stopped).
   from the snapshot's servers instead (ADR 0012, 0019).
 - The desktop is Hyprland with the Chini theme; the Chini shell (rail,
   island, palette) arrives in phase 3.
-- VirtualBox without 3D acceleration may not start Hyprland.
+- Virtual machines: see *Virtual machines* below for what each needs and
+  what is not verified (VirtualBox, VMware, Hyper-V).
 
 ## Virtual machines
 
-- **QEMU, virt-manager, GNOME Boxes:** virtio-gpu, best with 3D (above).
-  Not QEMU's `-vga vmware` (`vmware-svga`): Linux's vmwgfx refuses it (it
-  has no pitchlock, QEMU bug 1037606) and the screen stays black.
-- **VMware Workstation, Fusion, ESXi (`vmwgfx`):** Hyprland cannot show
-  what apps draw with VMware's GPU (Hyprland #16175, aquamarine #360), so
-  on vmwgfx Simurvan has every app it starts draw in software (ADR 0036):
-  `/etc/simurvan/client.env` lists the variables, and
-  `/etc/simurvan/machine.txt` says `quirk vmwgfx`. It works, but the
-  desktop is slower than with GPU drawing; give the VM 2 or more CPUs. An
-  app you start from your own key needs `simurvan.client` in front of it
-  (see `keys.lua`) to draw the same way.
-  Simurvan's own build of Hyprland (ADR 0038) carries a fix for the cause:
-  it releases the TTM surface handles vmwgfx hands out, which Arch's
-  Hyprland cannot. It is built and tested on every other GPU, but nobody
-  has run it on VMware yet (QEMU cannot run vmwgfx), so software drawing
-  stays the default there. To try GPU drawing, delete the first line of
-  `/etc/simurvan/client.env` and the variables below it, and log in again;
-  if the screen stays black, the watchdog above brings back the text
-  login and software rendering. Reports of how it went are welcome.
-- **Any VM or GPU:** if the login screen stays black, Simurvan gives you the
-  text login on the same screen after 20 s, and the next start tries
-  software rendering. `simurvan doctor` (check `graphics`) and
-  `journalctl -t simurvan-greeter -t simurvan-shell-watch` say what
-  happened.
+Simurvan runs in a virtual machine the same way it runs on a computer: the
+ISO starts, the installer checks the machine, and the installed system
+adapts to the GPU it finds. This section says what each kind of VM needs
+and what Simurvan does there. Each point names the code or ADR it comes
+from; what nobody has run is said so.
+
+### What every VM needs
+
+| Setting | Needed | What happens otherwise |
+|---|---|---|
+| Firmware | UEFI | *Welcome*'s check fails ("start the ISO in UEFI mode (legacy BIOS is not supported)") and the hardware report has a *stop* line (`preflight.rs`, `hardware.rs`). BIOS is not an install target (ADR 0021). |
+| Secure Boot | off, or a firmware without it | On: a *stop* line, because Simurvan's boot loader is not signed yet. Firmware that has no Secure Boot at all is fine (`hardware.rs`). |
+| CPU | x86_64 | The ISO is x86_64 only, and *Welcome* checks it (`preflight.rs`). Hosts with ARM CPUs (Apple silicon among them) cannot run it. |
+| Memory | 2 GiB at least, 4 GiB or more advised | The check reads `MemTotal` and allows for the share the firmware and kernel keep: at least 1.75 GiB must be left (2 GiB less an eighth, `MIN_MEMTOTAL` in `preflight.rs`). Under that, *Welcome* and the unattended install refuse. Between that and about 3.6 GiB (`MemTotal` under 3,800,000 kB), the report notes that 4 GiB or more is recommended (`hardware.rs`). The live ISO itself starts with as little as 384 MiB, so it can say so (ADR 0035). |
+| Disk | 20 GiB at least (40 GB is comfortable) | A smaller disk, or less free space next to another system, is listed but refused: "… is too small (20.0 GiB needed)" (`MIN_SIZE` in `disks.rs`). |
+| Network | not needed | The base system is unpacked from the image on the ISO (ADR 0027). |
+| Display | a virtual GPU; 3D acceleration where the VM offers it | See each VM below. The installer itself is a text console, so the display only matters after the install. |
+
+The installer writes a firmware boot entry and also puts Limine at the
+disk's removable path (`\EFI\BOOT\BOOTX64.EFI`). On a whole disk, a VM
+whose firmware refuses or forgets the entry still starts Simurvan from
+that path (a note, not a stop). Next to another system, a refused entry
+stops the install with the steps to add it in the firmware's setup
+(ADR 0031). With QEMU, give OVMF a writable copy of its
+variables, as the command above does, so the entry is kept.
+
+The ISO end-to-end tests run in QEMU (`q35`, KVM where the runner has it)
+with 4 GiB of memory and 2 CPUs (`tests/e2e/iso-x86_64.sh`,
+`tests/e2e/gpu-x86_64.sh`).
+
+### What Simurvan does on a virtual GPU
+
+**At install, the hardware report.** *Machine* has one `gpu` line per
+display device (`hardware.rs`). None of them holds the install back:
+
+| The report says | When |
+|---|---|
+| `virtual GPU (virtio), driver …` (ok) | a virtio GPU (PCI vendor `0x1af4`) with its driver bound |
+| `VMware's virtual GPU, driver vmwgfx` (note) | VMware's GPU, driven by Linux's vmwgfx: the login screen and the shell draw in software here, and virtio-gpu with 3D is faster |
+| `virtual GPU without 3D (…)` (note) | QEMU's standard VGA and bochs (`0x1234`), VMware's device without vmwgfx (`0x15ad`), VirtualBox's device (`0x80ee`), Red Hat's id (`0x1b36`, QXL among them): use virtio-gpu with OpenGL (3D acceleration) |
+| `…, driver …` (note: not a GPU Simurvan is tested on) | any other device with a driver |
+| `…, no driver` (note) | any other device without one |
+
+**After install, the machine layer.** At install and at every boot,
+`simurvan machine detect` (`simurvan-machine.service`) writes what it
+finds into `/etc/simurvan` (ADR 0028, 0036; `crates/simurvan-cli/src/machine.rs`):
+
+- `machine.txt`, for people and for `simurvan doctor`. Tab-separated
+  lines: `gpu` (card, driver, PCI vendor), `screen` (output, pixels, size
+  in mm or `?`, scale), `quirk` and `compute`. A screen whose physical size is unknown (`?`,
+  as QEMU's `Virtual-1` in the tests) keeps Hyprland's own scale.
+- `client.env`: the environment of Hyprland's clients (the login screen,
+  the shell, the apps the keys open, and through systemd and D-Bus the
+  apps those start), never of Hyprland itself.
+- `env.lua`: what Hyprland itself needs.
+- `monitors.lua`: one rule per screen whose size is known.
+
+A file whose first line is not the marker these files start with
+("Written by `simurvan machine detect`") is the admin's and is never
+replaced.
+
+The only GPU quirk today is `quirk vmwgfx` (VMware's GPU, below). On every
+other GPU, `client.env` and `env.lua` say "Nothing needed".
+
+**On any GPU, two watchdogs** (ADR 0036; `system/usr/share/simurvan/bin/greeter`
+and `shell-watch`):
+
+- *The login screen.* If its Hyprland or Quickshell cannot start, the
+  text login (`agreety`) takes tty1, and the next start tries the
+  graphical one again. If it runs but its layer is not on the screen
+  within 20 s, Hyprland is stopped, the text login takes tty1, and the
+  next start tries once more with the clients drawing in software. When that draws, software is kept for this GPU in
+  `/var/lib/simurvan/greeter/software`, and the desktop session uses it
+  too. When the GPU changes, that is forgotten and the GPU is tried again.
+  There is no permanent text-only mode.
+- *The desktop shell.* If its rail and island are not on the screen 30 s
+  after the desktop starts, it is restarted once in software, with a
+  notification naming the GPU. The outcome is kept in
+  `~/.local/state/simurvan/shell-drew-nothing`; when software drew, later
+  sessions on this GPU start that way.
+
+Software drawing here means `LIBGL_ALWAYS_SOFTWARE=1`,
+`QT_QUICK_BACKEND=software` and `GSK_RENDERER=cairo` for the clients only.
+Hyprland keeps its own renderer: given `LIBGL_ALWAYS_SOFTWARE` it has none
+left (aquamarine #360).
+
+### QEMU and virt-manager
+
+- **Firmware:** OVMF (edk2) without Secure Boot: `OVMF_CODE.4m.fd`, not
+  `OVMF_CODE.secboot.4m.fd`. The `refuse` E2E boots the Secure Boot
+  build to prove the install stops there (`tests/e2e/refuse-x86_64.sh`).
+- **Display:** virtio-gpu with OpenGL is the best choice:
+  `-device virtio-vga-gl -display gtk,gl=on` (above). In virt-manager:
+  video **Virtio** with **3D acceleration**, display **Spice** with
+  **OpenGL**.
+- **Without 3D:** QEMU's `-vga std`, `virtio-vga`, `virtio-gpu-pci`,
+  `qxl-vga` and `bochs-display` all work, with Mesa drawing through
+  llvmpipe on the CPU. This is the GPU matrix of the ISO E2E: on each one
+  the login screen and the desktop are judged by their pixels, both
+  watchdogs stay quiet and doctor says "drawn with the GPU"
+  (`.github/workflows/iso-e2e.yml` job `gpu`, `tests/e2e/gpu-guest.sh`).
+  It works but is slower; GitHub's runners have no GL, so the 3D path
+  itself is not in CI.
+- **Not `-vga vmware` (`-device vmware-svga`).** QEMU's device has no
+  pitchlock, so Linux's vmwgfx refuses it (probe error -38; QEMU bug
+  1037606, "Won't Fix"): there is no DRM device, Hyprland cannot start,
+  and the login screen gives the text login. The E2E's `vmware` case
+  proves exactly that. It says nothing about real VMware.
+- **Optional:** the installer writes its steps as JSON lines to the
+  virtio-serial port `org.simurvan.install.0` when the VM offers one
+  (ADR 0027).
+
+### GNOME Boxes
+
+Boxes runs its machines with QEMU, so the QEMU rules above hold: UEFI
+without Secure Boot, and virtio graphics, with 3D acceleration if Boxes
+offers it. Boxes is not in CI and its settings are not covered here. On
+*Machine*, check that `firmware` says UEFI and `gpu` says
+`virtual GPU (virtio)`; if `firmware` says legacy BIOS, the install
+cannot go on in that machine.
+
+### VirtualBox
+
+Not tested by this project: no CI runner offers VirtualBox, and no run on
+it is recorded. What the code does:
+
+- **Firmware:** turn EFI on in the machine's system settings; Secure Boot
+  off.
+- **Display:** whichever adapter you choose (VMSVGA, VBoxSVGA or VBoxVGA),
+  the hardware report's `gpu` line and `machine.txt` say which path
+  Simurvan takes. VirtualBox's own device (PCI vendor `0x80ee`) is
+  reported as `virtual GPU without 3D`: Simurvan has no special handling
+  for it. An adapter that Linux drives with vmwgfx is reported as
+  VMware's GPU and gets everything in the VMware section below, the
+  software drawing included.
+- **3D acceleration:** turn it on. Without it Hyprland may not start
+  (unverified). If the login screen does not draw, the watchdog gives the
+  text login after 20 s and tries software rendering at the next start.
+
+### VMware Workstation, Fusion and ESXi
+
+- **Firmware:** UEFI, Secure Boot off. Fusion on Apple silicon is ARM and
+  cannot run the x86_64 ISO.
+- **Display:** VMware's own GPU, driven by vmwgfx. Hyprland cannot show
+  what apps draw with the GPU there (Hyprland #16175, aquamarine #360), so
+  Simurvan has every app it starts draw in software (ADR 0036):
+  - `/etc/simurvan/client.env` holds the three variables above;
+  - `/etc/simurvan/env.lua` turns off hardware cursors
+    (`no_hardware_cursors`), so Hyprland draws the cursor;
+  - `/etc/simurvan/machine.txt` says
+    `quirk vmwgfx: clients draw in software (client.env), no hardware cursor`;
+  - the login screen finds vmwgfx by itself too, and starts in software
+    from the first boot, even before `simurvan machine detect` has run;
+  - the session hands the variables to systemd and D-Bus activation, so
+    Nautilus and the portals draw the same way.
+
+  It works, but the desktop is slower than with GPU drawing: give the VM 2
+  or more CPUs. An app you start from your own key needs `simurvan.client`
+  in front of it (see `keys.lua`) to draw the same way; apps started
+  through D-Bus get the variables anyway.
+- **Simurvan's own Hyprland** (ADR 0038) carries a patch for the cause: it
+  releases the TTM surface handles vmwgfx hands out
+  (`DRM_VMW_UNREF_SURFACE` when `GEM_CLOSE` fails with `EINVAL` on vmwgfx),
+  which Arch's Hyprland cannot. On every other driver it does exactly what
+  Hyprland does.
+- **To try GPU drawing:** delete the first line of
+  `/etc/simurvan/client.env` (so the file is yours and is not written
+  again) and the variables below it, then log in again. If the screen
+  stays black, the watchdogs bring back the text login and software
+  rendering. Reports of how it went are welcome.
+
+**Not verified on VMware.** The patch has never run on VMware: QEMU
+cannot run vmwgfx and no hosted CI runner offers VMware. Its CI tests run
+it against stand-ins for libdrm and check that it applies to the exact
+Hyprland source (`tests/hyprland_patch_test.sh`); that it fixes VMware
+rests on the kernel's code, the upstream reports and one upstream
+tester. The software fallback has not run on real VMware either. CI
+proves its parts apart: vmwgfx leading to `client.env` (Rust tests), and
+where the variables reach, on QEMU's standard VGA (the `vmware` E2E case).
+The GPU matrix covers QEMU's devices only, not VMware's. Software drawing
+stays VMware's default until a run on real VMware Workstation with 3D
+acceleration shows the login screen and the shell drawn with the GPU. The
+aarch64 build keeps Arch Linux ARM's Hyprland, without the patch.
+
+### Hyper-V
+
+Not tested, and Simurvan has no rule for Hyper-V's display. Use a UEFI
+machine with Secure Boot turned off in its settings (with it on, the
+report's *stop* line holds the install back). The report's `gpu` line
+says what it found: one of the last two rows of the table above, or
+`none found` when there is no PCI display device. What the desktop does
+there is not known. If the login screen
+cannot draw, the watchdog gives the text login after 20 s.
+
+### Reading what happened
+
+```sh
+cat /etc/simurvan/machine.txt           # GPU, driver, screens, quirks
+/usr/share/simurvan/bin/client-env --print   # what the apps get
+/usr/share/simurvan/bin/client-env --gpu     # the GPU line the watchdogs key on
+simurvan doctor                          # check "graphics"
+journalctl -b -t simurvan-greeter -t simurvan-greeter-hyprland -t simurvan-greeter-qs
+journalctl -b -t simurvan-shell-watch -t simurvan-shell
+```
+
+`graphics` in doctor passes with "drawn with the GPU", or with "apps draw
+in software" on VMware. It warns when a watchdog found a screen that drew
+nothing, and says how to try the GPU again:
+`sudo rm /var/lib/simurvan/greeter/software` for the login screen,
+`rm ~/.local/state/simurvan/shell-drew-nothing` for the shell.
 
 ## Simurvan's own installer (ADR 0022)
 

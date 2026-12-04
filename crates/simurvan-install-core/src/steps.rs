@@ -788,9 +788,14 @@ struct Shown<'a, E: Exec> {
     emit: &'a dyn Fn(Event),
 }
 
-/// The details view's line for a command about to run.
+/// The details view's line for a command about to run. `-p` is a password
+/// only to `useradd` and `usermod` (run directly or in the chroot); to
+/// `mkdir`, `lsblk` and the rest it is not, and what follows it is shown.
 fn command_line(program: &str, args: &[&str]) -> String {
     let mut line = format!("$ {program}");
+    let takes_password = std::iter::once(program)
+        .chain(args.iter().copied())
+        .any(|a| a == "useradd" || a == "usermod");
     let mut mask = false;
     for a in args {
         line.push(' ');
@@ -799,7 +804,7 @@ fn command_line(program: &str, args: &[&str]) -> String {
         } else {
             line.push_str(a);
         }
-        mask = *a == "-p" || *a == "--password";
+        mask = takes_password && (*a == "-p" || *a == "--password");
     }
     line
 }
@@ -1444,7 +1449,7 @@ fn install_steps<E: Exec>(
     )?;
     // A fallback image beside the autodetected one (ADR 0035): every
     // storage and input driver, only this machine's GPU drivers. Built by
-    // mkinitcpio in step 9 (both images side by side), with the simurvan package's simurvan-kms
+    // `mkinitcpio -P` in step 9, with the simurvan package's simurvan-kms
     // hook; Limine gets its entry in step 10.
     write(
         m,
@@ -1691,15 +1696,10 @@ fn install_steps<E: Exec>(
     )?;
     // The initramfs, with the keymap, Plymouth and Simurvan's boot screen
     // and, for an encrypted root, sd-encrypt (ADR 0023, 0024).
-    // The preset's two images side by side, each in its own mkinitcpio
-    // (ADR 0039): the same options as `mkinitcpio -P`, which builds them
-    // one after the other. Both must succeed.
-    let both = format!(
-        "mkinitcpio {} & d=$!; mkinitcpio {}; f=$?; wait \"$d\"; d=$?; [ \"$d\" -eq 0 ] && [ \"$f\" -eq 0 ]",
-        simurvan_system::state::DEFAULT_BUILD.join(" "),
-        simurvan_system::state::FALLBACK_BUILD.join(" ")
-    );
-    chroot(m, env, STEPS[9], &["bash", "-c", &both])?;
+    // `mkinitcpio -P`, the preset's two images one after the other: built
+    // side by side they were not measurably faster on the CI runners' two
+    // vCPUs (ADR 0039).
+    chroot(m, env, STEPS[9], &["mkinitcpio", "-P"])?;
     if a.encrypt {
         keyboard_in_images(m, env, &keyboard)?;
     }
@@ -2121,6 +2121,20 @@ mod tests {
             command_line("lsblk", &["-n", "/dev/vda"]),
             "$ lsblk -n /dev/vda"
         );
+        assert_eq!(
+            command_line("usermod", &["--password", "secret", "saman"]),
+            "$ usermod --password \u{2022}\u{2022}\u{2022} saman"
+        );
+        // -p is not a password to mkdir or lsblk: the path and the
+        // column list show (they were masked as one, run 47231049804).
+        assert_eq!(
+            command_line("mkdir", &["-p", "/mnt/home"]),
+            "$ mkdir -p /mnt/home"
+        );
+        assert_eq!(
+            command_line("lsblk", &["-n", "-l", "-p", "-o", "PATH,TYPE", "/dev/vda"]),
+            "$ lsblk -n -l -p -o PATH,TYPE /dev/vda"
+        );
         assert!(!showable("openssl", "$6$salt$hash"));
         assert!(!showable("bash", "user:$6$salt$hash"));
         assert!(!showable("tar", "   "));
@@ -2387,9 +2401,6 @@ mod install_tests {
 
     /// `findmnt`'s answer for `n` steps: the new system's root and ESP
     /// mounted where step 4 put them.
-    /// Both boot images built side by side (ADR 0039).
-    const MKINITCPIO_BOTH: &str = "arch-chroot /mnt bash -c mkinitcpio -k /boot/vmlinuz-linux -g /boot/initramfs-linux.img & d=$!; mkinitcpio -k /boot/vmlinuz-linux -g /boot/initramfs-linux-fallback.img -S autodetect,kms -A simurvan-kms; f=$?;";
-
     fn mounted(mut s: Script, n: usize, root: &str, esp: &str) -> Script {
         for _ in 0..n {
             s = s.ok(
@@ -2916,7 +2927,7 @@ mod install_tests {
             c.contains("snapper --no-dbus -c root create --description Simurvan as installed --userdata important=yes")
         });
         assert!(factory.is_some(), "{seen:?}");
-        assert!(factory > seen.iter().position(|c| c.contains(MKINITCPIO_BOTH)));
+        assert!(factory > seen.iter().position(|c| c.contains("mkinitcpio -P")));
         assert!(
             pos("bash /usr/local/share/simurvan/packaging/pacman-fetch.sh")
                 < pos("pacstrap -K /mnt")
@@ -3139,7 +3150,7 @@ mod install_tests {
                     .any(|l| !l.starts_with('#') && l.contains('?')),
             "{input}"
         );
-        let built = seen.iter().position(|c| c.contains(MKINITCPIO_BOTH));
+        let built = seen.iter().position(|c| c.ends_with("mkinitcpio -P"));
         let checked = seen
             .iter()
             .position(|c| c.contains("lsinitcpio -l /boot/initramfs-linux.img"));

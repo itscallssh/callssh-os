@@ -9,8 +9,8 @@ reached the screen (ADR 0036). With Simurvan's default theme (Chini):
            centred on the height: 16 rows or more of it in one column
            there (Rail.qml: 8 px in, 6 px wide, 48 rows tall with one
            project, 18 of them its accent, at scale 1).
-  island   the Context Island's surface (#FFFDF8): 30 rows or more of
-           the middle column in the bottom fifth (Island.qml: 56 px
+  island   the Context Island's surface (#FFFDF8): a band of 30 rows or
+           more at the middle column, the lowest in the bottom fifth (Island.qml: 56 px
            tall, 14 px above the bottom, at scale 1), and the cobalt
            accent (#1D44C2) and its soft fill (#DCE6FB) along the row
            through its middle (the project pill, the workspace in use).
@@ -68,10 +68,24 @@ def judge(path):
     # The island: its surface down the middle column, in the bottom fifth
     # (56 px tall, 14 px above the bottom at scale 1); then the accents
     # along the row through its middle.
+    # A row is the island's when its surface is at the middle column or
+    # beside it (the workspace dots sit on the middle column at some
+    # widths: run 47231049804, 1280x800, dot rows 754 to 760). Only the
+    # lowest band of such rows is the island: a window that reaches into
+    # the bottom fifth is a band of its own above it, apart by the
+    # desktop's background, and Nautilus' view (252, 252, 252) is within
+    # FLAT_TOL of the surface (run 47231049804, caught as it opened:
+    # 640 to 713, then the island 731 to 784).
     cx = w // 2
-    rows_ = [y for y in range(h - h // 5, h) if near(px(cx, y), SURFACE, FLAT_TOL)]
-    surface = len(rows_)
-    mid = rows_[len(rows_) // 2] if rows_ else h - 42
+    near_cx = range(max(0, cx - w // 64), min(w, cx + w // 64 + 1))
+    band = []
+    for y in range(h - 1, h - h // 5 - 1, -1):
+        if any(near(px(x, y), SURFACE, FLAT_TOL) for x in near_cx):
+            band.append(y)
+        elif band:
+            break
+    surface = len(band)
+    mid = band[len(band) // 2] if band else h - 42
     row = [px(x, mid) for x in range(max(0, cx - w * 35 // 100), min(w, cx + w * 35 // 100))]
     accent = sum(1 for p in row if near(p, ACCENT))
     soft = sum(1 for p in row if near(p, ACCENT_SOFT))

@@ -877,15 +877,22 @@ stage1() {
     # kernel argument and no module file, and nothing fell back. The
     # pattern names every package the hardware table can give (ADR 0044:
     # a unit test, hardware_install.rs, holds it to the table).
-    jq -e '.format == 3 and .source == "image"
+    jq -e '.format == 4 and .source == "image"
         and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode|thermald|vpl-gpu|libcamera|iio-sensor|bolt|linux-firmware|framework|asusctl"))] | length) == 0
         and (.plan.nonfree | length) == 0 and (.nonfree | length) == 0 and .nonfree_repo == null
         and (.added | length) == 0 and (.cmdline | length) == 0
+        and (.cached | length) == 0 and (.later | length) == 0
         and (.fallback | length) == 0
         and (.kernel_cmdline | type) == "string"' /var/lib/simurvan/hardware-plan.json >/dev/null 2>&1 &&
         [[ ! -e /etc/modprobe.d/simurvan-hardware.conf ]] &&
         pass "the hardware plan's record went with the system (no GPU driver for this VM, nothing fell back)" ||
         fail "hardware plan record" "$(head -c 3000 /var/lib/simurvan/hardware-plan.json 2>&1)"
+    # ADR 0045: nothing left for the first boot, so its timer is not
+    # enabled, and doctor's hardware check says the plan is whole.
+    ! systemctl is-enabled --quiet simurvan-hardware-later.timer 2>/dev/null &&
+        [[ ! -e /var/lib/simurvan/hardware-later.state ]] &&
+        pass "nothing of the hardware plan waits for a network (no simurvan-hardware-later timer)" ||
+        fail "hardware later" "$(systemctl is-enabled simurvan-hardware-later.timer 2>&1; cat /var/lib/simurvan/hardware-later.state 2>&1)"
     # ADR 0027 decision 2: the install's journal went with the system and
     # ends with the install finished.
     tail -n1 /var/log/simurvan/install.jsonl 2>/dev/null | grep -q '"event":"installed"' &&
@@ -901,6 +908,9 @@ stage1() {
     printf '%s\n' "$doc" >>"$STATE/log"
     grep -q '^\[ ok \] rollback' <<<"$doc" && grep -q '^\[ ok \] update' <<<"$doc" &&
         ! grep -q '^\[FAIL\]' <<<"$doc" && pass "doctor: no failures, rollback and update ok" || fail "doctor" "$(grep -v '^\[ ok' <<<"$doc" | tr '\n' ';')"
+    # ADR 0045: nothing of the hardware plan waits on this VM.
+    grep -qE '^\[ ok \] hardware +the hardware plan is on this machine' <<<"$doc" &&
+        pass "doctor: the hardware plan is on this machine" || fail "doctor hardware" "$(grep hardware <<<"$doc")"
     # Limine's four states, read from the real firmware (ADR 0021): the
     # pinned package, the config, the firmware entry in BootOrder, and
     # LoaderInfo saying this boot came through it.

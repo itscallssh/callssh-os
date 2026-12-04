@@ -7,6 +7,7 @@
 //! simurvan-installer --plan FILE     show what the answers would do, change nothing
 //! simurvan-installer --medium-check  check the boot medium (the simurvan-medium-check service)
 //! simurvan-installer --medium-manifest DIR         print the manifest of DIR (iso/build.sh)
+//! simurvan-installer --table-packages ARCH         the hardware table's packages (iso/driver-cache.sh)
 //! simurvan-installer --medium-verify DIR KEYRING   check DIR as a medium (iso/build.sh)
 //! ```
 
@@ -44,6 +45,15 @@ fn main() -> ExitCode {
             .map_err(|e| format!("{base}: {e}"))
             .map(|t| println!("{}", steps::package_list(&t).join("\n"))),
         ["--image-shared", target, live, out] => image_shared(target, live, out),
+        // Build time (iso/driver-cache.sh, ADR 0045): every package of
+        // Arch's repositories the hardware table can give on ARCH.
+        ["--table-packages", arch] => simurvan_install_core::hardware_plan::Table::embedded()
+            .map_err(|e| e.to_string())
+            .map(|t| {
+                for p in t.arch_packages(arch) {
+                    println!("{p}");
+                }
+            }),
         // Exit status 0 when this medium carries the system image (the
         // install then needs no network; iso simurvan-install).
         ["--has-image"] => {

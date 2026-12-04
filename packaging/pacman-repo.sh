@@ -49,6 +49,12 @@
 # only). For a channel it is not published for (NONFREE_CHANNELS), the
 # file is left unchanged and the run fails, saying why: a section naming a
 # release that does not exist would stop every `pacman -Sy`.
+#
+# SIMURVAN_NONFREE_WANTED=1 (ADR 0045) writes the section with none of its
+# packages installed yet: simurvan-hardware-later sets it for the one
+# `simurvan update --add` that installs NVIDIA's 580 driver on the first
+# boot with a network, and runs this again without it when that fails, so
+# the section goes again with nothing of it installed.
 
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -173,6 +179,10 @@ nonfree=''
 if [[ $ARCH == x86_64 ]] && nonfree=$(nonfree_installed); then
     nonfree_published ||
         die "$nonfree is installed, but [$NONFREE_NAME] is not published for the $CHANNEL channel (ADR 0043; NONFREE_CHANNELS: ${NONFREE_CHANNELS:-none}): its updates would stop, so $CONF is unchanged. Stay on a channel that has it, or remove $nonfree first"
+elif [[ $ARCH == x86_64 && ${SIMURVAN_NONFREE_WANTED:-} == 1 ]]; then
+    nonfree_published ||
+        die "[$NONFREE_NAME] is wanted for the hardware plan (ADR 0045), but it is not published for the $CHANNEL channel (NONFREE_CHANNELS: ${NONFREE_CHANNELS:-none}); $CONF is unchanged"
+    nonfree='the hardware plan (to install)'
 fi
 use_archive=0
 if [[ $ARCH != aarch64 ]] && [[ -f $ARCHIVE_FILE ]] && grep -qE '^[[:space:]]*Server[[:space:]]*=' -- "$ARCHIVE_FILE"; then

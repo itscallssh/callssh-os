@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# The driver cache's build (iso/driver-cache.sh, ADR 0045) and the release
+# ISO's size guard (iso/compression.sh iso_size_check), against stand-ins
+# for pacman, pacman-key and the installer: what goes in (the table's
+# packages less LEAVE_OUT and what the image holds, with the dependencies
+# the image lacks), the index the installer reads, and every refusal (a
+# lib32- package, a file without its signature, a signature that does not
+# verify, a package that does not install onto the image from the cache
+# alone, a cache over CACHE_MAX_MIB, an ISO inside the margin). The real
+# cache is built by the ISO build and checked there. Needs bash,
+# coreutils; no root, no network.
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+PASS=0 FAIL=0
+check() { # check <name> <cmd...>
+    local name=$1 out
+    shift
+    if out=$("$@" 2>&1); then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$name" "$(tail -n 12 <<<"$out")"
+    fi
+}
+refuse() { # refuse <name> <pattern> <cmd...>: must fail, saying pattern
+    local name=$1 pat=$2 out
+    shift 2
+    if out=$("$@" 2>&1) || ! grep -qE -- "$pat" <<<"$out"; then
+        FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 8 <<<"$out")"
+    else PASS=$((PASS + 1)); fi
+}
+fails() { ! "$@"; }
+
+W=$(mktemp -d)
+trap 'rm -rf -- "$W"' EXIT
+mkdir -p "$W/bin" "$W/img/var/lib/pacman/local" "$W/img/var/lib/pacman/sync" "$W/tree"
+: >"$W/pacman.conf"
+
+# The table gives these; the image holds intel-ucode; mesa-ish deps.
+cat >"$W/installer" <<'S'
+#!/usr/bin/env bash
+[[ $1 == --table-packages && $2 == x86_64 ]] || exit 2
+printf '%s\n' intel-ucode intel-media-driver linux-firmware-marvell nvidia-open nvidia-utils thermald vulkan-intel
+S
+# What each package brings that the image lacks ($FAKE/deps: NAME DEP...).
+cat >"$W/deps" <<'S'
+intel-media-driver intel-gmmlib libva
+vulkan-intel vulkan-icd-loader
+thermald
+S
+# pacman: -Qq (the image), -Sw (download into --cachedir), -Sp (closure),
+# -Up (FAKE_UP_FAIL names a package that does not install).
+cat >"$W/bin/pacman" <<'S'
+#!/usr/bin/env bash
+op='' cache='' pkgs=()
+while (($#)); do
+    case $1 in
+        --config | --root | --dbpath | --gpgdir | --print-format) shift 2; continue ;;
+        --cachedir) cache=$2; shift 2; continue ;;
+        -Qq | -Sw | -Sp | -Up) op=$1 ;;
+        --noconfirm | --) ;;
+        *) pkgs+=("$1") ;;
+    esac
+    shift
+done
+closure() { local d; d=$(awk -v p="$1" '$1 == p { $1 = ""; print }' "$FAKE/deps"); printf '%s\n' "$1" $d; }
+file() { printf '%s-1.0-1-x86_64.pkg.tar.zst' "$1"; }
+case $op in
+    -Qq) echo intel-ucode ;;
+    -Sw) for p in "${pkgs[@]}"; do for n in $(closure "$p"); do
+            head -c "${FAKE_SIZE:-1000}" /dev/zero >"$cache/$(file "$n")"
+            [[ $n == "${FAKE_NOSIG:-}" ]] || echo sig >"$cache/$(file "$n").sig"
+         done; done
+         [[ -n ${FAKE_LIB32:-} ]] && : >"$cache/lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
+    -Sp) for n in $(closure "${pkgs[0]}"); do printf '%s %s\n' "$n" "$(file "$n")"; done
+         [[ -n ${FAKE_LIB32:-} && ${pkgs[0]} == vulkan-intel ]] && echo "lib32-x lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
+    -Up) for f in "${pkgs[@]}"; do [[ $f == *"/${FAKE_UP_FAIL:-none}-1.0-1"* ]] && { echo "error: unable to satisfy dependency 'libfoo' required by ${FAKE_UP_FAIL}" >&2; exit 1; }; done; exit 0 ;;
+esac
+S
+cat >"$W/bin/pacman-key" <<'S'
+#!/usr/bin/env bash
+[[ $2 == *"${FAKE_BADSIG:-none}-1.0-1"* ]] && exit 1
+exit 0
+S
+chmod +x "$W/installer" "$W/bin"/*
+D() { env PATH="$W/bin:$PATH" FAKE="$W" bash "$ROOT/iso/driver-cache.sh" "$W/img" "$W/tree" "$W/installer" "$W/pacman.conf"; }
+I=$W/tree/simurvan/drivers/index.txt
+
+check "the cache builds" D
+check "index: format 1 and the snapshot of snapshot.conf" bash -c "grep -qx 'format 1' '$I' && grep -qx \"snapshot \$(sed -n 's/^SNAPSHOT=//p' '$ROOT/packaging/snapshot.conf')\" '$I'"
+check "index: each package with its dependencies the image lacks" grep -qx 'needs intel-media-driver intel-gmmlib intel-media-driver libva' "$I"
+check "index: every file named once" bash -c "[[ \$(grep -c '^package ' '$I') == 6 ]] && grep -qx 'package libva libva-1.0-1-x86_64.pkg.tar.zst' '$I'"
+check "nothing LEAVE_OUT names" fails grep -qE 'nvidia|marvell' "$I"
+check "nothing the image holds" fails grep -q intel-ucode "$I"
+check "each file beside its signature, nothing else" bash -c "cd '$W/tree/simurvan/drivers' && [[ \$(ls | grep -c '\.sig\$') == 6 && \$(ls | wc -l) == 13 ]]"
+refuse "a lib32- package" 'nothing lib32-' env FAKE_LIB32=1 bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
+refuse "a file without its signature" 'thermald-1.0-1-x86_64.pkg.tar.zst has no signature' env FAKE_NOSIG=thermald bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
+refuse "a signature that does not verify" 'libva-1.0-1-x86_64.pkg.tar.zst: its signature does not verify' env FAKE_BADSIG=libva bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
+refuse "a package that needs more than the cache and the image" 'vulkan-intel does not install onto the image from the cache alone' env FAKE_UP_FAIL=vulkan-intel bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
+refuse "a cache over CACHE_MAX_MIB" 'over its CACHE_MAX_MIB of 1' env FAKE_SIZE=400000 SIMURVAN_DRIVER_CACHE_MAX_MIB=1 bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
+check "the conf's LEAVE_OUT is what the build reads" bash -c "source '$ROOT/iso/driver-cache.conf' && [[ \$LEAVE_OUT == 'nvidia-open nvidia-utils linux-firmware-marvell' && \$ISO_MARGIN_MIB == 64 ]]"
+
+# ---- the release ISO's size guard (ADR 0045)
+S() { bash -c 'source "$1/iso/compression.sh" && iso_size_check "$2" "$3" "$4"' _ "$ROOT" "$@"; }
+check "1907 MiB release: kept, 141 MiB of room" bash -c "$(declare -f S); ROOT='$ROOT'; S release $((1907 << 20)) 64 | grep -q '141 MiB under'"
+check "1984 MiB release (exactly the margin): kept" S release $((1984 << 20)) 64
+refuse "inside the margin: refused, saying the room left" '2 GiB limit, less than the 64 MiB margin' S release $((1984 * 1048576 + 1)) 64
+refuse "2 GiB or more: refused" "over GitHub's 2 GiB limit" S release 2147483648 64
+refuse "a release check without a margin" 'no margin' S release 1000 ''
+check "fast: under 2900 MiB kept" S fast $((2899 << 20)) ''
+refuse "fast: 2900 MiB refused" '2900 MiB' S fast $((2900 << 20)) ''
+check "iso/build.sh keeps an ISO only through iso_size_check with the conf's margin" bash -c "grep -q 'iso_size_check \"\$ISO_COMPRESSION\" \"\$size\" \"\$ISO_MARGIN_MIB\"' '$ROOT/iso/build.sh' && grep -q 'source \"\$ROOT/iso/driver-cache.conf\"' '$ROOT/iso/build.sh'"
+# shellcheck disable=SC2016  # the literal call in make-image.sh
+check "iso/make-image.sh builds the cache from the image's root" grep -q '"$HERE/driver-cache.sh" "$tgt" "$tree" "$installer" "$conf"' "$ROOT/iso/make-image.sh"
+
+printf 'driver cache: %d passed, %d failed\n' "$PASS" "$FAIL"
+((FAIL == 0))

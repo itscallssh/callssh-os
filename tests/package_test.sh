@@ -89,6 +89,8 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/share/libalpm/hooks/96-simurvan-limine.hook \
     /usr/lib/systemd/system/simurvan-firstboot.service \
     /usr/lib/systemd/system/simurvan-apps-online.service \
+    /usr/lib/systemd/system/simurvan-hardware-later.service \
+    /usr/lib/systemd/system/simurvan-hardware-later.timer \
     /usr/share/libalpm/hooks/95-simurvan-boot-backup.hook \
     /usr/share/libalpm/hooks/00-simurvan-modules-save.hook \
     /usr/share/libalpm/hooks/94-simurvan-modules-restore.hook \
@@ -116,7 +118,7 @@ for s in monitors env input look apps autostart rules keys; do
 done
 programs_sealed() {
     local p
-    for p in greeter session setup-user firstboot console-font pacman-fetch pacman-repo apps-online open-app; do
+    for p in greeter session setup-user firstboot console-font pacman-fetch pacman-repo apps-online open-app hardware-later hardware-notice; do
         test -x "/usr/share/simurvan/bin/$p" && grep -q "  ./bin/$p\$" /usr/share/simurvan/MANIFEST.sha256 || return 1
     done
 }

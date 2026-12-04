@@ -534,19 +534,30 @@ if [[ ${SIMURVAN_ISO_IMAGE:-1} != 0 ]]; then
     for f in root.tar.zst boot.tar.zst shared.list; do
         [[ -s $R/simurvan/image/$f ]] || die "the ISO lacks simurvan/image/$f"
     done
+    # The driver cache (ADR 0045) beside the image, every file in the
+    # signed manifest with its signature.
+    [[ -s $R/simurvan/drivers/index.txt ]] || die "the ISO lacks simurvan/drivers/index.txt"
+    while read -r kind _ file; do
+        [[ $kind == package ]] || continue
+        for f in "$file" "$file.sig"; do
+            grep -qF "  simurvan/drivers/$f" "$R/simurvan/medium.sha256" ||
+                die "simurvan/drivers/$f is not in the medium's manifest"
+        done
+    done <"$R/simurvan/drivers/index.txt"
 fi
 rm -rf -- "$WORK/readback"
 # GitHub refuses a release file of 2 GiB or more (ADR 0027): a release
 # build must stay under it. A fast build is larger and never released
 # (ADR 0037); it must still fit the 3 GiB stick of the file-copy medium
 # test (tests/e2e/medium-x86_64.sh).
+# A release ISO also keeps a margin under it (ADR 0045, iso/driver-cache.conf).
 size=$(stat -c %s -- "$iso")
-if [[ $ISO_COMPRESSION == release ]]; then
-    ((size < 2147483648)) || die "the ISO is $size bytes: over GitHub's 2 GiB limit for a release file"
-else
-    ((size < 2900 << 20)) || die "the $ISO_COMPRESSION ISO is $size bytes: over the 2900 MiB its medium test's 3 GiB stick holds"
-fi
-say "the ISO is $((size >> 20)) MiB ($ISO_COMPRESSION compression)"
+verdict=$(
+    # shellcheck source=driver-cache.conf disable=SC1091
+    source "$ROOT/iso/driver-cache.conf"
+    iso_size_check "$ISO_COMPRESSION" "$size" "$ISO_MARGIN_MIB"
+) || die "$verdict"
+say "$verdict"
 (cd "$OUT" && sha256sum "$(basename "$iso")" >"$(basename "$iso").sha256")
 say "done: $iso"
 cat "$iso.sha256"

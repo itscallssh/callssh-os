@@ -90,6 +90,17 @@ mkdir -p "$R/var/lib/pacman/local/nvidia-580xx-utils-extra-1-1"
 printf '%%NAME%%\nnvidia-580xx-utils-extra\n' >"$R/var/lib/pacman/local/nvidia-580xx-utils-extra-1-1/desc"
 repo "$R/etc/pacman.conf" >/dev/null 2>&1
 check "a look-alike name is not a nonfree package" fails grep -q nonfree "$R/etc/pacman.conf"
+# ADR 0045: wanted for the first boot's install, with nothing installed yet.
+rm -r "$R/var/lib/pacman/local/nvidia-580xx-utils-extra-1-1"
+out=$(SIMURVAN_NONFREE_WANTED=1 repo "$R/etc/pacman.conf" 2>&1)
+check "wanted (SIMURVAN_NONFREE_WANTED=1): added with nothing installed" grep -q 'and \[simurvan-nonfree\] for the hardware plan (to install)' <<<"$out"
+check "wanted: the same section as with the driver installed" bash -c "sed -n '/^\[simurvan-nonfree\]/,/^#/p' '$R/etc/pacman.conf' | cmp -s - <(sed -n '/^\[simurvan-nonfree\]/,/^#/p' '$work/nonfree.conf')"
+repo "$R/etc/pacman.conf" >/dev/null 2>&1
+check "not wanted any more, nothing installed: it goes again" diff -B "$R/etc/pacman.conf" "$work/free.conf"
+cp "$R/etc/pacman.conf" "$work/before-wanted.conf"
+refuse "wanted on a channel without it: refused" 'wanted for the hardware plan.*not published for the stable channel' env SIMURVAN_NONFREE_WANTED=1 bash "$P/pacman-repo.sh" --channel stable "$R/etc/pacman.conf"
+check "and the file is unchanged" cmp -s "$R/etc/pacman.conf" "$work/before-wanted.conf"
+check "wanted on aarch64: never" fails bash -c "SIMURVAN_NONFREE_WANTED=1 SIMURVAN_MACHINE=aarch64 bash '$P/pacman-repo.sh' --print | grep -q nonfree"
 check "--print-nonfree" bash -c "bash '$P/pacman-repo.sh' --print-nonfree | head -n1 | grep -qx '\[simurvan-nonfree\]'"
 refuse "--print-nonfree for stable" 'not published for the stable channel' repo --channel stable --print-nonfree
 refuse "--print-nonfree on aarch64" 'x86_64 only' env SIMURVAN_MACHINE=aarch64 bash "$P/pacman-repo.sh" --print-nonfree

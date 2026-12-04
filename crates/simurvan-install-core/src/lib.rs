@@ -31,6 +31,7 @@
 
 pub mod answers;
 pub mod disks;
+pub mod driver_cache;
 pub mod events;
 pub mod firmware;
 pub mod hardware;

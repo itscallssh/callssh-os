@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# The desktop's word on drivers that wait for a network (ADR 0045). Started
+# with the desktop (hypr/autostart.lua); ends at once when nothing of the
+# hardware plan waits. Otherwise it watches simurvan-hardware-later's state
+# and says, in one notification it keeps up to date, what is missing, why
+# it matters and the one thing to do: connect this computer to a network
+# (a cable, or a phone shared over USB when the Wi-Fi itself waits). Nothing
+# to type: the install starts on its own once a network is there. When it is
+# done it says so once, with a restart to use the new driver, and ends.
+set -uo pipefail
+
+RECORD=${SIMURVAN_HW_RECORD:-/var/lib/simurvan/hardware-plan.json}
+STATE=${SIMURVAN_HW_STATE:-/var/lib/simurvan/hardware-later.state}
+EVERY=${SIMURVAN_HW_NOTICE_EVERY:-15}
+ONCE=${SIMURVAN_HW_NOTICE_ONCE:-0}
+
+later=$(jq -r '[.rows[] | select(.later == true and .status == "pending") | (.packages + .nonfree)[]] | unique | join(" ")' "$RECORD" 2>/dev/null) || exit 0
+[[ -n $later ]] || exit 0
+
+# What a person calls the packages.
+words() {
+    local p out=() nvidia=0 wifi=0 rest=()
+    for p in "$@"; do
+        case $p in
+            nvidia-*) nvidia=1 ;;
+            linux-firmware-marvell) wifi=1 ;;
+            *) rest+=("$p") ;;
+        esac
+    done
+    ((nvidia)) && out+=("the NVIDIA graphics driver")
+    ((wifi)) && out+=("the Wi-Fi firmware for this computer's Marvell card")
+    ((${#rest[@]})) && out+=("${rest[*]}")
+    local IFS=';'
+    printf '%s' "${out[*]}" | sed 's/;/ and /g'
+}
+# How to get a network, for this machine.
+how() {
+    if [[ " $* " == *" linux-firmware-marvell "* ]]; then
+        printf "This computer's Wi-Fi needs it, so connect a network cable, or share your phone's internet over USB (USB tethering)."
+    else
+        printf "Connect to Wi-Fi or a network cable."
+    fi
+}
+
+id=''
+said=''
+notify() { # notify URGENCY TITLE BODY
+    local args=(-a Simurvan -i computer -u "$1" -p)
+    [[ -n $id ]] && args+=(-r "$id")
+    local got
+    got=$(notify-send "${args[@]}" "$2" "$3" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]] && id=$got
+}
+
+while :; do
+    declare -A st=()
+    if [[ -r $STATE ]]; then
+        while IFS='=' read -r k v; do
+            [[ $k =~ ^[a-z_]+$ ]] && st[$k]=$v
+        done <"$STATE"
+    fi
+    status=${st[status]:-waiting-network}
+    read -ra pkgs <<<"${st[packages]:-$later}"
+    what=$(words "${pkgs[@]}")
+    key="$status ${st[attempts]:-} ${st[packages]:-}"
+    if [[ $key != "$said" ]]; then
+        case $status in
+            waiting-network)
+                notify normal "Drivers are waiting for a network" \
+                    "This computer needs $what, which was not on the install medium. $(how "${pkgs[@]}") It installs on its own; nothing to type." ;;
+            installing)
+                notify low "Installing drivers" "Installing $what. You can keep working; it is used from the next restart." ;;
+            failed)
+                next=${st[next_try]:-0}
+                mins=$(((next - $(date +%s) + 59) / 60))
+                ((mins > 0)) || mins=1
+                notify normal "Drivers will try again" \
+                    "$what could not be installed yet (${st[error]:-no reason given}). Simurvan tries again in about $mins min, or as soon as you connect to another network." ;;
+            done)
+                notify normal "Drivers installed" "$what is installed. Restart the computer to start using it."
+                exit 0 ;;
+            error)
+                notify critical "Drivers cannot be installed" \
+                    "${st[error]:-The hardware plan cannot be read.} Run 'simurvan doctor' for details."
+                exit 0 ;;
+        esac
+        said=$key
+    fi
+    ((ONCE)) && exit 0
+    sleep "$EVERY"
+done

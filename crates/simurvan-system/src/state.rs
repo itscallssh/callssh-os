@@ -29,7 +29,19 @@ use crate::{Error, Exec, Machine, gpu, io_err, limine};
 ///   unpacking the initramfs before it runs init, so Plymouth starts on a
 ///   whole file system and holds the passphrase prompt. Costs well under a
 ///   second with Simurvan's autodetected image.
-pub const CMDLINE_PARAMS: &[&str] = &["fbcon=nodefer", "initramfs_async=0"];
+/// * `vt.default_red=10 vt.default_grn=16 vt.default_blu=39` (2026-12-04,
+///   ADR 0040): the console's colour 0 ("black") is the boot screen's
+///   night, rgb(10, 16, 39). greetd puts tty1 back in text mode before the
+///   login screen, and the kernel then shows the console whatever holds the
+///   display; with this the console between the boot screen and the login
+///   screen is the boot screen's night, not black. Only colour 0 changes.
+pub const CMDLINE_PARAMS: &[&str] = &[
+    "fbcon=nodefer",
+    "initramfs_async=0",
+    "vt.default_red=10",
+    "vt.default_grn=16",
+    "vt.default_blu=39",
+];
 
 /// The unit trimming SSDs weekly (`util-linux`).
 pub const FSTRIM_TIMER: &str = "fstrim.timer";
@@ -602,7 +614,10 @@ mod tests {
 
     #[test]
     fn the_admins_value_for_the_same_key_is_kept() {
-        let mine = format!("{CMD} fbcon=map:1 initramfs_async=0");
+        let ours = CMDLINE_PARAMS
+            .join(" ")
+            .replace("fbcon=nodefer", "fbcon=map:1");
+        let mine = format!("{CMD} {ours}");
         let t = setup(&mine, &mine, true);
         assert!(t.is_some(), "test machine");
         let Some(t) = t else { return };
@@ -904,7 +919,7 @@ mod tests {
 
     #[test]
     fn missing_reads_keys_not_substrings() {
-        let late = "initramfs_async=0";
+        let late = "initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39";
         assert_eq!(
             missing(&format!("quiet fbcon=nodefer {late}")),
             Vec::<&str>::new()
@@ -913,7 +928,16 @@ mod tests {
             missing(&format!("quiet xfbcon=nodefer {late}")),
             vec!["fbcon=nodefer"]
         );
-        assert_eq!(missing("fbcon=map:0 initramfs_async=1"), Vec::<&str>::new());
+        assert_eq!(
+            missing(
+                "fbcon=map:0 initramfs_async=1 vt.default_red=0 vt.default_grn=0 vt.default_blu=0"
+            ),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            missing(&format!("fbcon=nodefer {late}").replace("vt.default_grn=16 ", "")),
+            vec!["vt.default_grn=16"]
+        );
         assert_eq!(missing("quiet"), CMDLINE_PARAMS.to_vec());
         assert_eq!(
             overridden("fbcon=map:0 quiet"),

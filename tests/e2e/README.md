@@ -96,6 +96,16 @@ also takes the screen as it was then (`shots/desktop-fail-N.png`) and
 writes Hyprland's view of it to the guest's log. Logs and screens go to
 the branch `e2e/iso-<run id>` too, readable with plain git.
 
+Boot 1 is also watched from the boot screen to the login screen (ADR
+0040): `qmp_shots.py` (`QMP_WATCH`) takes the screen every 0.1 s as raw
+PPM until the guest says E2E-GREETER-READY, `check_handoff.py` sorts each
+(splash, black, dark, light) into `handoff.tsv` and keeps the screens
+where the kind changed as `shots/boot1-handoff-*.png`. The run fails when
+any screen after the first boot screen is black, when the login screen was
+never seen after it, or when two screens of the handoff were more than
+0.75 s apart (too far apart to tell). The dual-boot job watches its boot
+1 the same way, through the passphrase asked on the boot screen.
+
 ```sh
 # Ubuntu/Debian x86_64 host with KVM:
 apt install qemu-system-x86 qemu-utils ovmf libarchive-tools python3

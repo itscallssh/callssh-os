@@ -148,7 +148,11 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     rm -f -- "$sock"
     # When the guest says its login screen is up, the password is typed
     # there too (dual-guest.sh checks the desktop starts).
-    python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
+    # The first boot from the disk is also watched closely from the boot
+    # screen (and its passphrase prompt) to the login screen (ADR 0040).
+    local watch=''
+    [[ $name == boot1 ]] && watch=$WORK/handoff.tsv
+    QMP_WATCH=$watch python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
     shooter=$!
     # 2 GiB of RAM: the low-memory case (installer comparison, gap 13).
     # The keyboard is virtio only on the disk's boots (ADR 0033): no PS/2,
@@ -196,6 +200,16 @@ for n in 1 2; do
     grep -aq "E2E-STAGE-DONE $n" "$WORK/boot$n.log" || { say "boot $n did not finish its stage"; stages_ok=0; break; }
     grep -aq 'E2E: FAIL' "$WORK/boot$n.log" && { say "boot $n: a check failed"; stages_ok=0; break; }
 done
+
+# ADR 0040: boot 1, from the boot screen (the passphrase asked on it) to
+# the login screen, a screen every 0.1 s: never a black one.
+if [[ ! -s $WORK/handoff.tsv ]]; then
+    echo "E2E: FAIL boot 1 was not watched from the boot screen to the login screen (no handoff.tsv)" | tee -a "$WORK/host.log"
+elif verdict=$(python3 "$HERE/check_handoff.py" "$WORK/handoff.tsv"); then
+    echo "E2E: PASS boot 1 went from the boot screen, through the passphrase, to the login screen without a black frame: $verdict" | tee -a "$WORK/host.log"
+else
+    echo "E2E: FAIL boot 1, from the boot screen to the login screen: $verdict (handoff.tsv, shots/boot1-handoff-*.png)" | tee -a "$WORK/host.log"
+fi
 
 # Windows' partitions, untouched by the install, two boots and a rollback.
 loop=$(sudo losetup -f --show -P -r "$disk")

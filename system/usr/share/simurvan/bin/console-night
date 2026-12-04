@@ -1,0 +1,47 @@
+#!/bin/bash
+# Paints the console's framebuffer the boot screen's night, rgb(10, 16, 39),
+# while Plymouth still holds the display (ADR 0040, decision 6).
+#
+# When Plymouth quits, the kernel's console takes the display back and shows
+# its framebuffer as it is. Its console has drawn nothing into it since
+# Plymouth took over in graphics mode, so a buffer that was never painted is
+# all zero: one black frame (ISO E2E run 47265746788, dual-boot job, boot 1
+# at 46.32 s, between the boot screen and the night). Painted here first,
+# the first frame the console shows is the night it then draws itself.
+#
+#   console-night            paint /dev/fb0 (ExecStartPre of plymouth-quit.service)
+#   console-night --pixel    print the pixel's four bytes as hex (tests)
+#
+# Only a 32-bit framebuffer (XRGB8888, as Linux's DRM fbdev gives) is
+# painted; anything else, or no framebuffer, is left alone. It never fails
+# the boot: every error ends it with 0.
+# SIMURVAN_SYS and SIMURVAN_FB replace /sys and /dev/fb0 (tests).
+set -u
+SYS=${SIMURVAN_SYS:-/sys}
+FB=${SIMURVAN_FB:-/dev/fb0}
+fb=$SYS/class/graphics/fb0
+
+# XRGB8888 in memory, little-endian: blue, green, red, unused. `yes`
+# repeats its word and a newline, 0x0a, which is the unused byte; the word
+# is blue 0x27, green 0x10, red 0x0a. A stream: nothing held in memory.
+night() { yes $'\x27\x10\x0a'; }
+if [[ ${1:-} == --pixel ]]; then
+    night | head -c 4 | od -An -tx1 | tr -d ' \n'
+    echo
+    exit 0
+fi
+
+[[ -e $FB ]] || exit 0
+bpp=$(cat "$fb/bits_per_pixel" 2>/dev/null) || exit 0
+size=$(cat "$fb/virtual_size" 2>/dev/null) || exit 0
+stride=$(cat "$fb/stride" 2>/dev/null) || exit 0
+w=${size%%,*} h=${size##*,}
+[[ $bpp == 32 && $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ && $stride =~ ^[0-9]+$ ]] || exit 0
+((w > 0 && h > 0 && stride >= w * 4)) || exit 0
+total=$((stride * h))
+# A sane limit: 16384 x 16384 x 4.
+((total <= 1073741824)) || exit 0
+
+# The whole buffer, padding included (the stride's tail is never shown).
+night | head -c "$total" >"$FB" 2>/dev/null || true
+exit 0

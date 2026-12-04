@@ -1,0 +1,83 @@
+Simurvan's patch to Hyprland 0.57.2 (packaging/hyprland, ADR 0040).
+
+The first frame is the background, not black.
+
+CMonitorState::ensureBufferPresent() attaches a buffer from the swapchain
+only so that a modeset can happen. That buffer is scanned out from the
+modeset until the first frame is drawn into it (about 0.2 s in Simurvan's
+ISO E2E, run 47261079660), and fresh from the allocator it is all zero:
+a black frame between what was on the screen before Hyprland and its
+first frame. The first buffer a monitor ever gets is now painted
+misc:background_color first, through the buffer's own mapping, when it
+is 8-bit RGB and maps for writing. Any other buffer, a mapping refused,
+and every later attach (a failed direct scanout, a format change) are
+left exactly as upstream leaves them.
+
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -55,6 +55,8 @@
+ #include "MonitorFrameScheduler.hpp"
+ #include "OutputCommitCoordinator.hpp"
+ #include <aquamarine/output/Output.hpp>
++#include <gbm.h>
++#include <unordered_set>
+ #include "debug/log/Logger.hpp"
+ #include "notification/NotificationOverlay.hpp"
+ #include "MonitorFrameScheduler.hpp"
+@@ -2582,6 +2584,42 @@ CMonitorState::CMonitorState(CMonitor* owner) : m_owner(owner) {
+     ;
+ }
+ 
++// [simurvan] first frame (Simurvan ADR 0040): the buffer attached below only
++// so that a modeset can happen is on the screen from that commit until the
++// first frame is drawn into it, and fresh from the allocator it is all
++// zero: a black frame between whatever was on the screen (the boot screen's
++// console) and Hyprland's first frame. Paint it misc:background_color
++// first, so the screen goes straight to the background.
++// Only the first buffer a monitor ever gets (no buffer before, once per
++// monitor), only 8-bit RGB, only through the buffer's own mapping for
++// writing. Anything else (a mapping refused, another format, every later
++// attach) is left exactly as upstream leaves it.
++static void simurvanPaintBackground(const SP<Aquamarine::IBuffer>& buf) {
++    if (!buf)
++        return;
++    const auto DMABUF = buf->dmabuf();
++    if (!DMABUF.success)
++        return;
++    static auto    PBACKGROUNDCOLOR = CConfigValue<Config::INTEGER>("misc:background_color");
++    const uint32_t ARGB             = sc<uint32_t>(*PBACKGROUNDCOLOR) | 0xFF000000u;
++    uint32_t       pixel            = 0;
++    switch (DMABUF.format) {
++        case DRM_FORMAT_XRGB8888:
++        case DRM_FORMAT_ARGB8888: pixel = ARGB; break;
++        case DRM_FORMAT_XBGR8888:
++        case DRM_FORMAT_ABGR8888: pixel = (ARGB & 0xFF00FF00u) | ((ARGB >> 16) & 0xFFu) | ((ARGB & 0xFFu) << 16); break;
++        default: return;
++    }
++    const auto     MAPPED = buf->beginDataPtr(GBM_BO_TRANSFER_WRITE);
++    uint8_t* const DATA   = std::get<0>(MAPPED);
++    const size_t   LEN    = std::get<2>(MAPPED);
++    if (DATA && LEN >= sizeof(uint32_t))
++        std::fill_n(rc<uint32_t*>(DATA), LEN / sizeof(uint32_t), pixel);
++    buf->endDataPtr();
++    if (DATA && LEN >= sizeof(uint32_t))
++        LOG(Log::DEBUG, "[simurvan] first frame: the modeset buffer is the background ({:08x})", ARGB);
++}
++
+ void CMonitorState::ensureBufferPresent() {
+     const auto& STATE = m_owner->m_output->state->state();
+     if (!STATE.enabled) {
+@@ -2597,8 +2635,13 @@ void CMonitorState::ensureBufferPresent() {
+     // this is required for modesetting being possible and might be missing in case of first tests in the renderer
+     // where we test modes and buffers
+     LOG(Log::DEBUG, "CMonitorState::ensureBufferPresent: no buffer or mismatched format, attaching one from the swapchain for modeset being possible");
++    // [simurvan] first frame: only when this monitor never had a buffer.
++    static std::unordered_set<const CMonitorState*> simurvanPainted;
++    const bool                                      SIMURVANFIRST = !STATE.buffer && simurvanPainted.insert(this).second;
+     m_owner->m_output->state->setBuffer(m_owner->m_output->swapchain->next(nullptr));
+     m_owner->m_output->swapchain->rollback(); // restore the counter, don't advance the swapchain
++    if (SIMURVANFIRST)
++        simurvanPaintBackground(m_owner->m_output->state->state().buffer);
+ }
+ 
+ bool CMonitorState::commit() {

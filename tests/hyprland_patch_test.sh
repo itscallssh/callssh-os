@@ -6,9 +6,10 @@
 # - the handle release (simurvan-drm-handles.hpp) against stand-ins for
 #   libdrm (tests/hyprland/drm_handles_test.cpp), built with the real
 #   libdrm headers and -Wall -Wextra -Werror;
-# - the patch applies to the exact source the PKGBUILD builds (checksum
+# - the patches apply to the exact source the PKGBUILD builds (checksum
 #   checked first) without fuzz, and the patched linux-dmabuf releases
-#   through it: no bare GEM_CLOSE is left.
+#   through it: no bare GEM_CLOSE is left; the buffer attached for a
+#   modeset is painted the background first (ADR 0040).
 #
 # Needs a C++20 compiler (CXX, default g++), libdrm's headers (DRM_CFLAGS,
 # default `pkg-config --cflags libdrm`), git, curl and sha256sum. The
@@ -38,7 +39,7 @@ mapfile -t src < <(bash -c 'source "$1/PKGBUILD"; printf "%s\n" "${source[@]}"' 
 mapfile -t sums < <(bash -c 'source "$1/PKGBUILD"; printf "%s\n" "${sha256sums[@]}"' _ "$PKG")
 # shellcheck disable=SC2016
 ver=$(bash -c 'source "$1/PKGBUILD"; echo "$pkgver-$pkgrel"' _ "$PKG")
-check "one checksum per source" test "${#src[@]}" -eq "${#sums[@]}" -a "${#src[@]}" -eq 3
+check "one checksum per source" test "${#src[@]}" -eq "${#sums[@]}" -a "${#src[@]}" -eq 4
 same_sum() { [[ $(sha256sum -- "$1" | cut -d' ' -f1) == "$2" ]]; }
 for i in "${!src[@]}"; do
     s=${src[$i]}
@@ -79,9 +80,11 @@ apply() {
     cd "$work/hyprland-source" || return 1
     install -m0644 "$PKG/simurvan-drm-handles.hpp" src/protocols/SimurvanDrmHandles.hpp
     # Context must match exactly: no fuzz, no offset guessing.
-    git apply --check -p1 "$PKG/vmwgfx-dmabuf-handles.patch" && git apply -p1 "$PKG/vmwgfx-dmabuf-handles.patch"
+    git apply --check -p1 "$PKG/vmwgfx-dmabuf-handles.patch" && git apply -p1 "$PKG/vmwgfx-dmabuf-handles.patch" &&
+        git apply --check -p1 "$PKG/first-frame-background.patch" && git apply -p1 "$PKG/first-frame-background.patch"
 }
-check "the patch applies to that source exactly" apply
+check "both patches apply to that source exactly, in the PKGBUILD's order" apply
+check "prepare() applies both, in that order" bash -c "grep -n 'patch -Np1' '$PKG/PKGBUILD' | grep -q 'vmwgfx-dmabuf-handles.patch' && grep -A1 'vmwgfx-dmabuf-handles.patch\"\$' '$PKG/PKGBUILD' | grep -q 'first-frame-background.patch'"
 dmabuf=$work/hyprland-source/src/protocols/LinuxDMABUF.cpp
 check "linux-dmabuf includes the handle release" grep -qx '#include "SimurvanDrmHandles.hpp"' "$dmabuf"
 check "commence() releases through it" grep -q 'SimurvanDrm::releaseImportedHandle(fd, handle, \*vmwgfx)' "$dmabuf"
@@ -89,6 +92,17 @@ check "no bare GEM_CLOSE is left in linux-dmabuf" bash -c "! grep -n 'drmCloseBu
 check "the vmwgfx line the ISO E2E looks for is there" grep -q '\[simurvan\] linux-dmabuf' "$dmabuf"
 check "the PKGBUILD's check() looks for that same line" grep -qF "grep -aq '\\[simurvan\\] linux-dmabuf'" "$PKG/PKGBUILD"
 check "the device answer has a member to live in" grep -q 'std::optional<bool> *m_mainDeviceIsVmwgfx;' "$work/hyprland-source/src/protocols/LinuxDMABUF.hpp"
+# ADR 0040: the buffer attached only for a modeset is painted the
+# background before it is committed.
+monitor=$work/hyprland-source/src/output/Monitor.cpp
+check "ensureBufferPresent paints the buffer it attaches" bash -c "sed -n '/^void CMonitorState::ensureBufferPresent/,/^}/p' '$monitor' | grep -q 'simurvanPaintBackground(m_owner->m_output->state->state().buffer);'"
+check "only the first buffer a monitor ever gets" bash -c "sed -n '/^void CMonitorState::ensureBufferPresent/,/^}/p' '$monitor' | grep -q 'SIMURVANFIRST = !STATE.buffer && simurvanPainted.insert(this).second;' && sed -n '/^void CMonitorState::ensureBufferPresent/,/^}/p' '$monitor' | grep -B1 'simurvanPaintBackground(' | grep -q 'if (SIMURVANFIRST)'"
+check "only 8-bit RGB; any other format is left as it was" bash -c "sed -n '/^static void simurvanPaintBackground/,/^}/p' '$monitor' | grep -q 'default: return;'"
+check "with misc:background_color" bash -c "sed -n '/^static void simurvanPaintBackground/,/^}/p' '$monitor' | grep -q 'misc:background_color'"
+check "through a mapping for writing" bash -c "sed -n '/^static void simurvanPaintBackground/,/^}/p' '$monitor' | grep -q 'beginDataPtr(GBM_BO_TRANSFER_WRITE)'"
+check "and lets go of the mapping every time" bash -c "sed -n '/^static void simurvanPaintBackground/,/^}/p' '$monitor' | grep -q 'buf->endDataPtr();'"
+check "the first-frame line the ISO E2E looks for is there" grep -q '\[simurvan\] first frame' "$monitor"
+check "the PKGBUILD's check() looks for that same line" grep -qF "grep -aq '\\[simurvan\\] first frame'" "$PKG/PKGBUILD"
 # The glaze line the PKGBUILD's prepare() rewrites is still where it was.
 check "start/ still asks for glaze 7 the way prepare() rewrites" grep -qF 'find_package(glaze 7...<8 QUIET)' "$work/hyprland-source/start/CMakeLists.txt"
 

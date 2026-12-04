@@ -5,6 +5,12 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Changed (ADR 0040)
+- No black frame between the boot screen and the login screen. greetd puts tty1 in text mode before the login screen, and the kernel then shows the console over anything (`FB_ACTIVATE_KD_TEXT`): that console was black (run 47254330217: a fully black screen for about a second). The console's colour 0 is now the boot screen's night, rgb(10, 16, 39) (`vt.default_red=10 vt.default_grn=16 vt.default_blu=39` on every boot entry; machines installed earlier get it with their next `simurvan update`), the greeter's Hyprland shows the same night, and the login screen fades in over it. Text consoles are on that blue too. Before Plymouth quits, the console's framebuffer is painted that night (`console-night`, from `plymouth-quit.service`), so the console never shows an unpainted, all-zero buffer (run 47265746788, dual-boot job: one black screen at 46.32 s); Simurvan's Hyprland paints its first frame its background colour instead of an undrawn buffer (run 47261079660).
+
+### Added (ADR 0040)
+- The ISO E2E install job and the dual-boot job watch boot 1 from the boot screen to the login screen, a screen every 0.1 s (`qmp_shots.py` `QMP_WATCH`, `check_handoff.py`): a black screen after the boot screen fails the run; `handoff.tsv` and `shots/boot1-handoff-*.png` are published with the run.
+
 ### Fixed (ADR 0020)
 - The Codeberg mirror copy failed after every publish and in Promote's daily run. `packaging/mirror-sync.sh` compared files with `cmp`, which `archlinux:latest` does not have (Promote's mirror job failed every day from 2026-11-30, run 47266827471: "cmp: command not found", then "the mirror's database differs from GitHub's"); it now compares SHA-256 sums (coreutils), as `pacman-repo.sh` does. And a database or signature that GitHub briefly does not serve right after a publish (`publish-github.sh` deletes the old asset before it uploads the new one: 404 in Packages run 47258780252 and Packages (aarch64) run 47258780361) is now stale and tried again, like one that does not match its signature, instead of ending the run. `tests/mirror_sync_test.sh` covers a database missing mid-publish, one that never comes back, and a host without `cmp`; the new checks fail on the old script.
 

@@ -4,19 +4,20 @@
 # user `builder`, created if missing.
 #
 #   packaging/build-packages.sh OUT_DIR [--bin PREBUILT_SIMURVAN] [--quickshell]
-#                                       [--hyprland] [--nvidia-580xx]
-#                                       [--only PACKAGE]...
+#                                       [--hyprland] [--plymouth] [--greetd]
+#                                       [--nvidia-580xx] [--only PACKAGE]...
 #
 # --only builds just the named packages (simurvan, simurvan-keyring,
-# simurvan-snapshot, quickshell, hyprland, and nvidia-580xx for both
-# packages of --nvidia-580xx): installer/install.sh needs only the keyring to trust the
-# repository, with no Rust build.
+# simurvan-snapshot, quickshell, hyprland, plymouth, greetd, and
+# nvidia-580xx for both packages of --nvidia-580xx): installer/install.sh
+# needs only the keyring to trust the repository, with no Rust build.
 #
 # --quickshell also builds Simurvan's Quickshell (ADR 0015) against the Qt
 # installed here, and --hyprland Simurvan's patched Hyprland (ADR 0038)
 # against the libraries installed here: run them on a system that follows
 # the Arch snapshot (packaging/use-snapshot.sh), or they link whatever this
-# machine has.
+# machine has. --plymouth and --greetd build Simurvan's Plymouth and greetd
+# (ADR 0049: the boot screen's frame handed on) the same way.
 #
 # --nvidia-580xx builds NVIDIA's 580 legacy driver (ADR 0042 H2b):
 # nvidia-580xx-utils, and nvidia-580xx, the kernel modules for the
@@ -36,6 +37,8 @@ shift
 BIN=''
 QUICKSHELL=0
 HYPRLAND=0
+PLYMOUTH=0
+GREETD=0
 NVIDIA580=0
 ONLY=()
 while (($#)); do
@@ -43,9 +46,11 @@ while (($#)); do
         --bin) BIN=$(realpath -- "$2"); shift ;;
         --quickshell) QUICKSHELL=1 ;;
         --hyprland) HYPRLAND=1 ;;
+        --plymouth) PLYMOUTH=1 ;;
+        --greetd) GREETD=1 ;;
         --nvidia-580xx) NVIDIA580=1 ;;
         --only)
-            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell|hyprland|nvidia-580xx)$ ]] ||
+            [[ ${2:-} =~ ^(simurvan|simurvan-keyring|simurvan-snapshot|quickshell|hyprland|plymouth|greetd|nvidia-580xx)$ ]] ||
                 { echo "--only: not a package here: ${2:-}" >&2; exit 2; }
             ONLY+=("$2")
             shift ;;
@@ -81,6 +86,8 @@ if ((${#ONLY[@]})); then
         case $p in
             quickshell) QUICKSHELL=1 ;;
             hyprland) HYPRLAND=1 ;;
+            plymouth) PLYMOUTH=1 ;;
+            greetd) GREETD=1 ;;
             nvidia-580xx) NVIDIA580=1 ;;
             *) pkgs+=("$p") ;;
         esac
@@ -98,6 +105,8 @@ own_build() { # own_build NAME
 }
 if ((QUICKSHELL)); then own_build quickshell; fi
 if ((HYPRLAND)); then own_build hyprland; fi
+if ((PLYMOUTH)); then own_build plymouth; fi
+if ((GREETD)); then own_build greetd; fi
 # The user space first: the modules' package depends on it.
 if ((NVIDIA580)); then own_build nvidia-580xx-utils && own_build nvidia-580xx; fi
 # shellcheck disable=SC2016  # $1 is expanded by the inner bash

@@ -321,6 +321,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no KVM on this runner"
+      # The VMs run on the host's CPU (-cpu host), and runners differ: the
+      # same tree's install job took 897 s on an Intel Xeon 6975P-C and
+      # 1044 s on an AMD EPYC 7763. Its class goes into timings.tsv too
+      # (iso-x86_64.sh), so the speed summary and the e2e/iso-<run> branch
+      # say which CPU every second was measured on.
+      - name: The runner's CPU
+        run: |
+          bash tests/ci/host-cpu.sh | tee "$RUNNER_TEMP/host-cpu.tsv"
+          echo "Runner CPU: $(cut -f2- "$RUNNER_TEMP/host-cpu.tsv" | tr '\t' ' ')" >>"$GITHUB_STEP_SUMMARY"
       # The 2 GB download stalls now and then inside actions/download-artifact
       # (one hung 29 min on 2026-12-02): a time limit, then one more try.
       - id: iso
@@ -341,8 +350,30 @@ jobs:
           run-id: ${{ needs.iso.outputs.reuse_run || github.run_id }}
           github-token: ${{ github.token }}
       - run: python3 tests/e2e/make_packages.py --no-qs /tmp/pool
+      # Arch's two linux packages (about 300 MB with their signatures), kept
+      # between runs: the download took 29 s on one run and 114 s on
+      # another of the same tree. Keyed by the snapshot (which release) and
+      # fetch-kernels.sh (how the release before it is chosen). A cache
+      # saves the download only: fetch-kernels.sh still downloads core.db
+      # and checks the release's sha256 against it, and every cached file
+      # against the SHA256SUMS it was saved with, on every run; the guest
+      # checks the signatures with Arch's keyring as before.
+      - name: Restore the kernel cache
+        id: kernelcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/simurvan-kernels
+          key: iso-kernels-v1-${{ hashFiles('packaging/snapshot.conf', 'tests/e2e/fetch-kernels.sh') }}
       - name: Arch's linux, the snapshot's release and the one before
-        run: tests/e2e/fetch-kernels.sh /tmp/pool
+        run: tests/e2e/fetch-kernels.sh /tmp/pool ~/.cache/simurvan-kernels
+      # Only what fetch-kernels.sh downloaded and checked: it fails before
+      # this on any mismatch.
+      - name: Save the kernel cache
+        if: steps.kernelcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/simurvan-kernels
+          key: ${{ steps.kernelcache.outputs.cache-primary-key }}
       - name: Run the test
         timeout-minutes: 40
         run: bash tests/e2e/iso-x86_64.sh iso-out/simurvan-*.iso /tmp/pool /tmp/iso-e2e

@@ -47,7 +47,7 @@ while (($#)); do
         --dbpath) db=$2; shift 2; continue ;;
         --print-format) fmt=$2; shift 2; continue ;;
         -Q | -Sy | -Slq | -Si | -Sp) op=$1 ;;
-        --) ;;
+        --disable-sandbox | --) ;;
         *) pkgs+=("$1") ;;
     esac
     shift

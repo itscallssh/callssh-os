@@ -257,7 +257,7 @@ while (($#)); do
         --print-format) fmt=$2; shift 2; continue ;;
         --cachedir) cache=$2; shift 2; continue ;;
         -Sy | -Sp | -Si | -Sw) op=$1 ;;
-        --noconfirm | --) ;;
+        --noconfirm | --disable-sandbox | --) ;;
         *) pkgs+=("$1") ;;
     esac
     shift

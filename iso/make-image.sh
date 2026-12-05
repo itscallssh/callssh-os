@@ -23,7 +23,10 @@
 #
 # Writes root.tar.zst (the root without /boot and without the files LIVE
 # holds byte for byte), boot.tar.zst, shared.list (those files, by
-# SHA-256, copied from the live system at install) and packages.txt; and,
+# SHA-256, copied from the live system at install and given the owner,
+# mode and modification time they have here, their package's: the live
+# root may hold the same bytes from another build, ADR 0049) and
+# packages.txt; and,
 # through iso/driver-cache.sh, the driver cache in TREE/simurvan/drivers
 # (ADR 0045).
 set -Eeuo pipefail
@@ -95,6 +98,8 @@ done < <(cat -- "$tgt/etc/passwd" "$tgt/etc/group")
 say "image: finding the files the live root already has"
 "$installer" --image-shared "$tgt" "$live" "$work"
 install -m644 "$work/shared.list" "$out/shared.list"
+# Format 2 (each file's time): the installer refuses any other.
+[[ $(head -n1 -- "$out/shared.list") == '# simurvan shared.list 2: '* ]] || die "shared.list is not format 2"
 
 say "image: packing (zstd -$IMAGE_ZSTD_LEVEL, long window; $ISO_COMPRESSION)"
 t0=$SECONDS
@@ -120,5 +125,5 @@ LC_ALL=C sort -u "$listed" "$work/shared.exclude" | grep -v '/$' >"$work/image-c
 missing=$(LC_ALL=C comm -23 "$work/image-all" "$work/image-covered" | head -n5)
 [[ -z $missing ]] || die "files in neither root.tar.zst nor shared.list: $missing"
 grep -qx './usr/bin/pacman' "$work/image-covered" || die "the image has no usr/bin/pacman"
-say "image: $(du -h "$out/root.tar.zst" | cut -f1) root, $(du -h "$out/boot.tar.zst" | cut -f1) boot, $(wc -l <"$out/shared.list") files from the live root, $(wc -l <"$out/packages.txt") packages"
+say "image: $(du -h "$out/root.tar.zst" | cut -f1) root, $(du -h "$out/boot.tar.zst" | cut -f1) boot, $(($(wc -l <"$out/shared.list") - 1)) files from the live root, $(wc -l <"$out/packages.txt") packages"
 rm -rf -- "$tgt" "$listed" "$work/image-all" "$work/image-covered"

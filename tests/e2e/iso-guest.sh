@@ -515,6 +515,21 @@ login_screen() {
     else
         fail "hyprland build" "$(pacman -Qi hyprland 2>&1 | grep -E '^(Version|Description)'); exe: ${hyexe:-none} (pid ${hypid:-none}); $(pacman -Qkk hyprland 2>&1 | tail -n 3)"
     fi
+    # ADR 0049: Simurvan's Plymouth (CLOSEFB on quit --retain-splash) and
+    # greetd (keep_graphics_mode) are the ones installed, and this boot's
+    # screen came from Simurvan's renderer: plymouthd loads it from the
+    # initramfs.
+    local initrd
+    initrd=$(mktemp -d)
+    if pacman -Qi plymouth 2>/dev/null | grep -q 'Simurvan build' && grep -aq '\[simurvan\] CLOSEFB' /usr/lib/plymouth/renderers/drm.so &&
+        pacman -Qi greetd 2>/dev/null | grep -q 'Simurvan build' && grep -aq keep_graphics_mode /usr/bin/greetd &&
+        (cd "$initrd" && lsinitcpio -x /boot/initramfs-linux.img >/dev/null 2>&1) &&
+        grep -aq '\[simurvan\] CLOSEFB' "$initrd/usr/lib/plymouth/renderers/drm.so"; then
+        pass "Simurvan's Plymouth and greetd hand the boot screen on ($(pacman -Q plymouth | cut -d' ' -f2), $(pacman -Q greetd | cut -d' ' -f2); CLOSEFB in the initramfs)"
+    else
+        fail "boot handoff builds" "$(pacman -Qi plymouth greetd 2>&1 | grep -E '^(Name|Version|Description)'); initramfs renderers: $(find "$initrd/usr/lib/plymouth/renderers/" -maxdepth 1 -type f -printf '%f %s B; ' 2>&1)"
+    fi
+    rm -rf -- "$initrd"
     {
         echo "--- hyprctl layers"; printf '%s\n' "$layers"
         echo "--- saman's shell log"; runuser -u saman -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(find "$run" -maxdepth 1 -name "wayland-*" ! -name "*.lock" -printf "%f\n" | head -n1)" qs log --no-color --log-times -vv -p /usr/share/simurvan/shell 2>&1 | tail -n 120

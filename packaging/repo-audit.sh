@@ -321,8 +321,13 @@ table() {
     [[ -n $rows ]] || die "the table gives no x86_64 row anything to install"
     # The key [simurvan-nonfree] is signed with, in this machine's pacman
     # keyring (as the installer does from the medium's simurvan-keyring).
-    pacman-key --add "$KEYRING" >/dev/null 2>&1 || die "pacman-key cannot add $KEYRING"
-    pacman-key --lsign-key "$KEY_FPR" >/dev/null 2>&1 || die "pacman-key cannot trust $KEY_FPR"
+    # A fresh Arch container has no keyring of its own yet: make one (its
+    # master key is what signs the local trust), and show why when it fails.
+    local pk_log=$work/pacman-key.log
+    [[ -s ${AUDIT_GPGDIR:-/etc/pacman.d/gnupg}/trustdb.gpg ]] || pacman-key --init >"$pk_log" 2>&1 \
+        || { cat "$pk_log" >&2; die "pacman-key cannot make this machine's keyring"; }
+    pacman-key --add "$KEYRING" >"$pk_log" 2>&1 || { cat "$pk_log" >&2; die "pacman-key cannot add $KEYRING"; }
+    pacman-key --lsign-key "$KEY_FPR" >"$pk_log" 2>&1 || { cat "$pk_log" >&2; die "pacman-key cannot trust $KEY_FPR"; }
     # This machine's pacman.conf (the snapshot) and the installer's own
     # section for [simurvan-nonfree], with a database of its own.
     conf=$work/pacman.conf

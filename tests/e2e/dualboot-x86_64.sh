@@ -26,6 +26,8 @@ set -Eeuo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tests/e2e/host-lib.sh
 source "$HERE/host-lib.sh"
+# shellcheck source=tests/e2e/handoff-lib.sh
+source "$HERE/handoff-lib.sh"
 ISO=$(realpath -- "${1:?ISO}")
 STANDIN=$(realpath -- "${2:?Windows stand-in EFI binary}")
 WORK=${3:?work dir}
@@ -116,6 +118,8 @@ mkdir -p -- "$WORK/www" "$WORK/iso"
 bsdtar -xf "$ISO" -C "$WORK/iso" arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
 e2e_live_script dual "$WORK/www/live.sh"
 install -m755 "$HERE/dual-guest.sh" "$WORK/www/dual-guest.sh"
+# The hops of the boot screen's frame handed on (dual-guest.sh, ADR 0041).
+install -m644 "$HERE/handoff-lib.sh" "$WORK/www/handoff-lib.sh"
 install -m644 "$HERE/dual-e2e.service" "$WORK/www/dual-e2e.service"
 mkdir -p -- "$WORK/www/pool"
 if [[ -n $POOL ]]; then
@@ -149,10 +153,11 @@ vm() { # vm <name> [qemu args...]: serial log $WORK/<name>.log
     # When the guest says its login screen is up, the password is typed
     # there too (dual-guest.sh checks the desktop starts).
     # The first boot from the disk is also watched closely from the boot
-    # screen (and its passphrase prompt) to the login screen (ADR 0040).
+    # screen (and its passphrase prompt) to the login screen (ADR 0040),
+    # and on, through the password, to the desktop (ADR 0041).
     local watch=''
     [[ $name == boot1 ]] && watch=$WORK/handoff.tsv
-    QMP_WATCH=$watch python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
+    QMP_WATCH=$watch QMP_WATCH_UNTIL=E2E-DESKTOP-SHOWN QMP_WATCH_MARKS=E2E-GREETER-READY QMP_WATCH_TAIL=2 QMP_WATCH_LIMIT=180 python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" 1 "$log" E2E-GREETER-READY "$SECRET" &
     shooter=$!
     # 2 GiB of RAM: the low-memory case (installer comparison, gap 13).
     # The keyboard is virtio only on the disk's boots (ADR 0033): no PS/2,
@@ -209,6 +214,13 @@ elif verdict=$(python3 "$HERE/check_handoff.py" "$WORK/handoff.tsv"); then
     echo "E2E: PASS boot 1 went from the boot screen, through the passphrase, to the login screen without a black frame: $verdict" | tee -a "$WORK/host.log"
 else
     echo "E2E: FAIL boot 1, from the boot screen to the login screen: $verdict (handoff.tsv, shots/boot1-handoff-*.png)" | tee -a "$WORK/host.log"
+fi
+# ADR 0041: from the boot screen to the desktop, never a console frame; a
+# measurement until the guest says every hop is built (ADR 0048).
+if verdict=$(e2e_handoff_verdict "$WORK/handoff.tsv" "$WORK/boot1.log"); then
+    echo "E2E: $verdict" | tee -a "$WORK/host.log"
+else
+    echo "E2E: $verdict (handoff.tsv, shots/boot1-handoff-*.png)" | tee -a "$WORK/host.log"
 fi
 
 # Windows' partitions, untouched by the install, two boots and a rollback.

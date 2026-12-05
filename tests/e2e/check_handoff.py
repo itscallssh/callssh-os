@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""From the boot screen to the login screen without a black frame (ADR 0040).
+"""From the boot screen to the login screen without a black frame (ADR 0040),
+and on to the desktop without a console frame (ADR 0041, ADR 0048).
 
 While the VM boots, qmp_shots.py (QMP_WATCH) asks QEMU for the screen every
 QMP_WATCH_EVERY seconds (0.1) as raw PPM, until the guest says
@@ -11,15 +12,31 @@ pixels, the mean colour and the PNG kept of it, if any. The kinds:
   black   BLACK_SHARE or more of the screen is black (no channel above
           BLACK_MAX): the firmware's screen, a console with nothing on it,
           a display that was let go of
+  night   one flat colour, the boot screen's night rgb(10, 16, 39) (ADR
+          0041: the console's colour 0 with nothing on it, or a
+          compositor's empty background in that colour; the pixels cannot
+          tell the two apart, and neither is the frame handed on)
+  text    the console with text on it: one flat dark colour but for a few
+          light grey pixels (the console's glyphs)
+  blank   one flat dark colour that is not the night (an empty
+          compositor, a greeter that has not risen yet)
   light   the mean is light (luminance 170 or more): the login screen
-          (Chini) has risen
-  dark    the rest of the dark screens: the boot screen's night on the
-          console or under the greeter, the greeter rising out of it
+          (Chini) has risen, or the desktop is drawn
+  dark    the rest of the dark screens: the boot screen without its name,
+          the greeter rising out of a picture that is not flat
   other   anything else
 
 Only screens that differ from the one before are kept as PNG (the first of
 each new kind, the one before it, and every black one), so the frames of a
 handoff can be looked at; the TSV has every screen.
+
+A watch can go on past the login screen (ADR 0041): QMP_WATCH_MARKS names
+serial lines written into the TSV as "# LINE at SECONDS" as they come
+(E2E-GREETER-READY), qmp_shots.py writes "# typed at SECONDS" once it has
+typed the password, and the watch ends at QMP_WATCH_UNTIL
+(E2E-DESKTOP-SHOWN) and QMP_WATCH_TAIL seconds after it, or QMP_WATCH_LIMIT
+seconds after the last mark when that never comes (no limit before the
+first mark).
 
 check_handoff.py --kind PNG... prints the kind of each picture.
 
@@ -27,8 +44,19 @@ check_handoff.py TSV judges the TSV: exit 0 when the boot screen was seen,
 the login screen (light) was seen after it, no screen from the first boot
 screen to the end of the watch is black, and the screens were taken close
 enough to see a short black frame: no gap over MAX_GAP seconds from the last
-boot screen to the first light one. 1 with what was found, 2 when the file
-cannot be read. Standard library only.
+boot screen to the first light one. Only the screens up to the
+E2E-GREETER-READY mark are judged, when the TSV has one. 1 with what was
+found, 2 when the file cannot be read.
+
+check_handoff.py --held TSV judges ADR 0041's handoff: no console frame
+from the boot screen to the desktop. Two spans: from the first boot screen
+to the login screen (the first light screen), and from the password typed
+(the "typed" mark) to the desktop (the E2E-DESKTOP-SHOWN mark, and its
+tail). Exit 0 when no screen in either is black, night, text or blank,
+both spans were watched to their end (the last screen light), and no two
+screens are more than MAX_GAP apart from the last boot screen to the login
+screen, nor from the password to the end; 1 with every frame that was not held, by kind and
+time; 2 when the file cannot be read. Standard library only.
 """
 
 import os
@@ -41,6 +69,22 @@ from check_splash import shows_boot_screen  # noqa: E402
 
 BLACK_MAX = 12  # the boot screen's darkest colour, rgb(7, 12, 30), is not black
 BLACK_SHARE = 0.98
+# ADR 0041: one flat colour. A screen is flat when FLAT_SHARE of it is
+# within FLAT_TOL of its commonest colour. The text login samples at 99.86 %
+# its background (tests/fixtures/shots/text-login-night.png: its glyphs are
+# thin), so a console with text is flat too, and told apart by its glyphs:
+# TEXT_MIN light grey pixels or more off the background.
+FLAT_SHARE = 0.98
+FLAT_TOL = 2
+NIGHT = (10, 16, 39)  # ADR 0040: the console's colour 0, the greeter's background
+NIGHT_TOL = 4
+TEXT_MIN = 3
+# The kinds no frame of ADR 0041's handoff may be: what is on the screen
+# when nobody hands the picture on.
+NOT_HELD = ("black", "night", "text", "blank")
+READY = "E2E-GREETER-READY"
+SHOWN = "E2E-DESKTOP-SHOWN"
+TYPED = "typed"
 STEP = 8  # every 8th pixel each way: 16,000 of a 1280x800 screen
 MAX_GAP = 0.75
 HEADER = "seconds\tkind\tblack\tmean\tpng"
@@ -74,6 +118,22 @@ def read_ppm(data):
     return width, height, pixels
 
 
+def flat_of(colours, n):
+    """(commonest colour, light grey pixels off it) when FLAT_SHARE of the
+    n pixels counted in colours are within FLAT_TOL of the commonest; None
+    when the screen is not one flat colour."""
+    top = max(colours, key=colours.get)
+    near = glyphs = 0
+    for c, k in colours.items():
+        if max(abs(c[j] - top[j]) for j in range(3)) <= FLAT_TOL:
+            near += k
+        elif max(c) - min(c) <= 16 and min(c) >= 90:
+            glyphs += k
+    if near < FLAT_SHARE * n:
+        return None
+    return top, glyphs
+
+
 def kind_of(width, height, rgb):
     """(kind, black share, mean rgb) of a screen given as rgb bytes."""
 
@@ -83,6 +143,7 @@ def kind_of(width, height, rgb):
 
     n = black = 0
     sums = [0, 0, 0]
+    colours = {}
     for y in range(STEP // 2, height, STEP):
         row = y * width * 3
         for x in range(STEP // 2, width, STEP):
@@ -92,16 +153,27 @@ def kind_of(width, height, rgb):
             sums[0] += r
             sums[1] += g
             sums[2] += b
+            c = (r, g, b)
+            colours[c] = colours.get(c, 0) + 1
             if r <= BLACK_MAX and g <= BLACK_MAX and b <= BLACK_MAX:
                 black += 1
     if not n:
         return "other", 0.0, (0, 0, 0)
     share = black / n
     mean = tuple(s // n for s in sums)
+    flat = flat_of(colours, n)
     if share >= BLACK_SHARE:
         kind = "black"
     elif shows_boot_screen(width, height, px):
         kind = "splash"
+    elif flat is not None and lum(flat[0]) < 60:
+        top, glyphs = flat
+        if glyphs >= TEXT_MIN:
+            kind = "text"
+        elif max(abs(top[k] - NIGHT[k]) for k in range(3)) <= NIGHT_TOL:
+            kind = "night"
+        else:
+            kind = "blank"
     elif lum(mean) >= 170:
         kind = "light"
     elif lum(mean) < 60:
@@ -131,11 +203,16 @@ def write_png(path, width, height, rgb):
 class Watcher:
     """The screens of one boot, as qmp_shots.py takes them: tick() asks
     QEMU for one, sorts it and writes its line; keep() decides which are
-    kept as PNG. Ends when `until` appears in the serial log."""
+    kept as PNG. Each line of `marks` seen in the serial log is written as
+    "# LINE at SECONDS"; note() writes one the caller saw itself (the
+    password typed). Ends `tail` seconds after `until` appears in the
+    serial log, or `limit` seconds after the last mark when it never does
+    (with no mark yet there is no limit: the boot screen and a passphrase
+    asked on it take their time)."""
 
-    MAX_KEPT = 40
+    MAX_KEPT = 80
 
-    def __init__(self, tsv, shots, prefix, log, until, every):
+    def __init__(self, tsv, shots, prefix, log, until, every, marks=(), tail=0.0, limit=None):
         self.tsv = open(tsv, "w", encoding="ascii")
         self.tsv.write(HEADER + "\n")
         self.tsv.flush()
@@ -146,18 +223,37 @@ class Watcher:
         self.prev = None  # (seconds, kind, width, height, rgb, kept)
         self.kept = 0
         self.log_pos, self.log_tail = 0, b""
+        self.marks = [m.encode() for m in marks if m and m != until]
+        self.seen = set()
+        self.tail, self.limit = tail, limit
+        self.end_at = None  # when `until` was seen: the watch ends `tail` later
+        self.last_mark = None
 
-    def _seen(self):
+    def _new_lines(self):
+        """The marks (and `until`) first seen in the log since the last
+        call, in the order they appear there."""
         try:
             with open(self.log, "rb") as f:
                 f.seek(self.log_pos)
                 new = f.read()
         except OSError:
-            return False
+            return []
         self.log_pos += len(new)
-        found = self.until in self.log_tail + new
-        self.log_tail = (self.log_tail + new)[-len(self.until) :]
-        return found
+        text = self.log_tail + new
+        keep = max(len(m) for m in self.marks + [self.until])
+        self.log_tail = text[-keep:]
+        found = []
+        for m in self.marks + [self.until]:
+            if m not in self.seen and m in text:
+                found.append((text.index(m), m))
+        return [m for _, m in sorted(found)]
+
+    def note(self, what, seconds):
+        if self.done:
+            return
+        self.tsv.write(f"# {what} at {seconds:.3f}\n")
+        self.tsv.flush()
+        self.last_mark = seconds
 
     def _keep(self, seconds, kind, width, height, rgb):
         if self.kept >= self.MAX_KEPT:
@@ -167,12 +263,27 @@ class Watcher:
         self.kept += 1
         return name
 
-    def tick(self, call, seconds):
+    def take_marks(self, seconds):
+        """Writes the marks that came since the last look; True when the
+        watch is over (stopped here)."""
         if self.done:
-            return
-        if self._seen():
-            self.tsv.write(f"# {self.until.decode()} at {seconds:.3f}\n")
+            return True
+        for m in self._new_lines():
+            self.seen.add(m)
+            self.note(m.decode(), seconds)
+            if m == self.until:
+                self.end_at = seconds + self.tail
+        if self.end_at is not None and seconds >= self.end_at:
             self.stop()
+            return True
+        if self.end_at is None and self.limit is not None and self.last_mark is not None and seconds - self.last_mark > self.limit:
+            self.note(f"watch limit, {self.until.decode()} not seen", seconds)
+            self.stop()
+            return True
+        return False
+
+    def tick(self, call, seconds):
+        if self.take_marks(seconds):
             return
         r = call({"execute": "screendump", "arguments": {"filename": self.tmp, "format": "ppm"}})
         if "return" not in r:
@@ -240,18 +351,124 @@ def judge(rows, until):
 
 
 def read_tsv(path):
-    rows, until = [], ""
+    """(rows, marks): rows [(seconds, kind)] in order; marks [(line,
+    seconds, rows before it)] from the "# LINE at SECONDS" lines."""
+    rows, marks = [], []
     with open(path, encoding="ascii") as f:
         for line in f:
             line = line.rstrip("\n")
             if not line or line == HEADER:
                 continue
             if line.startswith("#"):
-                until = line[1:].strip()
+                text = line[1:].strip()
+                name, _, at = text.rpartition(" at ")
+                try:
+                    marks.append((name, float(at), len(rows)))
+                except ValueError:
+                    marks.append((text, rows[-1][0] if rows else 0.0, len(rows)))
                 continue
             fields = line.split("\t")
             rows.append((float(fields[0]), fields[1]))
-    return rows, until
+    return rows, marks
+
+
+def mark(marks, name):
+    """The first mark named `name`: (seconds, rows before it), or None."""
+    for m in marks:
+        if m[0] == name:
+            return m[1], m[2]
+    return None
+
+
+def until_greeter(rows, marks):
+    """ADR 0040's part of a watch: the screens up to E2E-GREETER-READY, and
+    what ended it, as judge() takes them. A TSV with no such mark (one
+    watched up to it only, as before ADR 0041) is all of it."""
+    ready = mark(marks, READY)
+    if ready is not None:
+        return rows[: ready[1]], f"{READY} at {ready[0]:.3f}"
+    last = marks[-1] if marks else None
+    return rows, (f"{last[0]} at {last[1]:.3f}" if last else "")
+
+
+def _not_held(span):
+    """'night x8 (9.10-9.80 s), blank x2 (9.90-10.00 s)' for the frames of
+    span [(seconds, kind)] that are not held; '' when there are none."""
+    by = {}
+    for t, k in span:
+        if k in NOT_HELD:
+            by.setdefault(k, []).append(t)
+    return ", ".join(f"{k} x{len(ts)} ({min(ts):.2f}-{max(ts):.2f} s)" for k, ts in sorted(by.items(), key=lambda kv: kv[1][0]))
+
+
+def _path(span):
+    kinds = []
+    for _, k in span:
+        if not kinds or kinds[-1] != k:
+            kinds.append(k)
+    return " -> ".join(kinds)
+
+
+def _widest(times):
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    return max(gaps) if gaps else 0.0
+
+
+def judge_held(rows, marks):
+    """ADR 0041: (held, what was found), both spans."""
+    problems, found = [], []
+    # From the boot screen to the login screen.
+    splash = [i for i, (_, k) in enumerate(rows) if k == "splash"]
+    if not rows:
+        return False, "no screen was taken"
+    if not splash:
+        return False, f"the boot screen was never seen ({len(rows)} screens)"
+    first = splash[0]
+    light = [i for i in range(first, len(rows)) if rows[i][1] == "light"]
+    if not light:
+        problems.append("boot screen -> login screen: the login screen was never seen after the boot screen")
+    else:
+        risen = light[0]
+        last_splash = max(i for i in splash if i < risen)
+        span = rows[first : risen + 1]
+        widest = _widest([t for t, _ in rows[last_splash : risen + 1]])
+        bad = _not_held(span)
+        found.append(
+            f"boot screen {rows[first][0]:.2f}-{rows[last_splash][0]:.2f} s to login screen {rows[risen][0]:.2f} s: "
+            f"{_path(rows[last_splash : risen + 1])}, widest gap {widest:.2f} s"
+        )
+        if bad:
+            problems.append(f"boot screen -> login screen: {bad}")
+        if widest > MAX_GAP:
+            problems.append(f"boot screen -> login screen: not watched closely enough (a gap of {widest:.2f} s, at most {MAX_GAP} s)")
+    # From the password to the desktop.
+    typed = mark(marks, TYPED)
+    shown = mark(marks, SHOWN)
+    if typed is None:
+        problems.append("password -> desktop: the password was never typed while the screen was watched")
+    elif shown is None:
+        problems.append(f"password -> desktop: {SHOWN} never came (the watch ended at {rows[-1][0]:.2f} s)")
+    else:
+        span = [r for r in rows if r[0] >= typed[0]]
+        if not span:
+            problems.append("password -> desktop: no screen was taken after the password")
+        else:
+            widest = _widest([typed[0]] + [t for t, _ in span])
+            bad = _not_held(span)
+            found.append(
+                f"password {typed[0]:.2f} s to desktop {shown[0]:.2f} s (watched to {span[-1][0]:.2f} s): "
+                f"{_path(span)}, {len(span)} screens, widest gap {widest:.2f} s"
+            )
+            if bad:
+                problems.append(f"password -> desktop: {bad}")
+            if span[-1][1] != "light":
+                problems.append(f"password -> desktop: the last screen is {span[-1][1]}, not the desktop")
+            if widest > MAX_GAP:
+                problems.append(f"password -> desktop: not watched closely enough (a gap of {widest:.2f} s, at most {MAX_GAP} s)")
+    what = "; ".join(found)
+    if problems:
+        return False, "; ".join(problems) + (f" | {what}" if what else "")
+    return True, what
 
 
 def kind_of_png(path):
@@ -273,15 +490,24 @@ def main():
                 return 2
             print(f"{os.path.basename(path)}\t{kind}\t{share:.4f}\t{mean[0]},{mean[1]},{mean[2]}")
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--held":
+        try:
+            rows, marks = read_tsv(sys.argv[2])
+        except (OSError, ValueError, IndexError) as e:
+            print(f"{sys.argv[2]}: {e}", file=sys.stderr)
+            return 2
+        held, what = judge_held(rows, marks)
+        print(f"{'held' if held else 'NOT held'}: {what}")
+        return 0 if held else 1
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        rows, until = read_tsv(sys.argv[1])
+        rows, marks = read_tsv(sys.argv[1])
     except (OSError, ValueError, IndexError) as e:
         print(f"{sys.argv[1]}: {e}", file=sys.stderr)
         return 2
-    ok, what = judge(rows, until)
+    ok, what = judge(*until_greeter(rows, marks))
     print(f"{'no black frame' if ok else 'NOT as expected'}: {what}")
     return 0 if ok else 1
 

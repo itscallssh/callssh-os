@@ -11,7 +11,7 @@ e2e_serial
 say() { printf 'DUAL-E2E: %s\n' "$*"; }
 B=http://10.0.2.2:8000
 { e2e_fetch "$B/dual-answers" /root/answers && e2e_fetch "$B/dual-guest.sh" /root/dual-guest.sh &&
-    e2e_fetch "$B/dual-e2e.service" /root/dual-e2e.service; } || { say "FAIL fetch test files"; e2e_finish; }
+    e2e_fetch "$B/handoff-lib.sh" /root/handoff-lib.sh && e2e_fetch "$B/dual-e2e.service" /root/dual-e2e.service; } || { say "FAIL fetch test files"; e2e_finish; }
 chmod 600 /root/answers
 
 # What the installer finds and plans (ADR 0023): the free space, every
@@ -114,6 +114,7 @@ done < <(curl -fsS --retry 5 "$B/pool.list" 2>/dev/null)
 rm -f /mnt/etc/systemd/system/multi-user.target.wants/simurvan-apps-online.service
 ln -sf /dev/null /mnt/etc/systemd/system/simurvan-apps-online.service
 install -m755 /root/dual-guest.sh /mnt/root/e2e/dual-guest.sh
+install -m644 /root/handoff-lib.sh /mnt/root/e2e/handoff-lib.sh
 install -m644 /root/dual-e2e.service /mnt/etc/systemd/system/dual-e2e.service
 ln -sf ../dual-e2e.service /mnt/etc/systemd/system/multi-user.target.wants/dual-e2e.service
 sync

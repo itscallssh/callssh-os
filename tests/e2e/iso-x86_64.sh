@@ -78,6 +78,8 @@ install -m755 "$HERE/iso-guest.sh" "$WORK/www/guest/iso-guest.sh"
 install -m644 "$HERE/hw-settings-guest.sh" "$WORK/www/guest/hw-settings-guest.sh"
 # Each boot keeps its own journal (iso-guest.sh; guest_log below).
 install -m644 "$HERE/journal-lib.sh" "$WORK/www/guest/journal-lib.sh"
+# The hops of the boot screen's frame handed on (iso-guest.sh, ADR 0041).
+install -m644 "$HERE/handoff-lib.sh" "$WORK/www/guest/handoff-lib.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
 # The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
 install -m755 "$HERE/portal_chooser.py" "$WORK/www/guest/portal_chooser.py"
@@ -133,10 +135,13 @@ vm() { # vm <name> <disk> <vars> <seconds> <extra qemu args...>: serial log $WOR
     local layout=de
     [[ $name == install ]] && layout=us
     # Boot 1 is also watched closely from the boot screen to the login
-    # screen (ADR 0040, check_handoff.py): a screen every 0.1 s.
+    # screen (ADR 0040, check_handoff.py): a screen every 0.1 s; and on,
+    # through the password, to the desktop (ADR 0041): 2 s past the
+    # guest's E2E-DESKTOP-SHOWN, 180 s past its last line at most.
     local watch=''
     [[ $name == boot1 ]] && watch=$WORK/handoff.tsv
-    QMP_WATCH=$watch QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+    QMP_WATCH=$watch QMP_WATCH_UNTIL=E2E-DESKTOP-SHOWN QMP_WATCH_MARKS=E2E-GREETER-READY QMP_WATCH_TAIL=2 QMP_WATCH_LIMIT=180 \
+        QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     local rc=0
@@ -260,6 +265,8 @@ wait "$kernel_pid" || true
 say "both chains ended in $((SECONDS - t0)) s"
 # shellcheck source=tests/e2e/journal-lib.sh
 source "$HERE/journal-lib.sh"
+# shellcheck source=tests/e2e/handoff-lib.sh
+source "$HERE/handoff-lib.sh"
 # The guest's own log (full command output) from its @log subvolume, and
 # the journal of every boot of the chain (journal-lib.sh): the record each
 # boot made before it ended (journal-CHAIN-stageN.log) and the whole
@@ -339,6 +346,15 @@ elif verdict=$(python3 "$HERE/check_handoff.py" "$WORK/handoff.tsv"); then
     say "PASS boot 1 went from the boot screen to the login screen without a black frame: $verdict"
 else
     say "FAIL boot 1, from the boot screen to the login screen: $verdict (handoff.tsv, shots/boot1-handoff-*.png)"
+    ok=0
+fi
+# ADR 0041: from the boot screen to the desktop, never a console frame.
+# A measurement until the guest says every hop is built (ADR 0048), a
+# check from then on (handoff-lib.sh).
+if verdict=$(e2e_handoff_verdict "$WORK/handoff.tsv" "$WORK/boot1.log"); then
+    say "$verdict"
+else
+    say "$verdict (handoff.tsv, shots/boot1-handoff-*.png)"
     ok=0
 fi
 # Boot 1's login to the shell's layers (iso-guest.sh, E2E-TIME), for the

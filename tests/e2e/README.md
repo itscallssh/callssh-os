@@ -132,12 +132,25 @@ Plymouth tells systemd to stop printing status lines as it quits).
 Boot 1 is also watched from the boot screen to the login screen (ADR
 0040): `qmp_shots.py` (`QMP_WATCH`) takes the screen every 0.1 s as raw
 PPM until the guest says E2E-GREETER-READY, `check_handoff.py` sorts each
-(splash, black, dark, light) into `handoff.tsv` and keeps the screens
+(splash, black, night, text, blank, dark, light) into `handoff.tsv` and keeps the screens
 where the kind changed as `shots/boot1-handoff-*.png`. The run fails when
 any screen after the first boot screen is black, when the login screen was
 never seen after it, or when two screens of the handoff were more than
 0.75 s apart (too far apart to tell). The dual-boot job watches its boot
 1 the same way, through the passphrase asked on the boot screen.
+
+The watch goes on through the password to the desktop (ADR 0041, ADR
+0048): the guest's E2E-GREETER-READY, the password typed and its
+E2E-DESKTOP-SHOWN are marks in `handoff.tsv`, and the watch ends 2 s
+after the last. `check_handoff.py --held` judges both spans, from the boot
+screen to the login screen and from the password to the desktop: no
+`black`, `night` (the night with nothing on it), `text` (the console with
+text on it) or `blank` (an empty dark screen) frame. Before the password
+the guest says which hops of ADR 0041 it carries (`E2E-HANDOFF-HOPS`,
+`handoff-lib.sh`); while one is missing the verdict is a `MEASURE` line
+and the job stays green, once all are built a frame not held fails the
+run. On boot 1 the guest writes nothing on tty1 until the desktop is up,
+so no text of the test's own is on the screens judged.
 
 ```sh
 # Ubuntu/Debian x86_64 host with KVM:

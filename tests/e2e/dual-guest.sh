@@ -28,6 +28,10 @@ EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 DISK=/dev/vda
 
 say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; }
+# ADR 0041: the hops of the boot screen's frame handed on, and when the
+# desktop is on the screen (dual-live.sh puts the file beside this one).
+# shellcheck source=e2e/handoff-lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/handoff-lib.sh"
 pass() { say "PASS $1"; }
 fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-3000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 efivar() { [[ -f /sys/firmware/efi/efivars/$1-$EFI_GUID ]] && tail -c +5 "/sys/firmware/efi/efivars/$1-$EFI_GUID" | iconv -f UTF-16LE -t UTF-8 | tr -d '\0'; }
@@ -115,10 +119,21 @@ greeter_login() {
     pgrep -u greeter -f 'simurvan/shell/greeter.qml' >/dev/null ||
         { fail "login screen" "$(login_report)"; return; }
     sleep 3   # the field takes focus
+    # ADR 0041: which hops of the frame handed on this system carries.
+    say "E2E-HANDOFF-HOPS $(e2e_handoff_hops /)"
     say "E2E-GREETER-READY"
     for i in $(seq 1 120); do
         pgrep -u saman -x Hyprland >/dev/null && break
         sleep 1
+    done
+    # The desktop on the screen (both shell layers): the runner's watch of
+    # the handoff ends a moment after this. Measured, never judged here.
+    for i in $(seq 1 300); do
+        if e2e_desktop_layers saman; then
+            say "E2E-DESKTOP-SHOWN"
+            break
+        fi
+        sleep 0.2
     done
     pgrep -u saman -x Hyprland >/dev/null &&
         pass "the Latin password logs in at the login screen of a Russian-keyboard machine" ||

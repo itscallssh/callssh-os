@@ -55,3 +55,4 @@ Template: copy [0000-template.md](0000-template.md).
 | [0044](0044-the-table-is-held-to-the-kernel.md) | The hardware table is held to the kernel; current hardware gets its rows | proposed (2026-12-04); ADR 0042 H2e |
 | [0045](0045-driver-cache-on-the-iso.md) | The ISO carries the drivers; what does not fit installs at the first boot with a network | proposed (2026-12-04, Saman: option B); ADR 0042 H2c |
 | [0046](0046-every-boot-looks-again.md) | Every boot looks at the hardware again, and doctor says how the devices work | proposed (2026-12-04); ADR 0042 H3 |
+| [0047](0047-brand-hardware-rows.md) | Brand hardware: what the table adds for makers' machines, and what it refuses | proposed (2026-12-05); ADR 0042 H4 |

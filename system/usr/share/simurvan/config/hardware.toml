@@ -90,6 +90,8 @@ reason = "Intel laptops: thermald follows the firmware's thermal tables (DPTF) s
 source = [
     "https://github.com/intel/thermal_daemon (README: Sandy Bridge and newer)",
     "https://wiki.archlinux.org/title/CPU_frequency_scaling#thermald",
+    "thermald v2.5.13 src/thd_platform_intel.cpp: intel_id_table lists Nova Lake S and U/P/H/HX (base family 15, extended family 3: cpu family 18, models 0x01 and 0x03), adaptive mode",
+    "linux arch/x86/include/asm/intel-family.h: INTEL_NOVALAKE IFM(18, 0x01), INTEL_NOVALAKE_L IFM(18, 0x03), Razor Lake IFM(18, ...); family 19 is Xeon (Diamond Rapids)",
 ]
 packages = ["thermald"]
 services = ["thermald.service"]
@@ -101,6 +103,19 @@ vendor = "GenuineIntel"
 family = 6
 # Sandy Bridge is model 42 (0x2a); thermald supports it and later.
 min_model = 42
+without_flags = ["hypervisor"]
+# Intel's client CPUs after family 6 (ADR 0047): Nova Lake (and Razor Lake
+# after it) are family 18 in /proc/cpuinfo, so the block above misses them.
+# Every model of the family: thermald 2.5.13 knows Nova Lake's, its unit
+# runs in adaptive mode (--adaptive, which those models need), and on a
+# model it does not know yet it exits with status 2, which its unit counts
+# as success (SuccessExitStatus=2): never a failed unit.
+[[row.when]]
+arch = ["x86_64"]
+battery = true
+[row.when.cpu]
+vendor = "GenuineIntel"
+family = 18
 without_flags = ["hypervisor"]
 
 # --------------------------------------------------------- Intel graphics
@@ -362,13 +377,25 @@ class = 0x03
 [[row]]
 id = "nvidia-turing-and-newer"
 group = "nvidia-driver"
-reason = "an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm"
+reason = "an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm; video decoding through VA-API on NVDEC (libva-nvidia-driver)"
 source = [
     "https://github.com/NVIDIA/open-gpu-kernel-modules (README 620.85.02: supported ids 0x1e02-0x31c3)",
     "https://wiki.archlinux.org/title/NVIDIA",
     "Arch nvidia-open 620.73.04-2 on snapshot 2026/11/29",
+    "https://github.com/elFarto/nvidia-vaapi-driver (README v0.0.18: NVIDIA driver 470 or 500+, nvidia-drm.modeset=1); Arch libva-nvidia-driver 0.0.18-1 on snapshot 2026/11/29",
+    "Arch nvidia-utils 620.73.04-1 nvidia-utils.install: with 595+ open modules the suspend services are unnecessary (kernel suspend notifiers)",
 ]
-packages = ["nvidia-open", "nvidia-utils"]
+# libva-nvidia-driver (ADR 0047): VA-API on NVDEC, so programs that decode
+# video through VA-API use the GPU; libva picks it by itself on a GPU bound
+# to nvidia-drm (libva 2.24 va_drm_utils.c maps nvidia-drm to "nvidia"), and
+# its direct backend needs the modeset argument below.
+#
+# No suspend services here, on purpose: from the 595 driver on, NVIDIA's
+# open modules keep video memory across suspend through the kernel's
+# suspend notifiers, and Arch's nvidia-utils disables nvidia-suspend,
+# -hibernate and -resume on upgrade as no longer needed (nvidia-utils.install,
+# 620.73.04-1). The 580 row below, NVIDIA's own modules, needs them.
+packages = ["libva-nvidia-driver", "nvidia-open", "nvidia-utils"]
 # Arch's nvidia-utils turns modeset on by its own patch (since
 # 560.35.03-5), and NVIDIA turns fbdev on with modeset since 570. Written
 # out so Simurvan's boot does not hang on a packager's patch (Simurvan's
@@ -384,13 +411,23 @@ ranges = [[0x1e00, 0xffff]]
 [[row]]
 id = "nvidia-maxwell-pascal-volta"
 group = "nvidia-driver"
-reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; not in Arch's repositories, so Simurvan builds it for [simurvan-nonfree]: nvidia-580xx (NVIDIA's kernel modules, built for the snapshot's linux, no DKMS) and nvidia-580xx-utils (its user space)"
+reason = "an NVIDIA Maxwell, Pascal or Volta GPU: the 580 legacy branch of NVIDIA's driver, the last that supports it; not in Arch's repositories, so Simurvan builds it for [simurvan-nonfree]: nvidia-580xx (NVIDIA's kernel modules, built for the snapshot's linux, no DKMS) and nvidia-580xx-utils (its user space); its suspend, hibernate and resume services; video decoding through VA-API on NVDEC (libva-nvidia-driver)"
 source = [
     "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/supportedchips.html",
+    "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/powermanagement.html (nvidia-suspend, nvidia-hibernate, nvidia-resume with NVreg_PreserveVideoMemoryAllocations=1)",
+    "https://github.com/elFarto/nvidia-vaapi-driver (README v0.0.18: NVIDIA driver 470 or 500+, nvidia-drm.modeset=1); Arch libva-nvidia-driver 0.0.18-1 on snapshot 2026/11/29",
     "packaging/nvidia-580xx and packaging/nvidia-580xx-utils (580.196.07, from NVIDIA's .run; after Arch's nvidia 580.119.02-2 and the AUR's nvidia-580xx-utils 580.196.07-1)",
 ]
 nonfree = ["nvidia-580xx", "nvidia-580xx-utils"]
+# Video decoding through VA-API on NVDEC, as on the open row (ADR 0047).
+packages = ["libva-nvidia-driver"]
 cmdline = ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
+# NVIDIA's own (not open) modules keep video memory across suspend only
+# with these three services (NVreg_PreserveVideoMemoryAllocations=1 is set
+# by nvidia-580xx-utils): without them a Wayland session comes back from
+# sleep broken. Its install script enables them too; the row makes it a
+# fact of the plan, applied and re-applied with the row (ADR 0047).
+services = ["nvidia-hibernate.service", "nvidia-resume.service", "nvidia-suspend.service"]
 note = "NVIDIA's 580 legacy driver is not free software: it comes from Simurvan's [simurvan-nonfree] repository (ADR 0043), built for the exact linux of the install, read by an install that downloads its packages; NVIDIA's modules are not signed, so Secure Boot stays off. Where it cannot come (an install from the system image, no network, no build for this linux yet), the GPU runs on nouveau and the install says why"
 [[row.when]]
 arch = ["x86_64"]
@@ -810,6 +847,29 @@ product_family = "*TUF*"
 [row.when.usb]
 vendor = 0x0b05
 products = [0x1866, 0x19b6]
+
+# Dell laptops: Dell's own tools for what its firmware keeps in its SMBIOS
+# tokens (ADR 0047). The other makers' laptops get nothing of the kind: the
+# kernel's own platform drivers (thinkpad_acpi, ideapad-laptop, lenovo-wmi,
+# hp-wmi, ...) give their battery charge limits and their power profiles
+# (platform_profile, which power-profiles-daemon in the base set uses), and
+# Arch has no vendor package for them (searched on the snapshot: no
+# thinkfan, tp_smapi, Lenovo or HP tool; supergfxctl is not in Arch).
+
+[[row]]
+id = "dell"
+reason = "a Dell laptop: libsmbios, Dell's tools for the settings its firmware keeps (smbios-battery-ctl: the battery's charge mode and limits; smbios-thermal-ctl: the thermal mode; smbios-keyboard-ctl: the keyboard light), Python tools with their bindings, Python being in the base set"
+source = [
+    "https://github.com/dell/libsmbios",
+    "Arch libsmbios 2.4.3-9 on snapshot 2026/11/29: usr/bin/smbios-battery-ctl, smbios-thermal-ctl, smbios-keyboard-ctl; python3.14 site-packages/libsmbios_c; depends glibc, optdepends python (tools)",
+]
+packages = ["libsmbios"]
+note = "Dell's firmware settings: `sudo smbios-battery-ctl --get-charging-cfg` (and --set-charging-mode), `sudo smbios-thermal-ctl -g` (and --set-thermal-mode)"
+[[row.when]]
+arch = ["x86_64"]
+battery = true
+[row.when.dmi]
+sys_vendor = "Dell Inc."
 
 [[row]]
 id = "microsoft-surface"

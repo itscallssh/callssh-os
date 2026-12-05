@@ -896,7 +896,7 @@ stage1() {
     # pattern names every package the hardware table can give (ADR 0044:
     # a unit test, hardware_install.rs, holds it to the table).
     jq -e '.format == 4 and .source == "image"
-        and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode|thermald|vpl-gpu|libcamera|iio-sensor|bolt|linux-firmware|framework|asusctl"))] | length) == 0
+        and ([.plan.packages[] | select(test("nvidia|vulkan|intel-media|libva|ucode|thermald|vpl-gpu|libcamera|iio-sensor|bolt|linux-firmware|framework|asusctl|libsmbios"))] | length) == 0
         and (.plan.nonfree | length) == 0 and (.nonfree | length) == 0 and .nonfree_repo == null
         and (.added | length) == 0 and (.cmdline | length) == 0
         and (.cached | length) == 0 and (.later | length) == 0

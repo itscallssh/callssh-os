@@ -208,6 +208,20 @@ rm -f "$W/state" "$W/notify.log"
 L 1000
 check "notice: Marvell Wi-Fi" N
 check "... says to use a cable or a phone over USB" bash -c "grep -q 'Marvell card' '$W/notify.log' && grep -q 'USB tethering' '$W/notify.log'"
+# NVIDIA's VA-API driver (ADR 0047) is the NVIDIA driver to a person, never
+# its package name beside it.
+cat >"$W/record.json" <<'EOF'
+{"format":4,"rows":[{"row":"nvidia-turing-and-newer","status":"pending","later":true,"packages":["libva-nvidia-driver","nvidia-open","nvidia-utils"],"nonfree":[]}]}
+EOF
+rm -f "$W/state" "$W/notify.log"
+L 1000
+check "notice: NVIDIA with its VA-API driver" N
+check "... one driver in words, no package name" bash -c "grep -q 'the NVIDIA graphics driver' '$W/notify.log' && ! grep -q 'libva-nvidia-driver' '$W/notify.log'"
+cat >"$W/record.json" <<'EOF'
+{"format":4,"rows":[{"row":"marvell-wifi","status":"pending","later":true,"packages":["linux-firmware-marvell"],"nonfree":[]}]}
+EOF
+rm -f "$W/state" "$W/notify.log"
+L 1000
 net eth0; L 2000; rm -f "$W/notify.log"
 check "notice: failed, when it tries again" N
 check "... says it tries again" grep -q 'Drivers will try again' "$W/notify.log"

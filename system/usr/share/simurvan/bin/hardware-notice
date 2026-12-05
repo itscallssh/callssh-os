@@ -41,7 +41,8 @@ words() {
     local p out=() nvidia=0 wifi=0 rest=()
     for p in "$@"; do
         case $p in
-            nvidia-*) nvidia=1 ;;
+            # NVIDIA's VA-API driver is part of its driver to a person (ADR 0047).
+            nvidia-* | libva-nvidia-driver) nvidia=1 ;;
             linux-firmware-marvell) wifi=1 ;;
             *) rest+=("$p") ;;
         esac

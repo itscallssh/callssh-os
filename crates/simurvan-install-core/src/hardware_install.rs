@@ -799,6 +799,7 @@ mod tests {
             [
                 "intel-media-driver",
                 "intel-ucode",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
@@ -811,6 +812,7 @@ mod tests {
             strs(&d.added),
             [
                 "intel-media-driver",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
@@ -819,7 +821,7 @@ mod tests {
             ]
         );
         let list = pacstrap_list(&base(), &d);
-        assert_eq!(list.len(), base().len() + 6);
+        assert_eq!(list.len(), base().len() + 7);
         assert_eq!(
             &list[..base().len()],
             &base()[..],
@@ -838,7 +840,7 @@ mod tests {
                 "intel-microcode: intel-ucode (Intel's CPU microcode updates, loaded by the boot loader before the kernel)",
                 "intel-thermald: thermald; service thermald.service (Intel laptops: thermald follows the firmware's thermal tables (DPTF) so the CPU is cooled by the firmware's rules instead of hitting its hard limit and throttling)",
                 "intel-gpu-gen8-to-gen11: intel-media-driver, vulkan-intel (an Intel GPU from Gen8 (Broadwell) to Gen11 (Ice Lake, Jasper Lake): Vulkan through Mesa (vulkan-intel), video decoding through intel-media-driver; Intel's VPL runtime starts at Gen12)",
-                "nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 (an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm)",
+                "nvidia-turing-and-newer: libva-nvidia-driver, nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 (an NVIDIA GPU from Turing on (device id 0x1e00 and up): NVIDIA's open kernel modules (nvidia-open, built for Arch's linux) and its user space (nvidia-utils); kernel modesetting and the framebuffer console through nvidia_drm; video decoding through VA-API on NVDEC (libva-nvidia-driver))",
                 "nvidia-hybrid: nvidia-prime (an NVIDIA GPU beside an Intel or AMD one: the desktop stays on the integrated GPU, and prime-run starts a program on the NVIDIA GPU)",
             ]
         );
@@ -854,21 +856,34 @@ mod tests {
                 ("nvidia-maxwell-pascal-volta", "applied")
             ]
         );
-        assert_eq!(strs(&d.packages), ["amd-ucode"]);
+        assert_eq!(strs(&d.packages), ["amd-ucode", "libva-nvidia-driver"]);
         assert_eq!(strs(&d.nonfree), ["nvidia-580xx", "nvidia-580xx-utils"]);
-        // amd-ucode is in the base set; the driver joins the transaction.
-        assert_eq!(strs(&d.added), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        // amd-ucode is in the base set; the driver joins the transaction,
+        // its Arch package (VA-API, ADR 0047) first.
+        assert_eq!(
+            strs(&d.added),
+            ["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]
+        );
         let list = pacstrap_list(&base(), &d);
         assert_eq!(
             &list[base().len()..],
-            ["nvidia-580xx", "nvidia-580xx-utils"]
+            ["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]
         );
         assert_eq!(
             strs(&d.cmdline),
             ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]
         );
+        // NVIDIA's own modules: its suspend services (ADR 0047).
+        assert_eq!(
+            strs(&d.services),
+            [
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend.service"
+            ]
+        );
         assert!(d.summary()[1].starts_with(
-            "nvidia-maxwell-pascal-volta: nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 ("
+            "nvidia-maxwell-pascal-volta: libva-nvidia-driver; nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1; service nvidia-hibernate.service nvidia-resume.service nvidia-suspend.service ("
         ), "{:?}", d.summary());
         assert!(d.nonfree_repo.is_none(), "set by the install, once read");
     }
@@ -894,8 +909,8 @@ mod tests {
             "nvidia-maxwell-pascal-volta: pending until the first boot with a network, no build for this install's linux"
         ));
         assert!(d.summary()[1].ends_with(
-            "(nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)"
-        ));
+            "(libva-nvidia-driver; nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1; service nvidia-hibernate.service nvidia-resume.service nvidia-suspend.service installs then, on its own)"
+        ), "{:?}", d.summary());
     }
 
     #[test]
@@ -924,10 +939,12 @@ mod tests {
             !arch_asked.iter().flatten().any(|p| p.starts_with("nvidia")),
             "{arch_asked:?}"
         );
+        // The row's Arch package the base set lacks (VA-API, ADR 0047) is
+        // resolved with its nonfree ones, in the one check.
         assert_eq!(
             nf_asked,
             [(
-                Vec::<String>::new(),
+                vec!["libva-nvidia-driver".to_owned()],
                 vec!["nvidia-580xx".to_owned(), "nvidia-580xx-utils".to_owned()]
             )]
         );
@@ -946,7 +963,10 @@ mod tests {
         assert_eq!(p.rows[1].status, "pending");
         // ADR 0045: the first boot with a network brings it.
         assert!(p.rows[1].later);
-        assert_eq!(strs(&p.later), ["nvidia-580xx", "nvidia-580xx-utils"]);
+        assert_eq!(
+            strs(&p.later),
+            ["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]
+        );
         assert_eq!(
             p.rows[1].why.as_deref(),
             Some(
@@ -1027,6 +1047,7 @@ vendor = 0x046d
         let mut d = pacstrap("desktop-nvidia-pascal.txt");
         let mut installed: BTreeSet<String> = base().into_iter().collect();
         installed.insert("nvidia-580xx-utils".into());
+        installed.insert("libva-nvidia-driver".into());
         d.verify(&installed, &base());
         assert_eq!(d.rows[1].status, "pending");
         assert_eq!(
@@ -1034,8 +1055,13 @@ vendor = 0x046d
             Some("nvidia-580xx not installed on the new system")
         );
         assert!(d.rows[1].later);
-        assert_eq!(strs(&d.later), ["nvidia-580xx", "nvidia-580xx-utils"]);
-        assert!(d.nonfree.is_empty() && d.cmdline.is_empty());
+        assert_eq!(
+            strs(&d.later),
+            ["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]
+        );
+        // The row is demoted whole: none of its services for a driver that
+        // is not there (ADR 0047).
+        assert!(d.nonfree.is_empty() && d.cmdline.is_empty() && d.services.is_empty());
     }
 
     #[test]
@@ -1108,7 +1134,7 @@ vendor = 0x046d
         assert_eq!(
             d.rows[3].why.as_deref(),
             Some(
-                "nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing; the GPU stays on the kernel's nouveau driver"
+                "libva-nvidia-driver, nvidia-open, nvidia-utils not in the system image on this medium, and an install from the image downloads nothing; the GPU stays on the kernel's nouveau driver"
             )
         );
         // Each waiting row is left for the first boot (ADR 0045).
@@ -1184,7 +1210,7 @@ vendor = 0x046d
         assert_eq!(
             d.rows[3].why.as_deref(),
             Some(
-                "nvidia-open, nvidia-utils not in this medium's driver cache (it lacks nvidia-open, nvidia-utils); the GPU stays on the kernel's nouveau driver"
+                "libva-nvidia-driver, nvidia-open, nvidia-utils not in this medium's driver cache (it lacks libva-nvidia-driver, nvidia-open, nvidia-utils); the GPU stays on the kernel's nouveau driver"
             )
         );
         // nvidia-prime needs nvidia-utils, so the cache leaves it out too
@@ -1198,14 +1224,19 @@ vendor = 0x046d
         );
         assert_eq!(
             strs(&d.later),
-            ["nvidia-open", "nvidia-prime", "nvidia-utils"]
+            [
+                "libva-nvidia-driver",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils"
+            ]
         );
         assert_eq!(d.cmdline, Vec::<String>::new());
         assert_eq!(strs(&d.services), ["thermald.service"]);
         assert!(
             d.summary().iter().any(|l| l.starts_with(
-                "nvidia-turing-and-newer: pending until the first boot with a network, nvidia-open, nvidia-utils not in this medium's driver cache"
-            ) && l.ends_with("(nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)")),
+                "nvidia-turing-and-newer: pending until the first boot with a network, libva-nvidia-driver, nvidia-open, nvidia-utils not in this medium's driver cache"
+            ) && l.ends_with("(libva-nvidia-driver, nvidia-open, nvidia-utils; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)")),
             "{:?}",
             d.summary()
         );
@@ -1263,6 +1294,7 @@ vendor = 0x046d
             [
                 "intel-media-driver",
                 "intel-ucode",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
@@ -1571,7 +1603,8 @@ vendor = 0x046d
         assert_eq!(v["rows"][3]["status"], "applied");
         assert_eq!(v["rows"][3]["because"][0], "pci 0000:01:00.0 [10de:1f91]");
         assert!(v["rows"][3].get("why").is_none());
-        assert_eq!(v["added"][1], "nvidia-open");
+        assert_eq!(v["added"][1], "libva-nvidia-driver");
+        assert_eq!(v["added"][2], "nvidia-open");
         assert_eq!(v["enabled"][0], "thermald.service");
         assert_eq!(
             v["kernel_cmdline"],

@@ -5,6 +5,13 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (ADR 0047, ADR 0042 H4)
+- NVIDIA GPUs decode video through VA-API: `libva-nvidia-driver` on both NVIDIA rows (Turing and newer; Maxwell, Pascal and Volta), installed with the driver and waiting with it (left out of the driver cache, where it could never be used beside NVIDIA's left-out driver). `hardware-notice` and `simurvan doctor` call it part of "the NVIDIA graphics driver".
+- NVIDIA's suspend, hibernate and resume services are a fact of the 580 row (NVIDIA's own modules need them); the open row gives none, since NVIDIA's 595+ open modules keep video memory across suspend themselves and Arch disables those services for them.
+- Intel CPUs of family 18 (Nova Lake, Razor Lake) get `thermald` on laptops, like family 6; family 19 (Xeon) does not.
+- Dell laptops get `libsmbios` (`smbios-battery-ctl`, `smbios-thermal-ctl`, `smbios-keyboard-ctl`).
+- ADR 0047 records why Lenovo's and HP's laptops get no row (the kernel's platform drivers, no package in Arch), why Surface touch and Apple T2 stay notes (both need a kernel Simurvan does not build), and that Broadcom Wi-Fi is its own step. Tests: a recorded Nova Lake laptop, CPU family and model cases, Dell's row and its negatives, NVIDIA's services and VA-API per row.
+
 ### Added (tests only, ADR 0037, ADR 0040)
 - The ISO E2E keeps the journal of every boot of the installed system (`tests/e2e/journal-lib.sh`): journald synced to the `@log` disk every 5 s while the test runs; before each boot ends, its waiting jobs, failed units, the boot screen's and login's unit times and its journal (`journal-<chain>-stage<n>.log`); after the VMs stop, each chain's whole persistent journal, shutdowns and boots cut short included, read by the guest's own journalctl (`journal-<chain>.log`). Each layer is mounted through a `qemu-nbd --snapshot` so a layer left with a btrfs log to replay still mounts (a read-only device refuses the replay).
 - Every boot of the ISO E2E checks that the boot screen let go within 5 s (`plymouth-quit.service` succeeded, by systemd's unit times; the test can start before the quit does, so a quit not started yet is waited for, up to 30 s, never read as a failure). Measured 76 to 168 ms on all 13 boots, `console=ttyS0` or not: the "never finished" line of PR #124's boot 12 was the serial console going quiet when Plymouth quits (it sends systemd SIGRTMIN+21), not a 20 s time-out.

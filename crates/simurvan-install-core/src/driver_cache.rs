@@ -480,6 +480,7 @@ mod tests {
                 "nvidia-open",
                 "nvidia-utils",
                 "nvidia-prime",
+                "libva-nvidia-driver",
                 "linux-firmware-marvell"
             ]
         );

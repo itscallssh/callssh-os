@@ -103,13 +103,18 @@ starts from the proof.
    to the desktop, against a stand-in QEMU monitor) and
    `tests/pixel_checks_test.sh` (the new kinds on real screens).
 
-## Measured (to fill in)
+## Measured
 
-The first ISO E2E run with this decision, install and dual-boot jobs,
-boot 1: the frames not held in each span, by kind and time, and the hops
-the guest said. Expected while no hop is built: `night` frames between
-the boot screen and the login screen and between the password and the
-desktop, a `MEASURE` line, every job green.
+ISO E2E run 47506580623 (branch `e2e/iso-47506580623`), install job, boot
+1, `check_handoff.py --held` on its `handoff.tsv`: the guest said
+`retain=no closefb=no vt_graphics=no same_vt=yes adopt=no leave=no`, so
+`MEASURE`. Boot screen 3.85 to 8.41 s, `night` x19 8.55 to 10.86 s, the
+login screen 11.27 s (widest gap 0.17 s); password typed 41.19 s, `black`
+x1 41.61 s, `night` x9 41.78 to 43.24 s, the desktop 43.37 s
+(`E2E-DESKTOP-SHOWN` 45.14 s; 41 screens, widest gap 0.43 s). As
+expected, but for the one black frame after the password (the greeter's
+Hyprland exiting; ADR 0049). The dual-boot job keeps no branch of its
+own: its frames are not measured here yet.
 
 ## Consequences
 

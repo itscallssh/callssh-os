@@ -143,3 +143,39 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "::error::the PKGS_TOKEN secret is missing"; exit 1; }
           . packaging/repo.conf
           KEY_FPR=$REPO_KEY_FPR bash packaging/publish-github.sh "testing$NONFREE_SUFFIX" out/*.pkg.tar.zst
+
+  audit:
+    name: Audit what testing and testing-nonfree serve
+    # Release step R1: what the two publishers left, read back from where
+    # installs read it and held to this commit (packaging/repo-audit.sh):
+    # every database and package signed by REPO_KEY_FPR and the file its
+    # database names; [simurvan] free and at its recipes' versions;
+    # [simurvan-nonfree] the whole set for the snapshot's linux, its modules
+    # under that kernel; and every x86_64 row of the hardware table (each
+    # GPU generation's path) installable from the snapshot and the
+    # published repositories. After both jobs, whatever they did (the daily
+    # run too, when publish does not run): a publisher that failed, or a
+    # snapshot move whose modules are not built yet, is red here.
+    needs: [publish, nonfree]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:latest
+    steps:
+      - run: pacman -Sy --noconfirm --needed git
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0   # simurvan's version names a commit of this history
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # pacman reads the snapshot, as installs do (ADR 0012).
+      - run: bash packaging/use-snapshot.sh
+      - run: bash packaging/pacman-fetch.sh --needed curl gnupg python zstd libarchive && pacman -S --noconfirm --needed curl gnupg python zstd libarchive
+      - name: "[simurvan] (testing)"
+        run: bash packaging/repo-audit.sh channel testing
+      - name: "[simurvan-nonfree] (testing-nonfree)"
+        if: ${{ !cancelled() }}
+        run: bash packaging/repo-audit.sh channel testing-nonfree
+      - name: Every row of the hardware table, from the snapshot and testing-nonfree
+        if: ${{ !cancelled() }}
+        run: bash packaging/repo-audit.sh table testing

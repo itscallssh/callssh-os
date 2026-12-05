@@ -335,18 +335,18 @@ table() {
         sed -i "s|^Server = $REPO_URL/|Server = $AUDIT_REPO_URL/|" "$conf"
     fi
     install -d -- "$db" "$work/pkgs"
-    pacman --config "$conf" --dbpath "$db" -Sy >"$work/sy.log" 2>&1 ||
+    pacman --config "$conf" --dbpath "$db" --disable-sandbox -Sy >"$work/sy.log" 2>&1 ||
         die "pacman -Sy with [$NONFREE_NAME]: $(tail -n3 "$work/sy.log" | tr '\n' ' ')"
     local list n v f deps
     while IFS=$'\t' read -r id pk nf; do
         # shellcheck disable=SC2086  # word lists
-        if ! list=$(pacman --config "$conf" --dbpath "$db" -Sp --print-format '%n %v %f' -- $pk $nf 2>"$work/err"); then
+        if ! list=$(pacman --config "$conf" --dbpath "$db" --disable-sandbox -Sp --print-format '%n %v %f' -- $pk $nf 2>"$work/err"); then
             bad "row $id: pacman cannot resolve $(xargs <<<"$pk $nf"): $(tr '\n' ' ' <"$work/err")"
             continue
         fi
         ok "row $id: $(xargs <<<"$pk $nf") resolve, $(grep -c . <<<"$list") packages with their dependencies"
         for n in $nf; do
-            if [[ $(pacman --config "$conf" --dbpath "$db" -Sp --print-format '%r' -- "$n" 2>/dev/null) == "$NONFREE_NAME" ]]; then
+            if [[ $(pacman --config "$conf" --dbpath "$db" --disable-sandbox -Sp --print-format '%r' -- "$n" 2>/dev/null) == "$NONFREE_NAME" ]]; then
                 ok "row $id: $n comes from [$NONFREE_NAME]"
             else
                 bad "row $id: $n does not come from [$NONFREE_NAME]"
@@ -355,10 +355,10 @@ table() {
         # Kernel modules for the snapshot's linux: every package of the
         # row that depends on linux.
         for n in $pk $nf; do
-            deps=$(pacman --config "$conf" --dbpath "$db" -Si -- "$n" 2>/dev/null | awk -F' *: *' '/^Depends On/ { print $2 }')
+            deps=$(pacman --config "$conf" --dbpath "$db" --disable-sandbox -Si -- "$n" 2>/dev/null | awk -F' *: *' '/^Depends On/ { print $2 }')
             grep -qE '(^| )linux([<>=]|$| )' <<<"$deps" || continue
             read -r _ v f < <(grep "^$n " <<<"$list") || true
-            if ! pacman --config "$conf" --dbpath "$db" --cachedir "$work/pkgs" -Sw --noconfirm -- "$n" >"$work/sw.log" 2>&1; then
+            if ! pacman --config "$conf" --dbpath "$db" --disable-sandbox --cachedir "$work/pkgs" -Sw --noconfirm -- "$n" >"$work/sw.log" 2>&1; then
                 bad "row $id: cannot download $n: $(tail -n2 "$work/sw.log" | tr '\n' ' ')"
                 continue
             fi

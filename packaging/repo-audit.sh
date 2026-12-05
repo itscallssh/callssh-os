@@ -324,7 +324,10 @@ table() {
     # A fresh Arch container has no keyring of its own yet: make one (its
     # master key is what signs the local trust), and show why when it fails.
     local pk_log=$work/pacman-key.log
-    [[ -s ${AUDIT_GPGDIR:-/etc/pacman.d/gnupg}/trustdb.gpg ]] || pacman-key --init >"$pk_log" 2>&1 \
+    # (A container's keyring dir can hold a trustdb.gpg and still no secret
+    # key: lsign-key then fails with "no secret key available to sign with".)
+    gpg --homedir "${AUDIT_GPGDIR:-/etc/pacman.d/gnupg}" --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:' \
+        || pacman-key --init >"$pk_log" 2>&1 \
         || { cat "$pk_log" >&2; die "pacman-key cannot make this machine's keyring"; }
     pacman-key --add "$KEYRING" >"$pk_log" 2>&1 || { cat "$pk_log" >&2; die "pacman-key cannot add $KEYRING"; }
     pacman-key --lsign-key "$KEY_FPR" >"$pk_log" 2>&1 || { cat "$pk_log" >&2; die "pacman-key cannot trust $KEY_FPR"; }

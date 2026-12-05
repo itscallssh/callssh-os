@@ -74,6 +74,12 @@ EFI_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 # A hardware row's settings through the later path (boots 12 and 13).
 # shellcheck source=e2e/hw-settings-guest.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/hw-settings-guest.sh"
+# Each boot keeps its own journal (journal-lib.sh): synced to the @log disk
+# every 5 s while this runs, and recorded with systemd's jobs and failed
+# units in $STATE/journal/<chain>-stage<n>.log before the boot ends.
+# shellcheck source=e2e/journal-lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/journal-lib.sh"
+e2e_journal_keep 5
 
 # Also on the VM's screen (tty1), where the runner takes screenshots.
 say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
@@ -242,11 +248,13 @@ finish() {
         say "E2E-RESULT FAIL ($(sort -u "$STATE/failed" | tr '\n' ' '))"
     fi
     echo finished >"$STATE/finished"
+    e2e_boot_record "$STATE/journal" "${JOURNAL_NAME:-unknown}"
     sync
     systemctl poweroff
 }
 next_boot() { # end this boot's stage; the runner boots the next one
     echo "$1" >"$STATE/stage"
+    e2e_boot_record "$STATE/journal" "${JOURNAL_NAME:-unknown}"
     sync
     say "E2E-STAGE-DONE $(($1 - 1))"
     systemctl poweroff
@@ -1068,6 +1076,7 @@ stage2() {
     [[ -e /boot/simurvan/armed && $(efivar LoaderEntryDefault) == simurvan-previous-* && -z $(efivar LoaderEntryOneShot) ]] &&
         pass "J the previous kernel's slot is the default while pacman runs" || fail "J slot armed" "$(efivar LoaderEntryDefault) $(efivar LoaderEntryOneShot)"
     esp_state "J, page cache, just before the power cut"
+    e2e_boot_record "$STATE/journal" "${JOURNAL_NAME:-unknown}"
     sync "$STATE/log"
     say "E2E-STAGE-DONE 2"
     # Let the serial line drain first: the runner waits for that marker,
@@ -1477,6 +1486,15 @@ if [[ $(cat "$STATE/chain") != "$chain" ]]; then
     finish
 fi
 stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
+# This boot's record (e2e_boot_record): the runner copies it as
+# journal-<chain>-stage<n>.log. Stage n is the runner's boot n but for the
+# kernel chain's first boot (stage 1, its boot 8) and the canary's stage 6
+# (boot 7: boot 6 panics before any script runs).
+JOURNAL_NAME=$chain-stage$stage
+# Every boot: the boot screen let go at once (greetd waits for it; a hung
+# quit would hold the login screen back up to Plymouth's 20 s). Measured
+# 76 to 168 ms on all 13 boots of run 47446034111, console=ttyS0 or not.
+if v=$(e2e_boot_screen_quit 5000); then pass "the boot screen let go: $v"; else fail "boot screen quit" "$v"; fi
 if [[ $chain == kernel ]]; then
     case $stage in
         1) kernel_setup ;;

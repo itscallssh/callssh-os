@@ -82,6 +82,8 @@ install -m644 "$HERE/hw-settings-guest.sh" "$WORK/www/guest/hw-settings-guest.sh
 install -m644 "$HERE/journal-lib.sh" "$WORK/www/guest/journal-lib.sh"
 # The hops of the boot screen's frame handed on (iso-guest.sh, ADR 0041).
 install -m644 "$HERE/handoff-lib.sh" "$WORK/www/guest/handoff-lib.sh"
+# The NVIDIA paths as the installed system would take them (iso-guest.sh, R1).
+install -m644 "$HERE/nonfree-lib.sh" "$WORK/www/guest/nonfree-lib.sh"
 install -m644 "$HERE/iso-e2e.service" "$WORK/www/guest/iso-e2e.service"
 # The app that asks the portal for a file chooser (iso-guest.sh, boot 1).
 install -m755 "$HERE/portal_chooser.py" "$WORK/www/guest/portal_chooser.py"

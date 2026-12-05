@@ -58,13 +58,14 @@ Never run the guest scripts on a real machine.
 ## `iso-x86_64.sh`: the real install (x86_64, UEFI)
 
 Builds nothing itself: give it an ISO from `iso/build.sh`. The ISO boots in
-QEMU with OVMF and installs itself unattended (`simurvan-install --answers`,
+QEMU with OVMF (its live system first says what the medium's driver cache
+carries, `simurvan-installer --driver-cache`) and installs itself unattended (`simurvan-install --answers`,
 started through archiso's `script=` parameter); the installed system then
 boots from its own disk with systemd-boot, four times (`iso-guest.sh`):
 
 | boot | What is proven |
 |---|---|
-| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start, and both are Simurvan's own builds (Quickshell for this Qt, ADR 0015; Hyprland with the vmwgfx handle release, whole by `pacman -Qkk` and the binary the desktop runs, ADR 0038); `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; `simurvan-keyring` installed, its key trusted by pacman, `[simurvan]` first in pacman.conf with signatures required; a real update from the Arch mirrors that syncs the published signed `[simurvan]` database and keeps the simurvan under test; a good canary update kept; one that deletes the initramfs undone; rollback |
+| 1 | installed in under 15 minutes; `@`/`@snapshots`; systemd-boot; doctor has no failures; recovery service and snapper filter; Hyprland and qs start, and both are Simurvan's own builds (Quickshell for this Qt, ADR 0015; Hyprland with the vmwgfx handle release, whole by `pacman -Qkk` and the binary the desktop runs, ADR 0038); `installer/install.sh --dry-run` as the user passes every preflight check, lists every step and changes nothing; `simurvan-keyring` installed, its key trusted by pacman, `[simurvan]` first in pacman.conf with signatures required; a real update from the Arch mirrors that syncs the published signed `[simurvan]` database and keeps the simurvan under test; the NVIDIA paths it cannot fire, from the published repositories without changing the system (`nonfree-lib.sh`, R1): `[simurvan-nonfree]` synced with signatures required and offering both packages, the Maxwell, Pascal, Volta row resolved onto the system with the driver from `[simurvan-nonfree]` (or said to wait when its modules are for another linux), the Turing-and-newer row resolved from the snapshot; a good canary update kept; one that deletes the initramfs undone; rollback |
 | 2 | the rolled-back system; then a power cut (sysrq b) while pacman is half way through an update that deleted the initramfs, with the fallback entry armed |
 | 3 | the machine came up from the fallback entry (`simurvan-fallback-<hash>.conf`); the update was undone, the normal entry is the default again |
 | 4 | the normal entry boots, with the restored initramfs |

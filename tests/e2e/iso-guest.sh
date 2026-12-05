@@ -84,6 +84,10 @@ e2e_journal_keep 5
 # screen's frame handed on, and when the desktop is on the screen.
 # shellcheck source=e2e/handoff-lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/handoff-lib.sh"
+# The NVIDIA paths as this system would take them (R1, ADR 0043):
+# nonfree-lib.sh, after the real update.
+# shellcheck source=e2e/nonfree-lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/nonfree-lib.sh"
 
 # Also on the VM's screen (tty1), where the runner takes screenshots;
 # never while boot 1's handoff is watched (E2E_TTY1=0, below): text this
@@ -1006,6 +1010,7 @@ stage1() {
         pass "state: the update brought the older machine forward, inside its snapshot pair" ||
         fail "state converged" "$o $(grep cmdline /boot/limine/limine.conf | head -n2)"
     repo_synced
+    nonfree_paths /root/e2e/repo.conf /usr/share/simurvan/bin/pacman-repo /usr/share/simurvan/config/hardware.toml
     [[ $(pacman -Q simurvan 2>/dev/null) == "$tested" ]] && pass "the simurvan under test is still installed ($tested)" ||
         fail "simurvan under test replaced" "$tested -> $(pacman -Q simurvan 2>&1)"
     [[ ! -e /boot/simurvan/armed ]] && { [[ -z $(efivar LoaderEntryDefault) ]] || [[ -e /boot/simurvan/trial && $(efivar LoaderEntryOneShot) == simurvan-trial ]]; } &&

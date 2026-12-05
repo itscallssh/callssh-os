@@ -291,10 +291,10 @@ case $op in
          rm -rf "$t" ;;
 esac
 S
-printf '#!/bin/sh\nexit 0\n' >"$W/bin/pacman-key"
+printf '#!/bin/sh\necho "$*" >>"$FAKE/keycalls"\nexit 0\n' >"$W/bin/pacman-key"
 chmod +x "$W/bin/pacman" "$W/bin/pacman-key"
 printf '[options]\nArchitecture = x86_64\n\n[core]\nServer = file:///none\n' >"$W/pacman.conf"
-TA() { FAKE="$W" AUDIT_PACMAN_CONF="$W/pacman.conf" SIMURVAN_MACHINE=x86_64 A table testing; }
+TA() { FAKE="$W" AUDIT_GPGDIR="$W/nogpg" AUDIT_PACMAN_CONF="$W/pacman.conf" SIMURVAN_MACHINE=x86_64 A table testing; }
 rows=$(python3 - "$ROOT/system/usr/share/simurvan/config/hardware.toml" <<'PY'
 import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
@@ -312,6 +312,7 @@ check "table: every x86_64 row that installs anything resolves" bash -c "grep -q
 check "table: the Turing-and-newer path, nvidia-open's modules for the snapshot's kernel" grep -q "row nvidia-turing-and-newer: nvidia-open 620.73.04-2 carries its modules for $REL" "$W/out"
 check "table: the Maxwell, Pascal, Volta path, from [simurvan-nonfree], its modules for the snapshot's kernel" bash -c "grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx comes from \[simurvan-nonfree\]' '$W/out' && grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx-utils comes from \[simurvan-nonfree\]' '$W/out' && grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx $NV carries its modules for $REL' '$W/out'"
 check "table: the nouveau path installs nothing (the kernel's own driver)" fails grep -q 'row nvidia-nouveau' "$W/out"
+check "table: a fresh machine's keyring is made before the key is added and trusted" bash -c "[[ \$(sed 's/ .*//' '$W/keycalls' | head -3 | tr '\n' ' ') == '--init --add --lsign-key ' ]]"
 check "table: [simurvan-nonfree] synced through the installer's own section" grep -qx sy "$W/calls"
 refuse "table: a row pacman cannot resolve" 'row nvidia-turing-and-newer: pacman cannot resolve .*target not found: nvidia-open' env FAKE_MISSING=nvidia-open bash -c "$(declare -f A TA); W='$W' AUDIT='$AUDIT' FPR='$FPR' LINUX='$LINUX'; TA"
 refuse "table: modules for another kernel" 'nvidia-open 620.73.04-2 has modules for another kernel than 7.3.6-arch1-1' env FAKE_REL=7.3.5-arch1-1 bash -c "$(declare -f A TA); W='$W' AUDIT='$AUDIT' FPR='$FPR' LINUX='$LINUX'; TA"

@@ -5,6 +5,10 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (tests only, ADR 0037, ADR 0040)
+- The ISO E2E keeps the journal of every boot of the installed system (`tests/e2e/journal-lib.sh`): journald synced to the `@log` disk every 5 s while the test runs; before each boot ends, its waiting jobs, failed units, the boot screen's and login's unit times and its journal (`journal-<chain>-stage<n>.log`); after the VMs stop, each chain's whole persistent journal, shutdowns and boots cut short included, read by the guest's own journalctl (`journal-<chain>.log`). Each layer is mounted through a `qemu-nbd --snapshot` so a layer left with a btrfs log to replay still mounts (a read-only device refuses the replay).
+- Every boot of the ISO E2E checks that the boot screen let go within 5 s (`plymouth-quit.service` succeeded, by systemd's unit times). Measured 80 to 170 ms on all 13 boots, `console=ttyS0` or not: the "never finished" line of PR #124's boot 12 was the serial console going quiet when Plymouth quits (it sends systemd SIGRTMIN+21), not a 20 s time-out.
+
 ### Added (ADR 0045, ADR 0046, ADR 0029)
 - `simurvan update --state-only`: only the machine's state facts, with the update's snapshot pair, health check and undo, and no pacman at all (nothing synced, downloaded or installed, so no network needed). Ends `Everything is up to date.` with no snapshot when every fact holds; refused with snapshots off, or with `--add`.
 - `simurvan-hardware-later` applies a row left for later that has nothing to install (only kernel arguments, module lines or services; or whose packages came another way): when `simurvan state` names its `cmdline`, `modprobe` or `services` fact for the next update, it runs `simurvan update --state-only` at once, without waiting for a network, with the same state file, back-off and exit 0 as for packages, and disables its timer once done. Such a row used to wait for the next manual `simurvan update`. `simurvan hardware check --apply` enables the timer for a new row like it. `hardware-notice` says nothing for it (no driver waits).

@@ -5,9 +5,13 @@ Wants=network-online.target
 # This test writes to the serial port (TTYPath below). On a boot whose
 # kernel command line names console=ttyS0 (boots 11 and 12 of the kernel
 # chain), systemd-getty-generator adds serial-getty@ttyS0, which starts
-# once Plymouth has quit (plymouth-quit gives up after 20 s) and hangs the
-# port up (TTYVHangup=yes): every line this test printed after that was
-# lost, though the test ran on. The getty waits for the test instead.
+# once Plymouth has quit (plymouth-quit-wait.service, about 7 s into the
+# boot) and hangs the port up (TTYVHangup=yes): every line this test
+# printed after that was lost, though the test ran on. The getty waits for
+# the test instead. (Plymouth's quit does not time out there: it takes
+# 80 to 170 ms on every boot, ttyS0 or not, by its unit times in run
+# 47446034111. The serial log never shows it finish because Plymouth tells
+# systemd to stop printing status lines as it quits, SIGRTMIN+21.)
 Before=serial-getty@ttyS0.service
 ConditionPathExists=!/var/log/e2e/finished
 

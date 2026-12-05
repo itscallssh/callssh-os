@@ -97,3 +97,39 @@ e2e_journal_export() { # e2e_journal_export OUT ROOT JDIR: every boot in the per
     rm -f -- "$out.boots" "$out.body" "$out.err"
     return 1
 }
+
+# The boot screen lets go quickly (ADR 0040): plymouth-quit.service, which
+# greetd's unit is ordered after, succeeded within LIMIT_MS of its start.
+# Read from systemd's own monotonic unit times, never from the serial
+# console: Plymouth tells systemd to stop printing status lines when it
+# quits (SIGRTMIN+21, plymouthd_session_detach) and to print them again
+# for the power-off screen (SIGRTMIN+20), so on a console=ttyS0 boot the
+# line "Finished Terminate Plymouth Boot Screen" is never on the serial
+# log though the unit finished in a tenth of a second (run 47446034111,
+# kernel chain stage 12: started 7.157 s, finished 7.280 s).
+e2e_boot_screen_quit() { # e2e_boot_screen_quit LIMIT_MS [WAIT_S]: prints the verdict; 0 when it let go in time
+    local limit=$1 wait=${2:-30} i out state result start end
+    for ((i = 0; i <= wait * 10; i++)); do
+        out=$(systemctl show -p ActiveState,Result,InactiveExitTimestampMonotonic,ActiveEnterTimestampMonotonic plymouth-quit.service 2>&1)
+        state=$(sed -n 's/^ActiveState=//p' <<<"$out")
+        [[ $state == activating ]] || break
+        sleep 0.1
+    done
+    result=$(sed -n 's/^Result=//p' <<<"$out")
+    start=$(sed -n 's/^InactiveExitTimestampMonotonic=//p' <<<"$out")
+    end=$(sed -n 's/^ActiveEnterTimestampMonotonic=//p' <<<"$out")
+    if [[ $state == activating ]]; then
+        echo "plymouth-quit.service still running after ${wait} s"
+        return 1
+    fi
+    if [[ $state != active || $result != success || ! $start =~ ^[1-9][0-9]*$ || ! $end =~ ^[1-9][0-9]*$ ]] || ((end < start)); then
+        echo "plymouth-quit.service did not succeed: $(tr '\n' ' ' <<<"$out")"
+        return 1
+    fi
+    local ms=$(((end - start) / 1000))
+    if ((ms > limit)); then
+        echo "plymouth-quit.service took $ms ms (limit $limit ms; Plymouth's own time limit is 20 s)"
+        return 1
+    fi
+    echo "plymouth-quit.service succeeded in $ms ms, $((start / 1000)) ms after the kernel started"
+}

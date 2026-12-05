@@ -112,6 +112,23 @@ also takes the screen as it was then (`shots/desktop-fail-N.png`) and
 writes Hyprland's view of it to the guest's log. Logs and screens go to
 the branch `e2e/iso-<run id>` too, readable with plain git.
 
+Every boot of the installed system keeps its own journal
+(`journal-lib.sh`), so what went wrong can be quoted from systemd's own
+words. While the test runs, journald writes its files to the `@log` disk
+every 5 s; before the boot ends (the next boot, the result, boot 2's power
+cut) the guest records systemd's waiting jobs, its failed units, the boot
+screen's and the login's units with their monotonic start and end, and
+the boot's journal: `journal-<chain>-stage<n>.log` in the logs (stage n is
+boot n but for the kernel chain's first boot, its boot 8, and the canary's
+stage 6, boot 7). After the VMs stop, the runner reads each chain's whole
+persistent journal, shutdowns and boots cut short included, with the
+guest's own `journalctl` in its root (`journal-<chain>.log`). Each layer is
+mounted through a `qemu-nbd --snapshot`, so a layer left with a btrfs log
+to replay (a time limit, a panic) still mounts. Every boot also checks
+that the boot screen let go within 5 s (`plymouth-quit.service`
+succeeded, by systemd's own unit times: the serial log cannot say, since
+Plymouth tells systemd to stop printing status lines as it quits).
+
 Boot 1 is also watched from the boot screen to the login screen (ADR
 0040): `qmp_shots.py` (`QMP_WATCH`) takes the screen every 0.1 s as raw
 PPM until the guest says E2E-GREETER-READY, `check_handoff.py` sorts each

@@ -202,12 +202,22 @@ check "the greeter's layer is the one the watchdog looks for" grep -qF 'WlrLayer
 STATE_RS=$ROOT/crates/simurvan-system/src/state.rs
 STEPS_RS=$ROOT/crates/simurvan-install-core/src/steps.rs
 SCRIPT=$ROOT/system/usr/share/simurvan/boot/plymouth/simurvan.script
-night=$(printf '%02x%02x%02x' "$(grep -oP '^ +"vt\.default_red=\K[0-9]+(?=",$)' "$STATE_RS")" \
-    "$(grep -oP '^ +"vt\.default_grn=\K[0-9]+(?=",$)' "$STATE_RS")" "$(grep -oP '^ +"vt\.default_blu=\K[0-9]+(?=",$)' "$STATE_RS")")
+# The machine state's parameters (CMDLINE_PARAMS), one a line.
+params() { sed -n '/^pub const CMDLINE_PARAMS/,/^];/p' "$STATE_RS" | grep -oP '^ +"\K[^"]+(?=",$)'; }
+# colour N of the palette those parameters give (0 based), as hex.
+colour() { # colour <N>
+    local c out=''
+    for c in red grn blu; do
+        out+=$(printf '%02x' "$(params | grep -oP "^vt\\.default_$c=\\K[0-9,]+\$" | cut -d, -f$(($1 + 1)))")
+    done
+    printf '%s\n' "$out"
+}
+night=$(colour 0)
 check "the machine state gives the console's colour 0" test "$night" = 0a1027
-for p in vt.default_red=10 vt.default_grn=16 vt.default_blu=39; do
+for p in $(params | grep -E '^vt\.default_(red|grn|blu)='); do
     check "the installer's command line has $p" grep -qE "pub const QUIET: &str = \".* $p( |\")" "$STEPS_RS"
 done
+check "the palette parameters are three" test "$(params | grep -cE '^vt\.default_(red|grn|blu)=[0-9,]+$')" = 3
 check "the greeter's Hyprland shows the same night" grep -qF "background_color = \"rgb($night)\"" "$GREETER_LUA"
 # Within 1 of it on each channel (the script's colours are fractions).
 near_middle() {
@@ -260,7 +270,58 @@ check "a stride shorter than a row is left alone" test ! -s "$nwork/fb0"
 rm -f -- "$nwork/fb0"
 check "no framebuffer: nothing written, no failure" env "SIMURVAN_SYS=$nwork/sys" "SIMURVAN_FB=$nwork/fb0" bash "$NIGHT_SH"
 check "and nothing created" test ! -e "$nwork/fb0"
+
+# ADR 0048: before Plymouth lets go, systemd's status lines are turned off
+# (SIGRTMIN+21), so nothing is printed on the console it shows next; only
+# PID 1, and only when it is systemd.
+init_stub() { # init_stub <comm>: a stand-in init that writes "got" on SIGRTMIN+21
+    mkdir -p -- "$nwork/proc/$1"
+    bash -c 'trap "echo got >\"$0\"; exit 0" SIGRTMIN+21; while :; do sleep 0.05; done' "$nwork/signalled" &
+    stub=$!
+    mkdir -p -- "$nwork/proc/$stub"
+    printf '%s\n' "$1" >"$nwork/proc/$stub/comm"
+    sleep 0.3
+}
+init_stub systemd
+SIMURVAN_SYS=$nwork/sys SIMURVAN_FB=$nwork/fb0 SIMURVAN_PROC=$nwork/proc SIMURVAN_INIT_PID=$stub bash "$NIGHT_SH"
+for _ in $(seq 1 40); do [[ -s $nwork/signalled ]] && break; sleep 0.05; done
+check "systemd's status lines are turned off before the quit (SIGRTMIN+21 to PID 1)" grep -qx got "$nwork/signalled"
+kill "$stub" 2>/dev/null; wait "$stub" 2>/dev/null
+rm -f -- "$nwork/signalled"
+init_stub bash
+SIMURVAN_SYS=$nwork/sys SIMURVAN_FB=$nwork/fb0 SIMURVAN_PROC=$nwork/proc SIMURVAN_INIT_PID=$stub bash "$NIGHT_SH"
+sleep 0.3
+check "a PID 1 that is not systemd is not signalled" test ! -e "$nwork/signalled"
+kill "$stub" 2>/dev/null; wait "$stub" 2>/dev/null
+check "a missing PID 1 is no failure" env "SIMURVAN_SYS=$nwork/sys" "SIMURVAN_FB=$nwork/fb0" "SIMURVAN_PROC=$nwork/proc" SIMURVAN_INIT_PID=999999999 bash "$NIGHT_SH"
+check "console-night signals before it paints (the order in the script)" python3 -c '
+import sys
+t = open(sys.argv[1]).read()
+sys.exit(0 if 0 < t.index("kill -s SIGRTMIN+21") < t.index("head -c \"$total\"") else 1)' "$NIGHT_SH"
 rm -rf -- "$nwork"
+
+# ADR 0048: the login screen leaves its VT the paper it ends on. Colour 7
+# of the palette is Chini's base, the login screen's and the desktop's
+# Hyprland's first colour; console-paper clears the VT with colour 7
+# behind it when the login screen launches the desktop.
+PAPER_SH=$ROOT/system/usr/share/simurvan/bin/console-paper
+paper=$(grep -oP '^base *= *"#\K[0-9A-Fa-f]{6}' "$ROOT/themes/chini.toml" | tr 'A-F' 'a-f')
+check "colour 7 is Chini's base, the login screen's paper" test "$(colour 7)" = "$paper"
+check "colours 1 to 6 are the kernel's own" test "$(colour 1)$(colour 2)$(colour 3)$(colour 4)$(colour 5)$(colour 6)" = aa000000aa00aa55000000aaaa00aa00aaaa
+check "the login screen leaves the paper as it launches the desktop" python3 -c '
+import re, sys
+t = open(sys.argv[1]).read()
+m = re.search(r"function onReadyToLaunch\(\) \{(.*?)\n        \}", t, re.S)
+sys.exit(0 if m and "consolePaper.running = true" in m.group(1) and "launchTimer.start()" in m.group(1) else 1)' "$ROOT/shell/greeter/Greeter.qml"
+check "through console-paper" grep -qF 'Process { id: consolePaper; command: ["/usr/share/simurvan/bin/console-paper"] }' "$ROOT/shell/greeter/Greeter.qml"
+pwork=$(mktemp -d)
+: >"$pwork/tty"
+SIMURVAN_TTY=$pwork/tty bash "$PAPER_SH"
+check "console-paper: default attributes, colour 7 behind, cleared, cursor home" test "$(od -An -c "$pwork/tty" | tr -s ' \n' ' ')" = " 033 [ 0 ; 4 7 m 033 [ 2 J 033 [ H "
+check "console-paper: no VT number, nothing done, no failure" env -u XDG_VTNR bash "$PAPER_SH"
+check "console-paper: a VT it cannot write is no failure" env SIMURVAN_TTY=/nonexistent/tty1 bash "$PAPER_SH"
+check "console-paper: an odd VT number is ignored" env XDG_VTNR='1;rm' bash "$PAPER_SH"
+rm -rf -- "$pwork"
 
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

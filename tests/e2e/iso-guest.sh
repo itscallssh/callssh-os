@@ -81,8 +81,14 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/hw-settings-guest.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/journal-lib.sh"
 e2e_journal_keep 5
 
-# Also on the VM's screen (tty1), where the runner takes screenshots.
-say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
+# Also on the VM's screen (tty1), where the runner takes screenshots;
+# but not on a disk's first boot: the runner watches that boot's screen
+# from the boot screen to the desktop (ADR 0040, ADR 0048), and a line
+# written to tty1 would be on the console there, the test's own text in
+# the product's frames. The serial log has every line.
+SAY_TTY=/dev/tty1
+[[ -s $STATE/stage ]] || SAY_TTY=/dev/null
+say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >"$SAY_TTY" 2>/dev/null || true; }
 pass() { say "PASS $1"; }
 fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-4000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 out_of() { "$@" 2>&1; echo "exit=$?"; }
@@ -294,6 +300,22 @@ wait_until() { # wait_until SECONDS CMD...: true once CMD is
     "$@"
 }
 
+# tty1's mode (KDGETMODE through kbdinfo: text or graphics), each change
+# as "E2E-VT tty1 <mode>" on the serial line (stdout), never on tty1
+# itself; "unknown" when it cannot be read. Until killed.
+vt_watch() {
+    local mode last=''
+    while :; do
+        mode=$(kbdinfo -C /dev/tty1 getmode 2>/dev/null) || mode=unknown
+        [[ $mode == text || $mode == graphics ]] || mode=unknown
+        if [[ $mode != "$last" ]]; then
+            printf 'E2E-VT tty1 %s\n' "$mode"
+            last=$mode
+        fi
+        sleep 0.02
+    done
+}
+
 # ADR 0014: the machine boots quietly to Simurvan's own login screen, and
 # the password set at install time logs in to the desktop. The host types
 # it (qmp_shots.py) once this says E2E-GREETER-READY.
@@ -309,6 +331,11 @@ login_screen() {
     [[ $(cut -d, -f1 /sys/module/vt/parameters/default_red),$(cut -d, -f1 /sys/module/vt/parameters/default_grn),$(cut -d, -f1 /sys/module/vt/parameters/default_blu) == 10,16,39 ]] &&
         pass "the console's black is the boot screen's night (vt.default_red/grn/blu: 10,16,39)" ||
         fail "console colour 0" "$(cat /proc/cmdline); $(cat /sys/module/vt/parameters/default_red /sys/module/vt/parameters/default_grn /sys/module/vt/parameters/default_blu 2>&1)"
+    # ADR 0048: colour 7 is the login screen's paper, rgb(246, 243, 236),
+    # the console the login screen leaves when it hands over.
+    [[ $(cut -d, -f8 /sys/module/vt/parameters/default_red),$(cut -d, -f8 /sys/module/vt/parameters/default_grn),$(cut -d, -f8 /sys/module/vt/parameters/default_blu) == 246,243,236 ]] &&
+        pass "the console's colour 7 is the login screen's paper (vt.default_red/grn/blu: 246,243,236)" ||
+        fail "console colour 7" "$(cat /proc/cmdline); $(cat /sys/module/vt/parameters/default_red /sys/module/vt/parameters/default_grn /sys/module/vt/parameters/default_blu 2>&1)"
     # ADR 0023: Simurvan's look in Limine, its wallpaper on the EFI
     # partition, and the config written again unchanged (no other system).
     grep -qx 'interface_branding: Simurvan' /boot/limine/limine.conf &&
@@ -353,6 +380,11 @@ login_screen() {
     # (check_greeter.py): a greeter that runs and shows nothing passes
     # every check above (ADR 0036).
     shot greeter
+    # ADR 0048: tty1's mode, every 20 ms, on the serial line only, from
+    # here to the desktop: the runner's second screen watch keeps when the
+    # console held the display (text mode) next to the screens.
+    vt_watch &
+    local vt_pid=$!
     say "E2E-GREETER-READY"
     # From the login to the shell on the screen: the moment logind opened
     # saman's session (greetd opens it once the password is accepted) to
@@ -369,6 +401,12 @@ login_screen() {
         fi
         sleep 0.2
     done
+    # The desktop is up: the runner's second watch ends here.
+    sleep 0.5
+    kill "$vt_pid" 2>/dev/null
+    wait "$vt_pid" 2>/dev/null
+    say "E2E-DESKTOP-READY"
+    SAY_TTY=/dev/tty1
     if pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null; then
         pass "the password from the install logs in: saman's desktop and shell are running"
     else

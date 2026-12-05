@@ -143,10 +143,14 @@ pub const DEVELOPER: [&str; 15] = [
 /// runs, so Plymouth never starts on a half-unpacked one and loses the
 /// passphrase prompt to the text console.
 ///
-/// `vt.default_red=10 vt.default_grn=16 vt.default_blu=39` (ADR 0040): the
-/// console's black is the boot screen's night, so the console the kernel
-/// shows between the boot screen and the login screen is not black.
-pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39";
+/// `vt.default_red`, `vt.default_grn`, `vt.default_blu` (ADR 0040, ADR
+/// 0048): the console's black (colour 0) is the boot screen's night,
+/// rgb(10, 16, 39), so the console the kernel shows between the boot
+/// screen and the login screen is not black; its default text colour
+/// (colour 7) is the login screen's paper, rgb(246, 243, 236), which the
+/// login screen leaves the console when it hands the display on to the
+/// desktop. Colours 1 to 6 are the kernel's own.
+pub const QUIET: &str = "quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10,170,0,170,0,170,0,246 vt.default_grn=16,0,170,85,0,0,170,243 vt.default_blu=39,0,0,0,170,170,170,236";
 
 /// The name the encrypted root is opened as (ADR 0024).
 pub const MAPPER: &str = "simurvan";
@@ -2751,9 +2755,9 @@ mod tests {
             for p in [
                 "fbcon=nodefer",
                 "initramfs_async=0",
-                "vt.default_red=10",
-                "vt.default_grn=16",
-                "vt.default_blu=39",
+                "vt.default_red=10,170,0,170,0,170,0,246",
+                "vt.default_grn=16,0,170,85,0,0,170,243",
+                "vt.default_blu=39,0,0,0,170,170,170,236",
             ] {
                 assert!(c.split_whitespace().any(|w| w == p), "{p} not in {c}");
             }

@@ -4,7 +4,8 @@
 # branches of runs 47088517012, 47102265032 and 47231049804): the login
 # screen and the desktop as they drew, at 1280x800 and at 1024x768, and
 # the screens a broken one leaves (black, the text login, the background
-# without the shell, the boot screen). Each checker passes only its own
+# without the shell, the boot screen), and the console between them
+# (run 47462668250, e2e/iso-47462668250). Each checker passes only its own
 # screen. check_handoff.py's kinds of a screen on the same pictures.
 set -uo pipefail
 
@@ -72,7 +73,13 @@ kind() { local o; o=$(python3 "$E2E/check_handoff.py" --kind "$SHOTS/$1.png") &&
 expect 0 "the boot screen with the name is the splash" kind boot-screen-name splash
 expect 0 "a black screen is black" kind black black
 expect 0 "the login screen is light" kind greeter-gpu light
-expect 0 "the text login on the night console is dark, not black" kind text-login-night dark
+expect 0 "the text login on the night console is text on the night, not black" kind text-login-night text
+# ADR 0048: the console right after the boot screen with systemd's two
+# status lines on it (run 47462668250, boot 1, the watch at 10.31 s) is
+# text; the console between the login screen and the desktop (the same
+# run, boot 1's shot at 63 s) is the night alone.
+expect 0 "the console with systemd's status lines is text" kind console-status-lines text
+expect 0 "the console with nothing on it is the night" kind console-night-after-login night
 expect 0 "the boot screen before the name is drawn is dark, not black" kind boot-screen dark
 
 # Not a PNG the reader takes: 2, never a pass.

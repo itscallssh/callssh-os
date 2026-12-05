@@ -99,6 +99,7 @@ Scope {
         }
         function onReadyToLaunch() {
             root.phase = "launching";
+            consolePaper.running = true;
             launchTimer.start();
         }
     }
@@ -143,6 +144,11 @@ Scope {
         }
     }
 
+    // The console this VT shows between the login screen and the desktop is
+    // left the paper the login screen ends on (ADR 0048): the lights and
+    // the card fade out on launch, the paper stays, and the console and the
+    // desktop's Hyprland begin with the same paper.
+    Process { id: consolePaper; command: ["/usr/share/simurvan/bin/console-paper"] }
     Process { id: poweroff; command: ["systemctl", "poweroff"] }
     Process { id: reboot; command: ["systemctl", "reboot"] }
 

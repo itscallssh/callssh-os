@@ -13,8 +13,13 @@ pixels, the mean colour and the PNG kept of it, if any. The kinds:
           a display that was let go of
   light   the mean is light (luminance 170 or more): the login screen
           (Chini) has risen
-  dark    the rest of the dark screens: the boot screen's night on the
-          console or under the greeter, the greeter rising out of it
+  night   the boot screen's night and nothing else (NIGHT_SHARE of it
+          within NIGHT_TOL of rgb(10, 16, 39)): the console with nothing
+          on it, or a Hyprland background before anything is drawn
+  text    the night with light marks on it (text): the console showing
+          what was written to it, never meant to be seen (ADR 0048)
+  dark    the rest of the dark screens: the greeter rising out of the
+          night, the boot screen before its name
   other   anything else
 
 Only screens that differ from the one before are kept as PNG (the first of
@@ -28,7 +33,18 @@ the login screen (light) was seen after it, no screen from the first boot
 screen to the end of the watch is black, and the screens were taken close
 enough to see a short black frame: no gap over MAX_GAP seconds from the last
 boot screen to the first light one. 1 with what was found, 2 when the file
-cannot be read. Standard library only.
+cannot be read.
+
+check_handoff.py --login TSV judges the second watch of boot 1, from the
+password to the desktop (ADR 0048; qmp_shots.py QMP_WATCH_LOGIN): the
+guest says on its serial line when tty1, the VT of the login screen and
+of the desktop, goes to text mode and back ("E2E-VT tty1 text|graphics",
+kept in the TSV as "# vt MODE at SECONDS"). Exit 0 when the screens begin
+on the login screen and end on the desktop (both light), none is black,
+none shows text, and every screen taken while tty1 was in text mode (the
+console holds the display) looks like the screens on either side of it:
+the same kind as the last screen before the console took the display.
+Standard library only.
 """
 
 import os
@@ -43,7 +59,17 @@ BLACK_MAX = 12  # the boot screen's darkest colour, rgb(7, 12, 30), is not black
 BLACK_SHARE = 0.98
 STEP = 8  # every 8th pixel each way: 16,000 of a 1280x800 screen
 MAX_GAP = 0.75
+NIGHT = (10, 16, 39)  # the boot screen's night (ADR 0040)
+NIGHT_TOL = 3
+NIGHT_SHARE = 0.995
+TEXT_NIGHT_SHARE = 0.5  # text on the console leaves most of it the night
+TEXT_MARK = 100  # a channel this bright is a mark on the night (text)
+TEXT_MARKS = 16  # bytes over TEXT_MARK in the whole screen: a few pixels of one glyph
+# Every byte of the screen at once (bytes.translate, fast): 1 for a
+# channel of TEXT_MARK or more.
+_MARK_TABLE = bytes(1 if v >= TEXT_MARK else 0 for v in range(256))
 HEADER = "seconds\tkind\tblack\tmean\tpng"
+VT_MARK = b"E2E-VT "
 
 
 def lum(p):
@@ -74,6 +100,11 @@ def read_ppm(data):
     return width, height, pixels
 
 
+def _marks(rgb, size):
+    """How many channels of the screen are TEXT_MARK or brighter."""
+    return bytes(rgb[:size]).translate(_MARK_TABLE).count(1)
+
+
 def kind_of(width, height, rgb):
     """(kind, black share, mean rgb) of a screen given as rgb bytes."""
 
@@ -81,8 +112,9 @@ def kind_of(width, height, rgb):
         i = (y * width + x) * 3
         return rgb[i : i + 3]
 
-    n = black = 0
+    n = black = night = 0
     sums = [0, 0, 0]
+    nr, ng, nb = NIGHT
     for y in range(STEP // 2, height, STEP):
         row = y * width * 3
         for x in range(STEP // 2, width, STEP):
@@ -94,6 +126,8 @@ def kind_of(width, height, rgb):
             sums[2] += b
             if r <= BLACK_MAX and g <= BLACK_MAX and b <= BLACK_MAX:
                 black += 1
+            elif abs(r - nr) <= NIGHT_TOL and abs(g - ng) <= NIGHT_TOL and abs(b - nb) <= NIGHT_TOL:
+                night += 1
     if not n:
         return "other", 0.0, (0, 0, 0)
     share = black / n
@@ -104,6 +138,12 @@ def kind_of(width, height, rgb):
         kind = "splash"
     elif lum(mean) >= 170:
         kind = "light"
+    elif night / n >= TEXT_NIGHT_SHARE and _marks(rgb, width * height * 3) >= TEXT_MARKS:
+        # Mostly the night, with light marks anywhere on it (every pixel
+        # looked at, not only the sampled ones: a line of text is thin).
+        kind = "text"
+    elif night / n >= NIGHT_SHARE:
+        kind = "night"
     elif lum(mean) < 60:
         kind = "dark"
     else:
@@ -145,9 +185,9 @@ class Watcher:
         self.done = False
         self.prev = None  # (seconds, kind, width, height, rgb, kept)
         self.kept = 0
-        self.log_pos, self.log_tail = 0, b""
+        self.log_pos, self.log_tail, self.log_line = 0, b"", b""
 
-    def _seen(self):
+    def _seen(self, seconds=0.0):
         try:
             with open(self.log, "rb") as f:
                 f.seek(self.log_pos)
@@ -157,6 +197,17 @@ class Watcher:
         self.log_pos += len(new)
         found = self.until in self.log_tail + new
         self.log_tail = (self.log_tail + new)[-len(self.until) :]
+        # The guest's word on tty1's mode (ADR 0048), kept with the time
+        # it was read here: the screens after it were taken in that mode.
+        lines = (self.log_line + new).split(b"\n")
+        self.log_line = lines.pop()
+        for line in lines:
+            if VT_MARK in line:
+                words = line[line.index(VT_MARK) + len(VT_MARK) :].split()
+                mode = words[1].decode(errors="replace") if len(words) >= 2 else "unknown"
+                if mode not in ("text", "graphics"):
+                    mode = "unknown"
+                self.tsv.write(f"# vt {mode} at {seconds:.3f}\n")
         return found
 
     def _keep(self, seconds, kind, width, height, rgb):
@@ -170,7 +221,7 @@ class Watcher:
     def tick(self, call, seconds):
         if self.done:
             return
-        if self._seen():
+        if self._seen(seconds):
             self.tsv.write(f"# {self.until.decode()} at {seconds:.3f}\n")
             self.stop()
             return
@@ -234,17 +285,28 @@ def judge(rows, until):
     if black:
         shown = ", ".join(f"{t:.2f}" for t in black[:10])
         return False, f"{len(black)} black screen(s) after the boot screen, at {shown} s; {found}"
+    text = [rows[i][0] for i in range(first, risen) if rows[i][1] == "text"]
+    if text:
+        shown = ", ".join(f"{t:.2f}" for t in text[:10])
+        return False, f"{len(text)} screen(s) of console text after the boot screen, at {shown} s; {found}"
     if widest > MAX_GAP:
         return False, f"not watched closely enough to tell (a gap of {widest:.2f} s, at most {MAX_GAP} s); {found}"
     return True, found
 
 
-def read_tsv(path):
+def read_tsv(path, vt=None):
+    """(rows, until); with a list as vt, the "# vt MODE at SECONDS" lines
+    are added to it as (seconds, mode)."""
     rows, until = [], ""
     with open(path, encoding="ascii") as f:
         for line in f:
             line = line.rstrip("\n")
             if not line or line == HEADER:
+                continue
+            if line.startswith("# vt "):
+                words = line.split()
+                if vt is not None and len(words) == 5 and words[3] == "at":
+                    vt.append((float(words[4]), words[2]))
                 continue
             if line.startswith("#"):
                 until = line[1:].strip()
@@ -252,6 +314,79 @@ def read_tsv(path):
             fields = line.split("\t")
             rows.append((float(fields[0]), fields[1]))
     return rows, until
+
+
+def judge_login(rows, vt, until):
+    """The second watch, from the password to the desktop (ADR 0048).
+    rows: [(seconds, kind)]; vt: [(seconds, mode)] of tty1, in order.
+    (ok, what was found)."""
+    if not rows:
+        return False, "no screen was taken"
+    if not vt:
+        return False, "the guest never said which mode tty1 was in (no E2E-VT line): cannot tell when the console held the display"
+    if any(m == "unknown" for _, m in vt):
+        return False, "the guest could not read tty1's mode (E2E-VT tty1 unknown)"
+
+    def mode_at(t):
+        mode = "graphics"
+        for when, m in vt:
+            if when <= t:
+                mode = m
+        return mode
+
+    console = [i for i, (t, _) in enumerate(rows) if mode_at(t) == "text"]
+    windows = []
+    start = None
+    for when, m in vt:
+        if m == "text" and start is None:
+            start = when
+        elif m != "text" and start is not None:
+            windows.append((start, when))
+            start = None
+    if start is not None:
+        windows.append((start, None))
+    kinds = []
+    for _, k in rows:
+        if not kinds or kinds[-1] != k:
+            kinds.append(k)
+    first_change = next((i for i, (_, k) in enumerate(rows) if k != rows[0][1]), len(rows) - 1)
+    last_change = max((i for i, (_, k) in enumerate(rows) if k != rows[-1][1]), default=0)
+    span = range(max(first_change - 1, 0), min(last_change + 1, len(rows) - 1))
+    gaps = [rows[i + 1][0] - rows[i][0] for i in span]
+    widest = max(gaps) if gaps else 0.0
+    shown = "; ".join(
+        f"{a:.2f}-{b:.2f} s" if b is not None else f"{a:.2f} s to the end" for a, b in windows
+    ) or "never"
+    found = (
+        f"{rows[0][0]:.2f}-{rows[-1][0]:.2f} s, {len(rows)} screens: {' -> '.join(kinds)}; "
+        f"tty1 in text mode (the console holds the display): {shown}, {len(console)} screen(s) taken then"
+        + (f" ({', '.join(sorted({rows[i][1] for i in console}))})" if console else "")
+        + f"; widest gap {widest:.2f} s"
+        + (f"; watched until {until}" if until else "")
+    )
+    if rows[0][1] != "light":
+        return False, f"the watch did not begin on the login screen (first screen {rows[0][1]}); {found}"
+    if rows[-1][1] != "light":
+        return False, f"the watch did not end on the desktop (last screen {rows[-1][1]}); {found}"
+    black = [t for t, k in rows if k == "black"]
+    if black:
+        return False, f"{len(black)} black screen(s), at {', '.join(f'{t:.2f}' for t in black[:10])} s; {found}"
+    text = [t for t, k in rows if k == "text"]
+    if text:
+        return False, f"{len(text)} screen(s) of console text, at {', '.join(f'{t:.2f}' for t in text[:10])} s; {found}"
+    if console:
+        before = console[0] - 1
+        if before < 0:
+            return False, f"the console held the display from the first screen on; {found}"
+        odd = [rows[i][0] for i in console if rows[i][1] != rows[before][1]]
+        if odd:
+            return False, (
+                f"while the console held the display the screen was not what it was before "
+                f"({rows[before][1]}), at {', '.join(f'{t:.2f}' for t in odd[:10])} s; {found}"
+            )
+    if widest > MAX_GAP:
+        return False, f"not watched closely enough to tell (a gap of {widest:.2f} s, at most {MAX_GAP} s); {found}"
+    return True, found
 
 
 def kind_of_png(path):
@@ -273,6 +408,16 @@ def main():
                 return 2
             print(f"{os.path.basename(path)}\t{kind}\t{share:.4f}\t{mean[0]},{mean[1]},{mean[2]}")
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--login":
+        vt = []
+        try:
+            rows, until = read_tsv(sys.argv[2], vt)
+        except (OSError, ValueError, IndexError) as e:
+            print(f"{sys.argv[2]}: {e}", file=sys.stderr)
+            return 2
+        ok, what = judge_login(rows, vt, until)
+        print(f"{'no console frame' if ok else 'NOT as expected'}: {what}")
+        return 0 if ok else 1
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2

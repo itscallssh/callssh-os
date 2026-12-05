@@ -41,6 +41,13 @@ sorted (check_handoff.py), one TSV line each, until QMP_WATCH_UNTIL
 kind changes, and every black one, are kept as PREFIX-handoff-*.png.
 check_handoff.py TSV judges it.
 
+With QMP_WATCH_LOGIN (another TSV path) too, the watch goes on once the
+first has ended, from the login screen through the password to the
+desktop (ADR 0048), until QMP_WATCH_LOGIN_UNTIL (default
+E2E-DESKTOP-READY); its screens are kept as PREFIX-login-handoff-*.png,
+and the guest's "E2E-VT tty1 MODE" lines are kept in it with the time
+they were read. check_handoff.py --login TSV judges it.
+
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG [MARKER TEXT]]]
 
 QMP_TYPE_TEXT may be empty: Enter alone, again and again (Ventoy's menus).
@@ -198,6 +205,7 @@ def main() -> int:
                 os.environ.get("QMP_WATCH_UNTIL", "E2E-GREETER-READY"),
                 float(os.environ.get("QMP_WATCH_EVERY", "0.1")),
             )
+        login_watch = os.environ.get("QMP_WATCH_LOGIN") if watcher is not None else None
         next_frame = t0
         while True:
             if log_path:
@@ -272,6 +280,18 @@ def main() -> int:
             if watching:
                 watcher.tick(call, time.time() - t0)
                 watching = not watcher.done
+            if watcher is not None and watcher.done and login_watch:
+                # The second watch: the login screen to the desktop.
+                watcher = Watcher(
+                    login_watch,
+                    out,
+                    f"{prefix}-login",
+                    log_path,
+                    os.environ.get("QMP_WATCH_LOGIN_UNTIL", "E2E-DESKTOP-READY"),
+                    float(os.environ.get("QMP_WATCH_EVERY", "0.1")),
+                )
+                login_watch = None
+                watching = True
             now = time.time()
             if n >= MAX_FRAMES:
                 if (not typing or typed) and not watching:

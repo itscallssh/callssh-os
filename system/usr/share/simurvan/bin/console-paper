@@ -1,0 +1,40 @@
+#!/bin/bash
+# Leaves the login screen's VT the login screen's paper (ADR 0048), right
+# before the login screen hands the display on to the desktop.
+#
+# When the login screen's Hyprland exits after a login, systemd-logind
+# puts its VT back in text mode (session_drop_controller ->
+# session_restore_vt -> KDSETMODE KD_TEXT), and the kernel draws that
+# console over the display until the desktop's Hyprland takes it: about
+# 0.7 s (ISO E2E run 47462668250, boot 1: the login screen's session ended
+# at 61.25 s, the desktop's Hyprland started at 61.78 s). That console was
+# the night between a light login screen and a light desktop (the screen
+# at 63 s on the 1 s shots: one colour, rgb(10, 16, 39)): a dark flash,
+# and whatever had been written to the VT on it.
+#
+# Here the VT's text is cleared with colour 7 behind it. Colour 7 is the
+# login screen's paper, rgb(246, 243, 236) (Chini's base; the kernel's
+# palette from the command line, vt.default_*), so the console that
+# logind brings back is the same paper the login screen ended on and the
+# desktop's Hyprland begins with (misc:background_color, Chini's base):
+# nothing a person can tell from either. greetd clears the VT again before
+# the desktop starts; the colour behind the text stays. A text login on
+# that VT resets it (getty's TTYReset). Nothing is drawn now: the VT is
+# in graphics mode while the login screen's Hyprland holds it.
+#
+# Run by the login screen (Greeter.qml) as its user, who owns the VT while
+# its session holds it (logind's TakeControl). It never fails: a VT it
+# cannot write is left as it is.
+#
+# SIMURVAN_TTY replaces /dev/tty$XDG_VTNR (tests).
+set -u
+tty=${SIMURVAN_TTY:-}
+if [[ -z $tty ]]; then
+    [[ ${XDG_VTNR:-} =~ ^[0-9]+$ ]] || exit 0
+    tty=/dev/tty$XDG_VTNR
+fi
+[[ -w $tty ]] || exit 0
+# Default attributes, colour 7 behind the text, the whole screen cleared
+# with it, the cursor home.
+printf '\033[0;47m\033[2J\033[H' >>"$tty" 2>/dev/null || true
+exit 0

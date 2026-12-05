@@ -34,14 +34,44 @@ use crate::{Error, Exec, Machine, gpu, hardware_rows, io_err, limine};
 ///   night, rgb(10, 16, 39). greetd puts tty1 back in text mode before the
 ///   login screen, and the kernel then shows the console whatever holds the
 ///   display; with this the console between the boot screen and the login
-///   screen is the boot screen's night, not black. Only colour 0 changes.
+///   screen is the boot screen's night, not black.
+/// * Colour 7 too (2026-12-05, ADR 0048): the console's default text
+///   colour is the login screen's paper, rgb(246, 243, 236) (Chini's
+///   base, #F6F3EC), so the login screen can leave the console that paper
+///   when it hands the display on to the desktop (`console-paper`); colours
+///   1 to 6 are the kernel's own, written out because the parameter is an
+///   array. Machines that got colour 0 alone ([`SUPERSEDED`]) get these.
 pub const CMDLINE_PARAMS: &[&str] = &[
     "fbcon=nodefer",
     "initramfs_async=0",
-    "vt.default_red=10",
-    "vt.default_grn=16",
-    "vt.default_blu=39",
+    "vt.default_red=10,170,0,170,0,170,0,246",
+    "vt.default_grn=16,0,170,85,0,0,170,243",
+    "vt.default_blu=39,0,0,0,170,170,170,236",
 ];
+
+/// Values of [`CMDLINE_PARAMS`] an earlier Simurvan wrote, each with the
+/// one that replaces it: an entry with the old word is ours to change (it
+/// gets the new one in its place), not an admin's value to keep.
+pub const SUPERSEDED: &[(&str, &str)] = &[
+    (
+        "vt.default_red=10",
+        "vt.default_red=10,170,0,170,0,170,0,246",
+    ),
+    (
+        "vt.default_grn=16",
+        "vt.default_grn=16,0,170,85,0,0,170,243",
+    ),
+    (
+        "vt.default_blu=39",
+        "vt.default_blu=39,0,0,0,170,170,170,236",
+    ),
+];
+
+/// Whether `word` is a value an earlier Simurvan wrote and a newer one
+/// replaces ([`SUPERSEDED`]).
+fn superseded(word: &str) -> bool {
+    SUPERSEDED.iter().any(|(old, _)| *old == word)
+}
 
 /// The install's record of the hardware plan (ADR 0042 H2a).
 pub const HARDWARE_RECORD: &str = hardware_rows::RECORD;
@@ -200,9 +230,9 @@ fn missing<'a>(cmdline: &str) -> Vec<&'a str> {
         .copied()
         .filter(|p| {
             let key = p.split_once('=').map_or(*p, |(k, _)| k);
-            !words
-                .iter()
-                .any(|w| *w == key || w.split_once('=').is_some_and(|(k, _)| k == key))
+            !words.iter().any(|w| {
+                *w == key || (w.split_once('=').is_some_and(|(k, _)| k == key) && !superseded(w))
+            })
         })
         .collect()
 }
@@ -215,9 +245,9 @@ fn missing_of(cmdline: &str, wanted: &[String]) -> Vec<String> {
         .iter()
         .filter(|p| {
             let key = p.split_once('=').map_or(p.as_str(), |(k, _)| k);
-            !words
-                .iter()
-                .any(|w| *w == key || w.split_once('=').is_some_and(|(k, _)| k == key))
+            !words.iter().any(|w| {
+                *w == key || (w.split_once('=').is_some_and(|(k, _)| k == key) && !superseded(w))
+            })
         })
         .cloned()
         .collect()
@@ -232,7 +262,9 @@ fn overridden(cmdline: &str) -> Vec<String> {
             let (key, _) = p.split_once('=')?;
             words
                 .iter()
-                .find(|w| w.split_once('=').is_some_and(|(k, _)| k == key) && *w != p)
+                .find(|w| {
+                    w.split_once('=').is_some_and(|(k, _)| k == key) && *w != p && !superseded(w)
+                })
                 .map(|w| (*w).to_owned())
         })
         .collect()
@@ -552,7 +584,27 @@ fn converge_cmdline<E: Exec>(m: &Machine<E>) -> Result<(), Error> {
     let mut next = now.clone();
     let want = wanted(m);
     for e in &mut next.entries {
-        for p in missing_of(&e.cmdline, &want) {
+        let lacking = missing_of(&e.cmdline, &want);
+        // An earlier Simurvan's value of a key that gets ours now goes,
+        // so the key is there once.
+        let keys: Vec<&str> = lacking
+            .iter()
+            .filter_map(|p| p.split_once('=').map(|(k, _)| k))
+            .collect();
+        if e.cmdline
+            .split_whitespace()
+            .any(|w| superseded(w) && w.split_once('=').is_some_and(|(k, _)| keys.contains(&k)))
+        {
+            e.cmdline = e
+                .cmdline
+                .split_whitespace()
+                .filter(|w| {
+                    !(superseded(w) && w.split_once('=').is_some_and(|(k, _)| keys.contains(&k)))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        for p in lacking {
             e.cmdline.push(' ');
             e.cmdline.push_str(&p);
         }
@@ -1299,7 +1351,8 @@ mod tests {
 
     #[test]
     fn missing_reads_keys_not_substrings() {
-        let late = "initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39";
+        let late = "initramfs_async=0 vt.default_red=10,170,0,170,0,170,0,246 \
+                    vt.default_grn=16,0,170,85,0,0,170,243 vt.default_blu=39,0,0,0,170,170,170,236";
         assert_eq!(
             missing(&format!("quiet fbcon=nodefer {late}")),
             Vec::<&str>::new()
@@ -1315,8 +1368,11 @@ mod tests {
             Vec::<&str>::new()
         );
         assert_eq!(
-            missing(&format!("fbcon=nodefer {late}").replace("vt.default_grn=16 ", "")),
-            vec!["vt.default_grn=16"]
+            missing(
+                &format!("fbcon=nodefer {late}")
+                    .replace("vt.default_grn=16,0,170,85,0,0,170,243 ", "")
+            ),
+            vec!["vt.default_grn=16,0,170,85,0,0,170,243"]
         );
         assert_eq!(missing("quiet"), CMDLINE_PARAMS.to_vec());
         assert_eq!(
@@ -1324,5 +1380,55 @@ mod tests {
             vec!["fbcon=map:0".to_owned()]
         );
         assert_eq!(overridden("fbcon=nodefer"), Vec::<String>::new());
+    }
+
+    /// ADR 0048: colour 0 alone, as Simurvan wrote it from 2026-12-04, is
+    /// ours to replace with the palette that adds colour 7; an admin's own
+    /// palette is kept.
+    #[test]
+    fn colour_zero_alone_is_ours_and_gets_the_paper() {
+        let old =
+            "fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39";
+        assert_eq!(
+            missing(old),
+            vec![
+                "vt.default_red=10,170,0,170,0,170,0,246",
+                "vt.default_grn=16,0,170,85,0,0,170,243",
+                "vt.default_blu=39,0,0,0,170,170,170,236",
+            ]
+        );
+        assert_eq!(overridden(old), Vec::<String>::new());
+        let admin =
+            "fbcon=nodefer initramfs_async=0 vt.default_red=1 vt.default_grn=2 vt.default_blu=3";
+        assert_eq!(missing(admin), Vec::<&str>::new());
+        assert_eq!(overridden(admin).len(), 3);
+        for (old, new) in SUPERSEDED {
+            assert!(CMDLINE_PARAMS.contains(new), "{new} is not wanted");
+            assert_eq!(
+                old.split_once('=').map(|(k, _)| k),
+                new.split_once('=').map(|(k, _)| k)
+            );
+        }
+
+        let before = format!("{CMD} {old}");
+        let t = setup(&before, &before, true);
+        assert!(t.is_some(), "test machine");
+        let Some(t) = t else { return };
+        let m = machine(t.path(), Script::default());
+        assert!(matches!(status(&m, "cmdline"), Some(Status::Differs(_))));
+        assert_eq!(converge(&m).map(|d| d.len()).ok(), Some(1));
+        for p in CMDLINE_PARAMS {
+            assert!(all_entries_have(&m, p), "{p} not in every entry");
+        }
+        let config = crate::limine::read_config(&m);
+        assert!(config.is_ok_and(|c| c.entries.iter().all(|e| {
+            let words: Vec<&str> = e.cmdline.split_whitespace().collect();
+            ["vt.default_red=", "vt.default_grn=", "vt.default_blu="]
+                .iter()
+                .all(|k| words.iter().filter(|w| w.starts_with(k)).count() == 1)
+                && words.iter().all(|w| !superseded(w))
+                && words.contains(&"quiet")
+        })));
+        assert!(matches!(status(&m, "cmdline"), Some(Status::Reboot(_))));
     }
 }

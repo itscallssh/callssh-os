@@ -9,16 +9,30 @@
 # at 46.32 s, between the boot screen and the night). Painted here first,
 # the first frame the console shows is the night it then draws itself.
 #
+# And nothing on it (ADR 0048): Plymouth turns systemd's status lines on
+# while it runs (SIGRTMIN+20: the journal of that boot has it at 2.0, 2.0
+# and 5.7 s) and off only once it has quit (SIGRTMIN+21, 8.36 s). The
+# lines systemd prints as the quit finishes, "[  OK  ] Finished Hold until boot process
+# finishes up." and "[  OK  ] Finished Terminate Plymouth Boot Screen.",
+# went to the console, which drew them over the night right after the
+# boot screen (ISO E2E run 47462668250, boot 1, the screen watch at
+# 10.31 s: shots/boot1-handoff-0010.306s-dark.png on e2e/iso-47462668250). Turned off here first, before
+# the quit, they are never printed; Plymouth's own signal after it changes
+# nothing. Only PID 1 is told, and only when it is systemd.
+#
 #   console-night            paint /dev/fb0 (ExecStartPre of plymouth-quit.service)
 #   console-night --pixel    print the pixel's four bytes as hex (tests)
 #
 # Only a 32-bit framebuffer (XRGB8888, as Linux's DRM fbdev gives) is
 # painted; anything else, or no framebuffer, is left alone. It never fails
 # the boot: every error ends it with 0.
-# SIMURVAN_SYS and SIMURVAN_FB replace /sys and /dev/fb0 (tests).
+# SIMURVAN_SYS and SIMURVAN_FB replace /sys and /dev/fb0, SIMURVAN_PROC
+# and SIMURVAN_INIT_PID replace /proc and 1 (tests).
 set -u
 SYS=${SIMURVAN_SYS:-/sys}
 FB=${SIMURVAN_FB:-/dev/fb0}
+PROC=${SIMURVAN_PROC:-/proc}
+INIT=${SIMURVAN_INIT_PID:-1}
 fb=$SYS/class/graphics/fb0
 
 # XRGB8888 in memory, little-endian: blue, green, red, unused. `yes`
@@ -29,6 +43,11 @@ if [[ ${1:-} == --pixel ]]; then
     night | head -c 4 | od -An -tx1 | tr -d ' \n'
     echo
     exit 0
+fi
+
+# systemd's status lines off (SIGRTMIN+21, as Plymouth itself sends it).
+if [[ $INIT =~ ^[0-9]+$ && $(cat "$PROC/$INIT/comm" 2>/dev/null) == systemd ]]; then
+    kill -s SIGRTMIN+21 "$INIT" 2>/dev/null || true
 fi
 
 [[ -e $FB ]] || exit 0

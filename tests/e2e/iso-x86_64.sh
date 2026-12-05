@@ -116,7 +116,7 @@ cp -- "$vars" "$WORK/vars.fd"
 e2e_accel
 
 mkdir -p -- "$WORK/shots"
-rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv" "$WORK/handoff.tsv"
+rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv" "$WORK/handoff.tsv" "$WORK/handoff-login.tsv"
 # The runner says here, on the guest's web server, when it has taken a
 # screen the guest asked for (qmp_shots.py QMP_SHOT_ACKS): iso-live.sh
 # changes the screen only after that.
@@ -133,10 +133,11 @@ vm() { # vm <name> <disk> <vars> <seconds> <extra qemu args...>: serial log $WOR
     local layout=de
     [[ $name == install ]] && layout=us
     # Boot 1 is also watched closely from the boot screen to the login
-    # screen (ADR 0040, check_handoff.py): a screen every 0.1 s.
-    local watch=''
-    [[ $name == boot1 ]] && watch=$WORK/handoff.tsv
-    QMP_WATCH=$watch QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
+    # screen (ADR 0040, check_handoff.py): a screen every 0.1 s; and then
+    # from the password to the desktop (ADR 0048, check_handoff.py --login).
+    local watch='' watch_login=''
+    [[ $name == boot1 ]] && watch=$WORK/handoff.tsv watch_login=$WORK/handoff-login.tsv
+    QMP_WATCH=$watch QMP_WATCH_LOGIN=$watch_login QMP_LAYOUT=$layout QMP_SHOT_ACKS=$WORK/www/shots python3 "$HERE/qmp_shots.py" "$sock" "$WORK/shots" "$name" "${ISO_E2E_SHOT_INTERVAL:-1}" \
         "$log" E2E-GREETER-READY "$E2E_PASSWORD" &
     shooter=$!
     local rc=0
@@ -339,6 +340,20 @@ elif verdict=$(python3 "$HERE/check_handoff.py" "$WORK/handoff.tsv"); then
     say "PASS boot 1 went from the boot screen to the login screen without a black frame: $verdict"
 else
     say "FAIL boot 1, from the boot screen to the login screen: $verdict (handoff.tsv, shots/boot1-handoff-*.png)"
+    ok=0
+fi
+# ADR 0048: from the password to the desktop on boot 1, a screen every
+# 0.1 s (handoff-login.tsv, shots/boot1-login-handoff-*.png) with tty1's
+# mode from the guest: never black, never console text, and while the
+# console holds the display (tty1 in text mode) the screen is what the
+# login screen ended on.
+if [[ ! -s $WORK/handoff-login.tsv ]]; then
+    say "FAIL boot 1 was not watched from the password to the desktop (no handoff-login.tsv)"
+    ok=0
+elif verdict=$(python3 "$HERE/check_handoff.py" --login "$WORK/handoff-login.tsv"); then
+    say "PASS boot 1 went from the login screen to the desktop with no console frame: $verdict"
+else
+    say "FAIL boot 1, from the login screen to the desktop: $verdict (handoff-login.tsv, shots/boot1-login-handoff-*.png)"
     ok=0
 fi
 # Boot 1's login to the shell's layers (iso-guest.sh, E2E-TIME), for the

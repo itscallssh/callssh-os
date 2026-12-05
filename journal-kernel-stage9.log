@@ -1,0 +1,1177 @@
+# boot_id 5f3753a4-7d2a-4ad3-b949-ecf056b491cf
+# cmdline root=UUID=05805d57-8368-4cc9-9911-45b4c7814ed1 rw rootflags=subvol=@ quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39
+# uptime 49.58 s
+--- systemctl list-jobs
+JOB UNIT                          TYPE  STATE
+128 graphical.target              start waiting
+302 power-profiles-daemon.service start waiting
+129 multi-user.target             start waiting
+290 iso-e2e.service               start running
+
+4 jobs listed.
+--- systemctl --failed
+  UNIT LOAD ACTIVE SUB DESCRIPTION
+
+0 loaded units listed.
+--- systemctl show (monotonic microseconds)
+Id=plymouth-start.service
+ActiveState=active
+SubState=exited
+InactiveExitTimestampMonotonic=1413772
+ActiveEnterTimestampMonotonic=1459600
+Result=success
+ExecMainStartTimestampMonotonic=1430000
+ExecMainExitTimestampMonotonic=4400470
+
+Id=plymouth-quit.service
+ActiveState=active
+SubState=exited
+InactiveExitTimestampMonotonic=4264164
+ActiveEnterTimestampMonotonic=4354639
+Result=success
+ExecMainStartTimestampMonotonic=4285540
+ExecMainExitTimestampMonotonic=4354427
+
+Id=plymouth-quit-wait.service
+ActiveState=active
+SubState=exited
+InactiveExitTimestampMonotonic=4262143
+ActiveEnterTimestampMonotonic=4355156
+Result=success
+ExecMainStartTimestampMonotonic=4261836
+ExecMainExitTimestampMonotonic=4354981
+
+Id=greetd.service
+ActiveState=active
+SubState=running
+InactiveExitTimestampMonotonic=4424301
+ActiveEnterTimestampMonotonic=4438455
+Result=success
+ExecMainStartTimestampMonotonic=4438258
+ExecMainExitTimestampMonotonic=0
+--- journalctl -b -o short-monotonic
+[    1.258580] archlinux kernel: Linux version 7.3.5-arch1-1 (linux@archlinux) (gcc (GCC) 16.2.1 20260810, GNU ld (GNU Binutils) 2.47) #1 SMP PREEMPT_DYNAMIC Tue, 17 Nov 2026 22:28:33 +0000
+[    1.258629] archlinux kernel: Command line: root=UUID=05805d57-8368-4cc9-9911-45b4c7814ed1 rw rootflags=subvol=@ quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39
+[    1.258642] archlinux kernel: BIOS-provided physical RAM map:
+[    1.258647] archlinux kernel: BIOS-e820: [mem 0x0000000000000000-0x000000000009ffff]  System RAM
+[    1.258654] archlinux kernel: BIOS-e820: [gap 0x00000000000a0000-0x00000000000fffff]
+[    1.258661] archlinux kernel: BIOS-e820: [mem 0x0000000000100000-0x00000000007fffff]  System RAM
+[    1.258669] archlinux kernel: BIOS-e820: [mem 0x0000000000800000-0x0000000000807fff]  ACPI NVS
+[    1.258675] archlinux kernel: BIOS-e820: [mem 0x0000000000808000-0x000000000080afff]  System RAM
+[    1.258682] archlinux kernel: BIOS-e820: [mem 0x000000000080b000-0x000000000080bfff]  ACPI NVS
+[    1.258687] archlinux kernel: BIOS-e820: [mem 0x000000000080c000-0x0000000000813fff]  System RAM
+[    1.258693] archlinux kernel: BIOS-e820: [mem 0x0000000000814000-0x00000000008fffff]  ACPI NVS
+[    1.258700] archlinux kernel: BIOS-e820: [mem 0x0000000000900000-0x000000007ed3efff]  System RAM
+[    1.258704] archlinux kernel: BIOS-e820: [mem 0x000000007ed3f000-0x000000007edfffff]  device reserved
+[    1.258713] archlinux kernel: BIOS-e820: [mem 0x000000007ee00000-0x000000007f8ecfff]  System RAM
+[    1.258720] archlinux kernel: BIOS-e820: [mem 0x000000007f8ed000-0x000000007fb6cfff]  device reserved
+[    1.258727] archlinux kernel: BIOS-e820: [mem 0x000000007fb6d000-0x000000007fb7efff]  ACPI data
+[    1.258734] archlinux kernel: BIOS-e820: [mem 0x000000007fb7f000-0x000000007fbfefff]  ACPI NVS
+[    1.258740] archlinux kernel: BIOS-e820: [mem 0x000000007fbff000-0x000000007feebfff]  System RAM
+[    1.258746] archlinux kernel: BIOS-e820: [mem 0x000000007feec000-0x000000007ff6ffff]  device reserved
+[    1.258751] archlinux kernel: BIOS-e820: [mem 0x000000007ff70000-0x000000007fffffff]  ACPI NVS
+[    1.258757] archlinux kernel: BIOS-e820: [gap 0x0000000080000000-0x00000000dfffffff]
+[    1.258764] archlinux kernel: BIOS-e820: [mem 0x00000000e0000000-0x00000000efffffff]  device reserved
+[    1.258768] archlinux kernel: BIOS-e820: [gap 0x00000000f0000000-0x00000000feffbfff]
+[    1.258775] archlinux kernel: BIOS-e820: [mem 0x00000000feffc000-0x00000000feffffff]  device reserved
+[    1.258783] archlinux kernel: BIOS-e820: [gap 0x00000000ff000000-0x00000000ffbfffff]
+[    1.258787] archlinux kernel: BIOS-e820: [mem 0x00000000ffc00000-0x00000000ffffffff]  device reserved
+[    1.258792] archlinux kernel: BIOS-e820: [mem 0x0000000100000000-0x000000017fffffff]  System RAM
+[    1.258796] archlinux kernel: BIOS-e820: [gap 0x0000000180000000-0x000000fcffffffff]
+[    1.258800] archlinux kernel: BIOS-e820: [mem 0x000000fd00000000-0x000000ffffffffff]  device reserved
+[    1.258805] archlinux kernel: NX (Execute Disable) protection: active
+[    1.258811] archlinux kernel: APIC: Static calls initialized
+[    1.258816] archlinux kernel: efi: EFI v2.7 by Ubuntu distribution of EDK II
+[    1.258822] archlinux kernel: efi: SMBIOS=0x7f985000 ACPI=0x7fb7e000 ACPI 2.0=0x7fb7e014 MEMATTR=0x7ea97018 RNG=0x7fb73018 
+[    1.258827] archlinux kernel: random: crng init done
+[    1.258834] archlinux kernel: efi: Remove mem140: MMIO range=[0xffc00000-0xffffffff] (4MB) from e820 map
+[    1.258840] archlinux kernel: e820: remove [mem 0xffc00000-0xffffffff] device reserved
+[    1.258847] archlinux kernel: DMI: SMBIOS 2.8 present.
+[    1.258854] archlinux kernel: DMI: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 2025.11-3ubuntu7.4 10/08/2026
+[    1.258860] archlinux kernel: DMI: Memory slots populated: 1/1
+[    1.258867] archlinux kernel: Hypervisor detected: KVM
+[    1.258876] archlinux kernel: last_pfn = 0x7feec max_arch_pfn = 0x400000000
+[    1.258881] archlinux kernel: kvm-clock: Using msrs 4b564d01 and 4b564d00
+[    1.258887] archlinux kernel: kvm-clock: using sched offset of 1167675812 cycles
+[    1.258901] archlinux kernel: clocksource: kvm-clock: mask: 0xffffffffffffffff max_cycles: 0x1cd42e4dffb, max_idle_ns: 881590591483 ns
+[    1.258908] archlinux kernel: tsc: Detected 2596.132 MHz processor
+[    1.258920] archlinux kernel: e820: update [mem 0x00000000-0x00000fff] System RAM ==> device reserved
+[    1.258928] archlinux kernel: e820: remove [mem 0x000a0000-0x000fffff] System RAM
+[    1.258936] archlinux kernel: last_pfn = 0x180000 max_arch_pfn = 0x400000000
+[    1.258943] archlinux kernel: MTRR map: 4 entries (2 fixed + 2 variable; max 18), built from 8 variable MTRRs
+[    1.258948] archlinux kernel: x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT  
+[    1.258955] archlinux kernel: last_pfn = 0x7feec max_arch_pfn = 0x400000000
+[    1.258963] archlinux kernel: Using GB pages for direct mapping
+[    1.258970] archlinux kernel: Secure boot disabled
+[    1.258977] archlinux kernel: RAMDISK: [mem 0x75800000-0x76c9efff]
+[    1.258982] archlinux kernel: ACPI: Early table checksum verification disabled
+[    1.258989] archlinux kernel: ACPI: RSDP 0x000000007FB7E014 000024 (v02 BOCHS )
+[    1.258996] archlinux kernel: ACPI: XSDT 0x000000007FB7D0E8 000054 (v01 BOCHS  BXPC     00000001      01000013)
+[    1.261066] archlinux kernel: ACPI: FACP 0x000000007FB79000 0000F4 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261076] archlinux kernel: ACPI: DSDT 0x000000007FB7A000 00216D (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261113] archlinux kernel: ACPI: FACS 0x000000007FBDD000 000040
+[    1.261121] archlinux kernel: ACPI: APIC 0x000000007FB78000 000080 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261130] archlinux kernel: ACPI: HPET 0x000000007FB77000 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261136] archlinux kernel: ACPI: MCFG 0x000000007FB76000 00003C (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261143] archlinux kernel: ACPI: WAET 0x000000007FB75000 000028 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    1.261150] archlinux kernel: ACPI: BGRT 0x000000007FB74000 000038 (v01 INTEL  EDK2     00000002      01000013)
+[    1.261155] archlinux kernel: ACPI: Reserving FACP table memory at [mem 0x7fb79000-0x7fb790f3]
+[    1.261160] archlinux kernel: ACPI: Reserving DSDT table memory at [mem 0x7fb7a000-0x7fb7c16c]
+[    1.261167] archlinux kernel: ACPI: Reserving FACS table memory at [mem 0x7fbdd000-0x7fbdd03f]
+[    1.261172] archlinux kernel: ACPI: Reserving APIC table memory at [mem 0x7fb78000-0x7fb7807f]
+[    1.261178] archlinux kernel: ACPI: Reserving HPET table memory at [mem 0x7fb77000-0x7fb77037]
+[    1.261183] archlinux kernel: ACPI: Reserving MCFG table memory at [mem 0x7fb76000-0x7fb7603b]
+[    1.261188] archlinux kernel: ACPI: Reserving WAET table memory at [mem 0x7fb75000-0x7fb75027]
+[    1.261193] archlinux kernel: ACPI: Reserving BGRT table memory at [mem 0x7fb74000-0x7fb74037]
+[    1.261197] archlinux kernel: No NUMA configuration found
+[    1.261202] archlinux kernel: Faking a node at [mem 0x0000000000000000-0x000000017fffffff]
+[    1.261207] archlinux kernel: NODE_DATA(0) allocated [mem 0x17ffd2f80-0x17fffdfff]
+[    1.261212] archlinux kernel: ACPI: PM-Timer IO Port: 0x608
+[    1.261217] archlinux kernel: ACPI: LAPIC_NMI (acpi_id[0xff] dfl dfl lint[0x1])
+[    1.261221] archlinux kernel: IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23
+[    1.261228] archlinux kernel: ACPI: INT_SRC_OVR (bus 0 bus_irq 0 global_irq 2 dfl dfl)
+[    1.261233] archlinux kernel: ACPI: INT_SRC_OVR (bus 0 bus_irq 5 global_irq 5 high level)
+[    1.261238] archlinux kernel: ACPI: INT_SRC_OVR (bus 0 bus_irq 9 global_irq 9 high level)
+[    1.261243] archlinux kernel: ACPI: INT_SRC_OVR (bus 0 bus_irq 10 global_irq 10 high level)
+[    1.261248] archlinux kernel: ACPI: INT_SRC_OVR (bus 0 bus_irq 11 global_irq 11 high level)
+[    1.261253] archlinux kernel: ACPI: Using ACPI (MADT) for SMP configuration information
+[    1.261258] archlinux kernel: ACPI: HPET id: 0x8086a201 base: 0xfed00000
+[    1.261267] archlinux kernel: e820: update [mem 0x7e127000-0x7e12ffff] System RAM ==> device reserved
+[    1.261272] archlinux kernel: TSC deadline timer available
+[    1.261279] archlinux kernel: CPU topo: Max. logical packages:   1
+[    1.261286] archlinux kernel: CPU topo: Max. logical nodes:      1
+[    1.261291] archlinux kernel: CPU topo: Num. nodes per package:  1
+[    1.261295] archlinux kernel: CPU topo: Max. logical dies:       1
+[    1.261300] archlinux kernel: CPU topo: Max. dies per package:   1
+[    1.261304] archlinux kernel: CPU topo: Max. threads per core:   1
+[    1.261309] archlinux kernel: CPU topo: Num. cores per package:     2
+[    1.261331] archlinux kernel: CPU topo: Num. threads per package:   2
+[    1.261336] archlinux kernel: CPU topo: Allowing 2 present CPUs plus 0 hotplug CPUs
+[    1.261341] archlinux kernel: kvm-guest: APIC: eoi() replaced with kvm_guest_apic_eoi_write()
+[    1.261346] archlinux kernel: kvm-guest: KVM setup pv remote TLB flush
+[    1.261352] archlinux kernel: kvm-guest: setup PV sched yield
+[    1.261357] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x00000000-0x00000fff]
+[    1.261362] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x000a0000-0x000fffff]
+[    1.261367] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x00800000-0x00807fff]
+[    1.261374] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x0080b000-0x0080bfff]
+[    1.261379] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x00814000-0x008fffff]
+[    1.261384] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x7e127000-0x7e12ffff]
+[    1.261389] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x7ed3f000-0x7edfffff]
+[    1.261394] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x7f8ed000-0x7fbfefff]
+[    1.261403] archlinux kernel: PM: hibernation: Registered nosave memory: [mem 0x7feec000-0xffffffff]
+[    1.261408] archlinux kernel: [gap 0x80000000-0xdfffffff] available for PCI devices
+[    1.261413] archlinux kernel: Booting paravirtualized kernel on KVM
+[    1.261418] archlinux kernel: clocksource: refined-jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 1910969940391419 ns
+[    1.261423] archlinux kernel: Zone ranges:
+[    1.261428] archlinux kernel:   DMA      [mem 0x0000000000001000-0x0000000000ffffff]
+[    1.261449] archlinux kernel:   DMA32    [mem 0x0000000001000000-0x00000000ffffffff]
+[    1.261454] archlinux kernel:   Normal   [mem 0x0000000100000000-0x000000017fffffff]
+[    1.261459] archlinux kernel:   Device   empty
+[    1.261466] archlinux kernel: Movable zone start for each node
+[    1.261474] archlinux kernel: Early memory node ranges
+[    1.261481] archlinux kernel:   node   0: [mem 0x0000000000001000-0x000000000009ffff]
+[    1.261486] archlinux kernel:   node   0: [mem 0x0000000000100000-0x00000000007fffff]
+[    1.261490] archlinux kernel:   node   0: [mem 0x0000000000808000-0x000000000080afff]
+[    1.261495] archlinux kernel:   node   0: [mem 0x000000000080c000-0x0000000000813fff]
+[    1.261500] archlinux kernel:   node   0: [mem 0x0000000000900000-0x000000007ed3efff]
+[    1.261507] archlinux kernel:   node   0: [mem 0x000000007ee00000-0x000000007f8ecfff]
+[    1.261512] archlinux kernel:   node   0: [mem 0x000000007fbff000-0x000000007feebfff]
+[    1.261518] archlinux kernel:   node   0: [mem 0x0000000100000000-0x000000017fffffff]
+[    1.261522] archlinux kernel: Initmem setup node 0 [mem 0x0000000000001000-0x000000017fffffff]
+[    1.261527] archlinux kernel: On node 0, zone DMA: 1 pages in unavailable ranges
+[    1.261532] archlinux kernel: On node 0, zone DMA: 96 pages in unavailable ranges
+[    1.261537] archlinux kernel: On node 0, zone DMA: 8 pages in unavailable ranges
+[    1.261542] archlinux kernel: On node 0, zone DMA: 1 pages in unavailable ranges
+[    1.261547] archlinux kernel: On node 0, zone DMA: 236 pages in unavailable ranges
+[    1.261551] archlinux kernel: On node 0, zone DMA32: 193 pages in unavailable ranges
+[    1.261556] archlinux kernel: On node 0, zone DMA32: 786 pages in unavailable ranges
+[    1.261561] archlinux kernel: On node 0, zone Normal: 276 pages in unavailable ranges
+[    1.261568] archlinux kernel: setup_percpu: NR_CPUS:8192 nr_cpumask_bits:2 nr_cpu_ids:2 nr_node_ids:1
+[    1.261573] archlinux kernel: percpu: Embedded 64 pages/cpu s225280 r8192 d28672 u1048576
+[    1.261578] archlinux kernel: pcpu-alloc: s225280 r8192 d28672 u1048576 alloc=1*2097152
+[    1.261583] archlinux kernel: pcpu-alloc: [0] 0 1 
+[    1.261589] archlinux kernel: kvm-guest: PV spinlocks enabled
+[    1.261594] archlinux kernel: PV qspinlock hash table entries: 256 (order: 0, 4096 bytes, linear)
+[    1.261599] archlinux kernel: Kernel command line: root=UUID=05805d57-8368-4cc9-9911-45b4c7814ed1 rw rootflags=subvol=@ quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0 fbcon=nodefer initramfs_async=0 vt.default_red=10 vt.default_grn=16 vt.default_blu=39
+[    1.261604] archlinux kernel: Unknown kernel command line parameters "splash", will be passed to user space.
+[    1.261611] archlinux kernel: printk: log buffer data + meta data: 131072 + 557056 = 688128 bytes
+[    1.261616] archlinux kernel: Dentry cache hash table entries: 524288 (order: 10, 4194304 bytes, linear)
+[    1.261621] archlinux kernel: Inode-cache hash table entries: 262144 (order: 9, 2097152 bytes, linear)
+[    1.261626] archlinux kernel: software IO TLB: area num 2.
+[    1.261630] archlinux kernel: Fallback order for Node 0: 0 
+[    1.261635] archlinux kernel: Built 1 zonelists, mobility grouping on.  Total pages: 1046979
+[    1.261640] archlinux kernel: Policy zone: Normal
+[    1.261645] archlinux kernel: mem auto-init: stack:all(zero), heap alloc:on, heap free:off
+[    1.261649] archlinux kernel: SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=2, Nodes=1
+[    1.261656] archlinux kernel: ftrace: allocating 59391 entries in 232 pages
+[    1.261661] archlinux kernel: ftrace: allocated 232 pages with 4 groups
+[    1.261667] archlinux kernel: Dynamic Preempt: full
+[    1.261672] archlinux kernel: rcu: Preemptible hierarchical RCU implementation.
+[    1.261677] archlinux kernel: rcu:         RCU restricting CPUs from NR_CPUS=8192 to nr_cpu_ids=2.
+[    1.261682] archlinux kernel: rcu:         RCU priority boosting: priority 1 delay 500 ms.
+[    1.261687] archlinux kernel:         Trampoline variant of Tasks RCU enabled.
+[    1.261692] archlinux kernel:         Rude variant of Tasks RCU enabled.
+[    1.261697] archlinux kernel:         Tracing variant of Tasks RCU enabled.
+[    1.261704] archlinux kernel: rcu: RCU calculated value of scheduler-enlistment delay is 100 jiffies.
+[    1.261709] archlinux kernel: rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=2
+[    1.261713] archlinux kernel: RCU Tasks: Setting shift to 1 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=2.
+[    1.261718] archlinux kernel: RCU Tasks Rude: Setting shift to 1 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=2.
+[    1.261723] archlinux kernel: NR_IRQS: 524544, nr_irqs: 440, preallocated irqs: 16
+[    1.261728] archlinux kernel: rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    1.261733] archlinux kernel: clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 1911260446275000 ns
+[    1.261738] archlinux kernel: kfence: initialized - using 2097152 bytes for 255 objects at 0x(____ptrval____)-0x(____ptrval____)
+[    1.261742] archlinux kernel: Console: colour dummy device 160x50
+[    1.261749] archlinux kernel: printk: legacy console [tty0] enabled
+[    1.261754] archlinux kernel: ACPI: Core revision 20260408
+[    1.261759] archlinux kernel: clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604467 ns
+[    1.261764] archlinux kernel: APIC: Switch to symmetric I/O mode setup
+[    1.261768] archlinux kernel: x2apic enabled
+[    1.261776] archlinux kernel: APIC: Switched APIC routing to: physical x2apic
+[    1.261781] archlinux kernel: kvm-guest: APIC: send_IPI_mask() replaced with kvm_send_ipi_mask()
+[    1.261786] archlinux kernel: kvm-guest: APIC: send_IPI_mask_allbutself() replaced with kvm_send_ipi_mask_allbutself()
+[    1.261791] archlinux kernel: kvm-guest: setup PV IPIs
+[    1.261797] archlinux kernel: ..TIMER: vector=0x30 apic1=0 pin1=2 apic2=-1 pin2=-1
+[    1.261802] archlinux kernel: clocksource: tsc-early: mask: 0xffffffffffffffff max_cycles: 0x256bf670eee, max_idle_ns: 440795311217 ns
+[    1.261807] archlinux kernel: Calibrating delay loop (skipped) preset value.. 5192.26 BogoMIPS (lpj=2596132)
+[    1.261812] archlinux kernel: x86/cpu: User Mode Instruction Prevention (UMIP) activated
+[    1.261817] archlinux kernel: Last level iTLB entries: 4KB 512, 2MB 255, 4MB 127
+[    1.261822] archlinux kernel: Last level dTLB entries: 4KB 512, 2MB 255, 4MB 127, 1GB 0
+[    1.261827] archlinux kernel: mitigations: Enabled attack vectors: user_kernel, user_user, guest_host, guest_guest, SMT mitigations: auto
+[    1.261832] archlinux kernel: Speculative Store Bypass: Vulnerable
+[    1.261837] archlinux kernel: Speculative Return Stack Overflow: IBPB-extending microcode not applied!
+[    1.261846] archlinux kernel: Speculative Return Stack Overflow: WARNING: See https://kernel.org/doc/html/latest/admin-guide/hw-vuln/srso.html for mitigation options.
+[    1.261851] archlinux kernel: Transient Scheduler Attacks: Vulnerable: No microcode
+[    1.261856] archlinux kernel: Spectre V2 : Mitigation: Retpolines
+[    1.261860] archlinux kernel: Speculative Return Stack Overflow: Vulnerable: Safe RET, no microcode
+[    1.261865] archlinux kernel: Spectre V1 : Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+[    1.261870] archlinux kernel: Spectre V2 : Spectre v2 / SpectreRSB: Filling RSB on context switch and VMEXIT
+[    1.261875] archlinux kernel: active return thunk: srso_alias_return_thunk
+[    1.261880] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x001: 'x87 floating point registers'
+[    1.261887] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x002: 'SSE registers'
+[    1.261892] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x004: 'AVX registers'
+[    1.261896] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x020: 'AVX-512 opmask'
+[    1.261901] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x040: 'AVX-512 Hi256'
+[    1.261906] archlinux kernel: x86/fpu: Supporting XSAVE feature 0x080: 'AVX-512 ZMM_Hi256'
+[    1.261910] archlinux kernel: x86/fpu: xstate_offset[2]:  576, xstate_sizes[2]:  256
+[    1.261915] archlinux kernel: x86/fpu: xstate_offset[5]:  832, xstate_sizes[5]:   64
+[    1.261920] archlinux kernel: x86/fpu: xstate_offset[6]:  896, xstate_sizes[6]:  512
+[    1.261925] archlinux kernel: x86/fpu: xstate_offset[7]: 1408, xstate_sizes[7]: 1024
+[    1.261930] archlinux kernel: x86/fpu: Enabled xstate features 0xe7, context size is 2432 bytes, using 'compacted' format.
+[    1.261936] archlinux kernel: pid_max: default: 32768 minimum: 301
+[    1.261941] archlinux kernel: landlock: Up and running.
+[    1.261946] archlinux kernel: Yama: becoming mindful.
+[    1.261950] archlinux kernel: LSM support for eBPF active
+[    1.261955] archlinux kernel: Mount-cache hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    1.261960] archlinux kernel: Mountpoint-cache hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    1.261965] archlinux kernel: VFS: Finished mounting rootfs on nullfs
+[    1.261970] archlinux kernel: smpboot: CPU0: AMD EPYC 9V74 80-Core Processor (family: 0x19, model: 0x11, stepping: 0x1)
+[    1.261975] archlinux kernel: Performance Events: PMU not available due to virtualization, using software events only.
+[    1.261981] archlinux kernel: signal: max sigframe size: 3376
+[    1.261986] archlinux kernel: rcu: Hierarchical SRCU implementation.
+[    1.261991] archlinux kernel: rcu:         Max phase no-delay instances is 400.
+[    1.261996] archlinux kernel: Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    1.262064] archlinux kernel: NMI watchdog: Perf NMI watchdog permanently disabled
+[    1.262084] archlinux kernel: smp: Bringing up secondary CPUs ...
+[    1.262090] archlinux kernel: smpboot: x86: Booting SMP configuration:
+[    1.262123] archlinux kernel: .... node  #0, CPUs:      #1
+[    1.262128] archlinux kernel: smp: Brought up 1 node, 2 CPUs
+[    1.262149] archlinux kernel: smpboot: Total of 2 processors activated (10384.52 BogoMIPS)
+[    1.262154] archlinux kernel: Memory: 3918676K/4187916K available (22494K kernel code, 3077K rwdata, 17920K rodata, 4984K init, 4956K bss, 263480K reserved, 0K cma-reserved)
+[    1.263136] archlinux kernel: devtmpfs: initialized
+[    1.263159] archlinux kernel: x86/mm: Memory block size: 128MB
+[    1.263165] archlinux kernel: ACPI: PM: Registering ACPI NVS region [mem 0x00800000-0x00807fff] (32768 bytes)
+[    1.263170] archlinux kernel: ACPI: PM: Registering ACPI NVS region [mem 0x0080b000-0x0080bfff] (4096 bytes)
+[    1.263175] archlinux kernel: ACPI: PM: Registering ACPI NVS region [mem 0x00814000-0x008fffff] (966656 bytes)
+[    1.263180] archlinux kernel: ACPI: PM: Registering ACPI NVS region [mem 0x7fb7f000-0x7fbfefff] (524288 bytes)
+[    1.263185] archlinux kernel: ACPI: PM: Registering ACPI NVS region [mem 0x7ff70000-0x7fffffff] (589824 bytes)
+[    1.263193] archlinux kernel: posixtimers hash table entries: 1024 (order: 2, 16384 bytes, linear)
+[    1.263198] archlinux kernel: futex hash table entries: 512 (32768 bytes on 1 NUMA nodes, total 32 KiB, linear).
+[    1.263203] archlinux kernel: xor: automatically using best checksumming function   avx       
+[    1.263207] archlinux kernel: PM: RTC time: 12:49:19, date: 2026-12-05
+[    1.263212] archlinux kernel: NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    1.263217] archlinux kernel: DMA: preallocated 512 KiB GFP_KERNEL pool for atomic allocations
+[    1.263222] archlinux kernel: DMA: preallocated 512 KiB GFP_KERNEL|GFP_DMA pool for atomic allocations
+[    1.263228] archlinux kernel: DMA: preallocated 512 KiB GFP_KERNEL|GFP_DMA32 pool for atomic allocations
+[    1.263232] archlinux kernel: audit: initializing netlink subsys (disabled)
+[    1.263237] archlinux kernel: audit: type=2000 audit(1796474960.394:1): state=initialized audit_enabled=0 res=1
+[    1.263244] archlinux kernel: thermal_sys: Registered thermal governor 'fair_share'
+[    1.263249] archlinux kernel: thermal_sys: Registered thermal governor 'bang_bang'
+[    1.263254] archlinux kernel: thermal_sys: Registered thermal governor 'step_wise'
+[    1.263259] archlinux kernel: thermal_sys: Registered thermal governor 'user_space'
+[    1.263263] archlinux kernel: thermal_sys: Registered thermal governor 'power_allocator'
+[    1.263268] archlinux kernel: cpuidle: using governor ladder
+[    1.263273] archlinux kernel: cpuidle: using governor menu
+[    1.263278] archlinux kernel: efi: Freeing EFI boot services memory: 41132K
+[    1.263283] archlinux kernel: acpiphp: ACPI Hot Plug PCI Controller Driver version: 0.5
+[    1.263289] archlinux kernel: PCI: ECAM [mem 0xe0000000-0xefffffff] (base 0xe0000000) for domain 0000 [bus 00-ff]
+[    1.263294] archlinux kernel: PCI: Using configuration type 1 for base access
+[    1.263299] archlinux kernel: virt/tdx: TDX not supported by the host platform
+[    1.263305] archlinux kernel: kprobes: kprobe jump-optimization is enabled. All kprobes are optimized if possible.
+[    1.263310] archlinux kernel: HugeTLB: registered 1.00 GiB page size, pre-allocated 0 pages
+[    1.263337] archlinux kernel: HugeTLB: 16380 KiB vmemmap can be freed for a 1.00 GiB page
+[    1.263344] archlinux kernel: HugeTLB: registered 2.00 MiB page size, pre-allocated 0 pages
+[    1.263349] archlinux kernel: HugeTLB: 28 KiB vmemmap can be freed for a 2.00 MiB page
+[    1.263356] archlinux kernel: raid6: using avx512x2 recovery algorithm
+[    1.263361] archlinux kernel: ACPI: Added _OSI(Module Device)
+[    1.263366] archlinux kernel: ACPI: Added _OSI(Processor Device)
+[    1.263370] archlinux kernel: ACPI: Added _OSI(Processor Aggregator Device)
+[    1.263375] archlinux kernel: ACPI: 1 ACPI AML tables successfully acquired and loaded
+[    1.263380] archlinux kernel: ACPI: \_SB_: platform _OSC: OS support mask [006e7eff]
+[    1.263385] archlinux kernel: ACPI: Interpreter enabled
+[    1.263389] archlinux kernel: ACPI: PM: (supports S0 S3 S4 S5)
+[    1.263394] archlinux kernel: ACPI: Using IOAPIC for interrupt routing
+[    1.263399] archlinux kernel: PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    1.263404] archlinux kernel: PCI: Ignoring E820 reservations for host bridge windows
+[    1.263409] archlinux kernel: ACPI: Enabled 2 GPEs in block 00 to 3F
+[    1.263413] archlinux kernel: ACPI: PCI Root Bridge [PCI0] (domain 0000 [bus 00-ff])
+[    1.263645] archlinux kernel: acpi PNP0A08:00: _OSC: OS supports [ExtendedConfig ASPM ClockPM Segments MSI EDR HPX-Type3]
+[    1.263798] archlinux kernel: acpi PNP0A08:00: _OSC: platform does not support [PCIeHotplug LTR DPC]
+[    1.263940] archlinux kernel: acpi PNP0A08:00: _OSC: OS now controls [SHPCHotplug PME AER PCIeCapability]
+[    1.263947] archlinux kernel: PCI host bridge to bus 0000:00
+[    1.264605] archlinux kernel: pci_bus 0000:00: root bus resource [io  0x0000-0x0cf7 window]
+[    1.264736] archlinux kernel: pci_bus 0000:00: root bus resource [io  0x0d00-0xffff window]
+[    1.264866] archlinux kernel: pci_bus 0000:00: root bus resource [mem 0x000a0000-0x000bffff window]
+[    1.264987] archlinux kernel: pci_bus 0000:00: root bus resource [mem 0x80000000-0xdfffffff window]
+[    1.265137] archlinux kernel: pci_bus 0000:00: root bus resource [mem 0xf0000000-0xfebfffff window]
+[    1.265256] archlinux kernel: pci_bus 0000:00: root bus resource [mem 0x380000000000-0x3807ffffffff window]
+[    1.265394] archlinux kernel: pci_bus 0000:00: root bus resource [bus 00-ff]
+[    1.267036] archlinux kernel: pci 0000:00:00.0: [8086:29c0] type 00 class 0x060000 conventional PCI endpoint
+[    1.267184] archlinux kernel: pci 0000:00:01.0: [1234:1111] type 00 class 0x030000 conventional PCI endpoint
+[    1.267352] archlinux kernel: pci 0000:00:01.0: BAR 0 [mem 0x80000000-0x80ffffff pref]
+[    1.267490] archlinux kernel: pci 0000:00:01.0: BAR 2 [mem 0x81013000-0x81013fff]
+[    1.267636] archlinux kernel: pci 0000:00:01.0: ROM [mem 0xffff0000-0xffffffff pref]
+[    1.267767] archlinux kernel: pci 0000:00:01.0: Video device with shadowed ROM at [mem 0x000c0000-0x000dffff]
+[    1.267903] archlinux kernel: pci 0000:00:02.0: [1af4:1000] type 00 class 0x020000 conventional PCI endpoint
+[    1.268060] archlinux kernel: pci 0000:00:02.0: BAR 0 [io  0x60e0-0x60ff]
+[    1.268190] archlinux kernel: pci 0000:00:02.0: BAR 1 [mem 0x81012000-0x81012fff]
+[    1.269810] archlinux kernel: pci 0000:00:02.0: BAR 4 [mem 0x380000000000-0x380000003fff 64bit pref]
+[    1.269966] archlinux kernel: pci 0000:00:03.0: [1af4:1001] type 00 class 0x010000 conventional PCI endpoint
+[    1.270136] archlinux kernel: pci 0000:00:03.0: BAR 0 [io  0x6000-0x607f]
+[    1.270269] archlinux kernel: pci 0000:00:03.0: BAR 1 [mem 0x81011000-0x81011fff]
+[    1.270416] archlinux kernel: pci 0000:00:03.0: BAR 4 [mem 0x380000004000-0x380000007fff 64bit pref]
+[    1.270549] archlinux kernel: pci 0000:00:1f.0: [8086:2918] type 00 class 0x060100 conventional PCI endpoint
+[    1.270681] archlinux kernel: pci 0000:00:1f.0: quirk: [io  0x0600-0x067f] claimed by ICH6 ACPI/GPIO/TCO
+[    1.270819] archlinux kernel: pci 0000:00:1f.2: [8086:2922] type 00 class 0x010601 conventional PCI endpoint
+[    1.270945] archlinux kernel: pci 0000:00:1f.2: BAR 4 [io  0x60c0-0x60df]
+[    1.271113] archlinux kernel: pci 0000:00:1f.2: BAR 5 [mem 0x81010000-0x81010fff]
+[    1.272720] archlinux kernel: pci 0000:00:1f.3: [8086:2930] type 00 class 0x0c0500 conventional PCI endpoint
+[    1.272856] archlinux kernel: pci 0000:00:1f.3: BAR 4 [io  0x6080-0x60bf]
+[    1.272864] archlinux kernel: ACPI: PCI: Interrupt link LNKA configured for IRQ 10
+[    1.272870] archlinux kernel: ACPI: PCI: Interrupt link LNKB configured for IRQ 10
+[    1.272876] archlinux kernel: ACPI: PCI: Interrupt link LNKC configured for IRQ 11
+[    1.272891] archlinux kernel: ACPI: PCI: Interrupt link LNKD configured for IRQ 11
+[    1.272897] archlinux kernel: ACPI: PCI: Interrupt link LNKE configured for IRQ 10
+[    1.272902] archlinux kernel: ACPI: PCI: Interrupt link LNKF configured for IRQ 10
+[    1.272908] archlinux kernel: ACPI: PCI: Interrupt link LNKG configured for IRQ 11
+[    1.272913] archlinux kernel: ACPI: PCI: Interrupt link LNKH configured for IRQ 11
+[    1.272918] archlinux kernel: ACPI: PCI: Interrupt link GSIA configured for IRQ 16
+[    1.272924] archlinux kernel: ACPI: PCI: Interrupt link GSIB configured for IRQ 17
+[    1.272929] archlinux kernel: ACPI: PCI: Interrupt link GSIC configured for IRQ 18
+[    1.272937] archlinux kernel: ACPI: PCI: Interrupt link GSID configured for IRQ 19
+[    1.272942] archlinux kernel: ACPI: PCI: Interrupt link GSIE configured for IRQ 20
+[    1.272947] archlinux kernel: ACPI: PCI: Interrupt link GSIF configured for IRQ 21
+[    1.272952] archlinux kernel: ACPI: PCI: Interrupt link GSIG configured for IRQ 22
+[    1.272958] archlinux kernel: ACPI: PCI: Interrupt link GSIH configured for IRQ 23
+[    1.272963] archlinux kernel: iommu: Default domain type: Translated
+[    1.272968] archlinux kernel: iommu: DMA domain TLB invalidation policy: lazy mode
+[    1.272973] archlinux kernel: SCSI subsystem initialized
+[    1.272979] archlinux kernel: libata version 3.00 loaded.
+[    1.272988] archlinux kernel: ACPI: bus type USB registered
+[    1.272994] archlinux kernel: usbcore: registered new interface driver usbfs
+[    1.273030] archlinux kernel: usbcore: registered new interface driver hub
+[    1.273036] archlinux kernel: usbcore: registered new device driver usb
+[    1.273041] archlinux kernel: EDAC MC: Ver: 3.0.0
+[    1.273046] archlinux kernel: efivars: Registered efivars operations
+[    1.273051] archlinux kernel: NetLabel: Initializing
+[    1.273057] archlinux kernel: NetLabel:  domain hash size = 128
+[    1.273062] archlinux kernel: NetLabel:  protocols = UNLABELED CIPSOv4 CALIPSO
+[    1.273072] archlinux kernel: NetLabel:  unlabeled traffic allowed by default
+[    1.273077] archlinux kernel: mctp: management component transport protocol core
+[    1.273082] archlinux kernel: NET: Registered PF_MCTP protocol family
+[    1.273087] archlinux kernel: PCI: Using ACPI for IRQ routing
+[    1.273092] archlinux kernel: PCI: pci_cache_line_size set to 64 bytes
+[    1.273098] archlinux kernel: e820: register RAM buffer resource [mem 0x0080b000-0x008fffff]
+[    1.273103] archlinux kernel: e820: register RAM buffer resource [mem 0x00814000-0x008fffff]
+[    1.273108] archlinux kernel: e820: register RAM buffer resource [mem 0x7e127000-0x7fffffff]
+[    1.273113] archlinux kernel: e820: register RAM buffer resource [mem 0x7ed3f000-0x7fffffff]
+[    1.273121] archlinux kernel: e820: register RAM buffer resource [mem 0x7f8ed000-0x7fffffff]
+[    1.273126] archlinux kernel: e820: register RAM buffer resource [mem 0x7feec000-0x7fffffff]
+[    1.273266] archlinux kernel: pci 0000:00:01.0: vgaarb: setting as boot VGA device
+[    1.273416] archlinux kernel: pci 0000:00:01.0: vgaarb: bridge control possible
+[    1.273545] archlinux kernel: pci 0000:00:01.0: vgaarb: VGA device added: decodes=io+mem,owns=io+mem,locks=none
+[    1.273552] archlinux kernel: vgaarb: loaded
+[    1.273558] archlinux kernel: hpet0: at MMIO 0xfed00000, IRQs 2, 8, 0
+[    1.273563] archlinux kernel: hpet0: 3 comparators, 64-bit 100.000000 MHz counter
+[    1.273577] archlinux kernel: clocksource: Switched to clocksource kvm-clock
+[    1.273585] archlinux kernel: VFS: Disk quotas dquot_6.6.0
+[    1.273590] archlinux kernel: VFS: Dquot-cache hash table entries: 512 (4096 bytes)
+[    1.273734] archlinux kernel: acpi PNP0C01:00: Reserved [mem 0xe0000000-0xefffffff]
+[    1.273742] archlinux kernel: pnp: PnP ACPI init
+[    1.273748] archlinux kernel: pnp: PnP ACPI: found 4 devices
+[    1.273753] archlinux kernel: clocksource: acpi_pm: mask: 0xffffff max_cycles: 0xffffff, max_idle_ns: 2085701024 ns
+[    1.273758] archlinux kernel: NET: Registered PF_INET protocol family
+[    1.273764] archlinux kernel: IP idents hash table entries: 65536 (order: 7, 524288 bytes, linear)
+[    1.273769] archlinux kernel: tcp_listen_portaddr_hash hash table entries: 2048 (order: 3, 32768 bytes, linear)
+[    1.273774] archlinux kernel: Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    1.273779] archlinux kernel: TCP established hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    1.273786] archlinux kernel: TCP bind hash table entries: 32768 (order: 8, 1048576 bytes, linear)
+[    1.273791] archlinux kernel: TCP: Hash tables configured (established 32768 bind 32768)
+[    1.273796] archlinux kernel: MPTCP token hash table entries: 4096 (order: 5, 98304 bytes, linear)
+[    1.273802] archlinux kernel: UDP hash table entries: 2048 (order: 5, 131072 bytes, linear)
+[    1.273807] archlinux kernel: NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    1.273812] archlinux kernel: NET: Registered PF_XDP protocol family
+[    1.273938] archlinux kernel: pci_bus 0000:00: resource 4 [io  0x0000-0x0cf7 window]
+[    1.275559] archlinux kernel: pci_bus 0000:00: resource 5 [io  0x0d00-0xffff window]
+[    1.275690] archlinux kernel: pci_bus 0000:00: resource 6 [mem 0x000a0000-0x000bffff window]
+[    1.275812] archlinux kernel: pci_bus 0000:00: resource 7 [mem 0x80000000-0xdfffffff window]
+[    1.275931] archlinux kernel: pci_bus 0000:00: resource 8 [mem 0xf0000000-0xfebfffff window]
+[    1.276080] archlinux kernel: pci_bus 0000:00: resource 9 [mem 0x380000000000-0x3807ffffffff window]
+[    1.276087] archlinux kernel: PCI: CLS 0 bytes, default 64
+[    1.276093] archlinux kernel: Trying to unpack rootfs image as initramfs...
+[    1.276098] archlinux kernel: Freeing initrd memory: 21116K
+[    1.276103] archlinux kernel: PCI-DMA: Using software bounce buffering for IO (SWIOTLB)
+[    1.276108] archlinux kernel: software IO TLB: mapped [mem 0x0000000077ede000-0x000000007bede000] (64MB)
+[    1.276113] archlinux kernel: clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x256bf670eee, max_idle_ns: 440795311217 ns
+[    1.276118] archlinux kernel: Initialise system trusted keyrings
+[    1.276123] archlinux kernel: Key type blacklist registered
+[    1.276131] archlinux kernel: workingset: timestamp_bits=36 (anon: 31) max_order=20 bucket_order=0 (anon: 0)
+[    1.276136] archlinux kernel: fuse: init (API version 7.46)
+[    1.276141] archlinux kernel: integrity: Platform Keyring initialized
+[    1.276145] archlinux kernel: integrity: Machine keyring initialized
+[    1.276150] archlinux kernel: Key type asymmetric registered
+[    1.276155] archlinux kernel: Asymmetric key parser 'x509' registered
+[    1.276160] archlinux kernel: Block layer SCSI generic (bsg) driver version 0.4 loaded (major 245)
+[    1.276165] archlinux kernel: io scheduler mq-deadline registered
+[    1.276170] archlinux kernel: io scheduler kyber registered
+[    1.276177] archlinux kernel: io scheduler bfq registered
+[    1.276182] archlinux kernel: raid6: skipped pq benchmark and selected avx512x4
+[    1.276187] archlinux kernel: ledtrig-cpu: registered to indicate activity on CPUs
+[    1.276192] archlinux kernel: input: Power Button as /devices/platform/LNXPWRBN:00/input/input0
+[    1.276197] archlinux kernel: ACPI: button: Power Button [PWRF]
+[    1.276202] archlinux kernel: ACPI: \_SB_.GSIG: Enabled at IRQ 22
+[    1.276207] archlinux kernel: ACPI: \_SB_.GSIH: Enabled at IRQ 23
+[    1.276212] archlinux kernel: Serial: 8250/16550 driver, 32 ports, IRQ sharing enabled
+[    1.276218] archlinux kernel: 00:03: ttyS0 I/O:0x3f8 (irq = 4, base_baud = 115200) is a 16550A
+[    1.276225] archlinux kernel: Non-volatile memory driver v1.3
+[    1.276229] archlinux kernel: ACPI: bus type drm_connector registered
+[    1.276406] archlinux kernel: virtio_blk virtio1: 2/0/0 default/read/poll queues
+[    1.276541] archlinux kernel: virtio_blk virtio1: [vda] 62914560 512-byte logical blocks (32.2 GB/30.0 GiB)
+[    1.276548] archlinux kernel:  vda: vda1 vda2
+[    1.276553] archlinux kernel: ACPI: \_SB_.GSIA: Enabled at IRQ 16
+[    1.276682] archlinux kernel: ahci 0000:00:1f.2: AHCI vers 0001.0000, 32 command slots, 1.5 Gbps, SATA mode
+[    1.276813] archlinux kernel: ahci 0000:00:1f.2: 6/6 ports implemented (port mask 0x3f)
+[    1.278416] archlinux kernel: ahci 0000:00:1f.2: flags: 64bit ncq only 
+[    1.278586] archlinux kernel: scsi host0: ahci
+[    1.278734] archlinux kernel: scsi host1: ahci
+[    1.278879] archlinux kernel: scsi host2: ahci
+[    1.279060] archlinux kernel: scsi host3: ahci
+[    1.279209] archlinux kernel: scsi host4: ahci
+[    1.279390] archlinux kernel: scsi host5: ahci
+[    1.279399] archlinux kernel: ata1: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010100 irq 27 lpm-pol 1
+[    1.279405] archlinux kernel: ata2: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010180 irq 27 lpm-pol 1
+[    1.279410] archlinux kernel: ata3: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010200 irq 27 lpm-pol 1
+[    1.279415] archlinux kernel: ata4: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010280 irq 27 lpm-pol 1
+[    1.279420] archlinux kernel: ata5: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010300 irq 27 lpm-pol 1
+[    1.279426] archlinux kernel: ata6: SATA max UDMA/133 abar m4096@0x81010000 port 0x81010380 irq 27 lpm-pol 1
+[    1.279431] archlinux kernel: usbcore: registered new interface driver usbserial_generic
+[    1.279439] archlinux kernel: usbserial: USB Serial support registered for generic
+[    1.279444] archlinux kernel: i8042: PNP: PS/2 Controller [PNP0303:KBD,PNP0f13:MOU] at 0x60,0x64 irq 1,12
+[    1.279449] archlinux kernel: serio: i8042 KBD port at 0x60,0x64 irq 1
+[    1.279454] archlinux kernel: serio: i8042 AUX port at 0x60,0x64 irq 12
+[    1.279596] archlinux kernel: rtc_cmos PNP0B00:00: RTC can wake from S4
+[    1.279727] archlinux kernel: rtc_cmos PNP0B00:00: registered as rtc0
+[    1.279734] archlinux kernel: input: AT Translated Set 2 keyboard as /devices/platform/i8042/serio0/input/input1
+[    1.281369] archlinux kernel: rtc_cmos PNP0B00:00: setting system clock to 2026-12-05T12:49:20 UTC (1796474960)
+[    1.281511] archlinux kernel: rtc_cmos PNP0B00:00: alarms up to one day, y3k, 242 bytes nvram
+[    1.281652] archlinux kernel: simple-framebuffer simple-framebuffer.0: [drm] Registered 1 planes with drm panic
+[    1.281659] archlinux kernel: [drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
+[    1.281665] archlinux kernel: Console: switching to colour frame buffer device 160x50
+[    1.281794] archlinux kernel: simple-framebuffer simple-framebuffer.0: [drm] fb0: simpledrmdrmfb frame buffer device
+[    1.281801] archlinux kernel: hid: raw HID events driver (C) Jiri Kosina
+[    1.281807] archlinux kernel: usbcore: registered new interface driver usbhid
+[    1.281815] archlinux kernel: usbhid: USB HID core driver
+[    1.281820] archlinux kernel: drop_monitor: Initializing network drop monitor service
+[    1.281825] archlinux kernel: NET: Registered PF_INET6 protocol family
+[    1.281830] archlinux kernel: Segment Routing with IPv6
+[    1.281835] archlinux kernel: RPL Segment Routing with IPv6
+[    1.281840] archlinux kernel: In-situ OAM (IOAM) with IPv6
+[    1.281845] archlinux kernel: NET: Registered PF_PACKET protocol family
+[    1.281850] archlinux kernel: IPI shorthand broadcast: enabled
+[    1.281855] archlinux kernel: sched_clock: Marking stable (836009142, 2242131)->(852642269, -14390996)
+[    1.281862] archlinux kernel: registered taskstats version 1
+[    1.281867] archlinux kernel: Loading compiled-in X.509 certificates
+[    1.281872] archlinux kernel: Loaded X.509 cert 'Build time autogenerated kernel key: 56f2914db8ad470f3eebe7092a52ac3e348188b7'
+[    1.281877] archlinux kernel: zswap: loaded using pool zstd
+[    1.281882] archlinux kernel: Demotion targets for Node 0: null
+[    1.281887] archlinux kernel: Key type .fscrypt registered
+[    1.283383] archlinux kernel: Key type fscrypt-provisioning registered
+[    1.283392] archlinux kernel: Btrfs loaded, zoned=yes, fsverity=yes
+[    1.283398] archlinux kernel: Key type big_key registered
+[    1.283406] archlinux kernel: PM:   Magic number: 6:472:834
+[    1.283412] archlinux kernel: RAS: Correctable Errors collector initialized.
+[    1.283417] archlinux kernel: clk: Disabling unused clocks
+[    1.283422] archlinux kernel: PM: genpd: Disabling unused power domains
+[    1.283427] archlinux kernel: ata4: SATA link down (SStatus 0 SControl 300)
+[    1.283432] archlinux kernel: ata3: SATA link up 1.5 Gbps (SStatus 113 SControl 300)
+[    1.283437] archlinux kernel: ata5: SATA link down (SStatus 0 SControl 300)
+[    1.283442] archlinux kernel: ata1: SATA link down (SStatus 0 SControl 300)
+[    1.283447] archlinux kernel: ata2: SATA link down (SStatus 0 SControl 300)
+[    1.283454] archlinux kernel: ata6: SATA link down (SStatus 0 SControl 300)
+[    1.283459] archlinux kernel: ata3.00: ATAPI: QEMU DVD-ROM, 2.5+, max UDMA/100
+[    1.283464] archlinux kernel: ata3.00: applying bridge limits
+[    1.283469] archlinux kernel: ata3.00: configured for UDMA/100
+[    1.283663] archlinux kernel: scsi 2:0:0:0: CD-ROM            QEMU     QEMU DVD-ROM     2.5+ PQ: 0 ANSI: 5
+[    1.283671] archlinux kernel: Freeing unused decrypted memory: 2028K
+[    1.283676] archlinux kernel: Freeing unused kernel image (initmem) memory: 4984K
+[    1.283681] archlinux kernel: Write protecting the kernel read-only data: 40960k
+[    1.283688] archlinux kernel: Freeing unused kernel image (text/rodata gap) memory: 32K
+[    1.283693] archlinux kernel: Freeing unused kernel image (rodata/data gap) memory: 512K
+[    1.283698] archlinux kernel: x86/mm: Checked W+X mappings: passed, no W+X pages found.
+[    1.283703] archlinux kernel: rodata_test: all tests were successful
+[    1.283708] archlinux kernel: Run /init as init process
+[    1.283713] archlinux kernel:   with arguments:
+[    1.283718] archlinux kernel:     /init
+[    1.283723] archlinux kernel:     splash
+[    1.283728] archlinux kernel:   with environment:
+[    1.283735] archlinux kernel:     HOME=/
+[    1.283740] archlinux kernel:     TERM=linux
+[    1.283746] archlinux systemd[1]: Successfully made /usr/ read-only.
+[    1.283753] archlinux systemd[1]: systemd 262.2-1-arch running in system mode (+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE)
+[    1.283759] archlinux systemd[1]: Detected virtualization kvm.
+[    1.283765] archlinux systemd[1]: Detected architecture x86-64.
+[    1.283770] archlinux systemd[1]: Running in initrd.
+[    1.283777] archlinux systemd[1]: Received regular credentials: simurvan.e2e.chain
+[    1.283784] archlinux systemd[1]: Acquired 1 regular credentials, 0 untrusted credentials.
+[    1.283789] archlinux systemd[1]: Initializing machine ID from random generator.
+[    1.283794] archlinux systemd[1]: Queued start job for default target Initrd Default Target.
+[    1.283800] archlinux systemd[1]: Expecting device /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1...
+[    1.283805] archlinux systemd[1]: Reached target Path Units.
+[    1.283810] archlinux systemd[1]: Reached target Slice Units.
+[    1.283816] archlinux systemd[1]: Reached target Swaps.
+[    1.283821] archlinux systemd[1]: Reached target Timer Units.
+[    1.283829] archlinux systemd[1]: Listening on Journal Socket (/dev/log).
+[    1.283834] archlinux systemd[1]: Listening on Journal Sockets.
+[    1.283840] archlinux systemd[1]: TPM PCR Measurements skipped, unmet condition check ConditionSecurity=measured-os
+[    1.283845] archlinux systemd[1]: Listening on udev Kernel Socket.
+[    1.283851] archlinux systemd[1]: Listening on udev Varlink Socket.
+[    1.283856] archlinux systemd[1]: Reached target Socket Units.
+[    1.283861] archlinux systemd[1]: Create List of Static Device Nodes skipped, unmet condition check ConditionFileNotEmpty=/lib/modules/7.3.5-arch1-1/modules.devname
+[    1.283867] archlinux systemd[1]: Starting Journal Service...
+[    1.283874] archlinux systemd[1]: Starting Load Kernel Modules...
+[    1.283880] archlinux systemd[1]: TPM PCR OS Separator skipped, unmet condition check ConditionSecurity=measured-os
+[    1.283885] archlinux systemd[1]: TPM PCR Barrier (initrd) skipped, unmet condition check ConditionSecurity=measured-os
+[    1.283890] archlinux systemd[1]: Starting Create Static Device Nodes in /dev...
+[    1.283896] archlinux systemd[1]: Early TPM SRK Setup skipped, unmet condition check ConditionSecurity=measured-os
+[    1.283901] archlinux systemd[1]: TPM PCR NvPCR Initialization Separator skipped, unmet condition check ConditionSecurity=measured-os
+[    1.283907] archlinux systemd[1]: Starting Coldplug All udev Devices...
+[    1.283912] archlinux systemd[1]: Starting Virtual Console Setup...
+[    1.283919] archlinux systemd[1]: Finished Create Static Device Nodes in /dev.
+[    1.283925] archlinux systemd[1]: Reached target Preparation for Local File Systems.
+[    1.283930] archlinux systemd[1]: Reached target Local File Systems.
+[    1.283952] archlinux systemd-journald[95]: Collecting audit messages is disabled.
+[    1.283966] archlinux systemd[1]: Starting Rule-based Manager for Device Events and Files...
+[    1.283974] archlinux systemd[1]: Finished Load Kernel Modules.
+[    1.283979] archlinux systemd[1]: Finished Virtual Console Setup.
+[    1.283987] archlinux systemd-journald[95]: Journal started
+[    1.284027] archlinux systemd-journald[95]: Runtime Journal (/run/log/journal/369847fd31fd4732a52506957ead0e86) is 8M, max 78M, 70M free.
+[    1.253312] archlinux systemd-modules-load[96]: Using 2 probe threads
+[    1.255358] archlinux systemd-modules-load[96]: Module 'atkbd' is built in
+[    1.255364] archlinux systemd-modules-load[96]: Module 'i8042' is built in
+[    1.286229] archlinux systemd[1]: Started Journal Service.
+[    1.288105] archlinux systemd[1]: Starting Create System Files and Directories...
+[    1.296200] archlinux systemd[1]: Started Rule-based Manager for Device Events and Files.
+[    1.303423] archlinux systemd[1]: Finished Create System Files and Directories.
+[    1.410666] archlinux systemd[1]: Finished Coldplug All udev Devices.
+[    1.410790] archlinux systemd[1]: Reached target System Initialization.
+[    1.413782] archlinux systemd[1]: Starting Show Plymouth Boot Screen...
+[    1.436286] archlinux systemd[1]: Received SIGRTMIN+20 from PID 134 (plymouthd).
+[    1.458717] archlinux systemd[1]: Received SIGRTMIN+20 from PID 134 (plymouthd).
+[    1.459620] archlinux systemd[1]: Started Show Plymouth Boot Screen.
+[    1.460234] archlinux systemd[1]: Started Forward Password Requests to Plymouth Directory Watch.
+[    1.460508] archlinux systemd[1]: Reached target Basic System.
+[    1.460755] archlinux systemd[1]: Early Battery Level Check skipped, unmet condition check ConditionDirectoryNotEmpty=/sys/class/power_supply
+[    1.460807] archlinux systemd[1]: Display Boot-Time Emergency Messages In Full Screen skipped, unmet condition check ConditionVirtualization=no
+[    1.472256] archlinux systemd[1]: Found device /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1.
+[    1.472452] archlinux systemd[1]: Reached target Initrd Root Device.
+[    1.473168] archlinux systemd[1]: Starting File System Check on /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1...
+[    1.495471] archlinux systemd[1]: Finished File System Check on /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1.
+[    1.505081] archlinux kernel: Console: switching to colour dummy device 160x50
+[    1.507032] archlinux kernel: lpc_ich 0000:00:1f.0: I/O space for GPIO uninitialized
+[    1.510076] archlinux kernel: bochs-drm 0000:00:01.0: vgaarb: deactivate vga console
+[    1.510265] archlinux kernel: [drm] Found bochs VGA, ID 0xb0c5.
+[    1.510274] archlinux kernel: [drm] Framebuffer size 16384 kB @ 0x80000000, mmio @ 0x81013000.
+[    1.510285] archlinux kernel: bochs-drm 0000:00:01.0: [drm] Registered 1 planes with drm panic
+[    1.511433] archlinux systemd[1]: systemd-vconsole-setup.service: Deactivated successfully.
+[    1.511637] archlinux systemd[1]: Stopped Virtual Console Setup.
+[    1.511721] archlinux systemd[1]: Stopping Virtual Console Setup...
+[    1.514047] archlinux kernel: [drm] Initialized bochs-drm 1.0.0 for 0000:00:01.0 on minor 0
+[    1.514433] archlinux systemd[1]: Starting Virtual Console Setup...
+[    1.520898] archlinux systemd[1]: systemd-vconsole-setup.service: Deactivated successfully.
+[    1.521037] archlinux kernel: fbcon: bochs-drmdrmfb (fb0) is primary device
+[    1.521049] archlinux kernel: Console: switching to colour frame buffer device 160x50
+[    1.521058] archlinux kernel: bochs-drm 0000:00:01.0: [drm] fb0: bochs-drmdrmfb frame buffer device
+[    1.522240] archlinux systemd[1]: Stopped Virtual Console Setup.
+[    1.523081] archlinux systemd[1]: Starting Virtual Console Setup...
+[    1.528025] archlinux kernel: sr 2:0:0:0: [sr0] scsi3-mmc drive: 4x/4x cd/rw xa/form2 tray
+[    1.537498] archlinux systemd[1]: systemd-vconsole-setup.service: Deactivated successfully.
+[    1.537680] archlinux systemd[1]: Stopped Virtual Console Setup.
+[    1.540089] archlinux systemd[1]: Starting Virtual Console Setup...
+[    1.543061] archlinux kernel: cdrom: Uniform CD-ROM driver Revision: 3.20
+[    1.549260] archlinux systemd-vconsole-setup[152]: All allocated virtual consoles are busy, will not configure key mapping and font.
+[    1.550439] archlinux systemd[1]: Finished Virtual Console Setup.
+[    1.557135] archlinux kernel: sr 2:0:0:0: Attached scsi CD-ROM sr0
+[    2.247129] archlinux systemd[1]: Mounting /sysroot...
+[    2.260064] archlinux kernel: BTRFS: device label simurvan devid 1 transid 33 /dev/vda2 (254:2) scanned by mount (163)
+[    2.261081] archlinux kernel: BTRFS info (device vda2): first mount of filesystem 05805d57-8368-4cc9-9911-45b4c7814ed1
+[    2.261099] archlinux kernel: BTRFS info (device vda2): using crc32c checksum algorithm
+[    2.264052] archlinux kernel: BTRFS info (device vda2): turning on async discard
+[    2.264070] archlinux kernel: BTRFS info (device vda2): enabling free space tree
+[    2.264669] archlinux systemd[1]: Mounted /sysroot.
+[    2.265142] archlinux systemd[1]: Reached target Initrd Root File System.
+[    2.265855] archlinux systemd[1]: Starting Mountpoints Configured in the Real Root...
+[    2.279043] archlinux systemd[1]: initrd-parse-etc.service: Deactivated successfully.
+[    2.279280] archlinux systemd[1]: Finished Mountpoints Configured in the Real Root.
+[    2.279381] archlinux systemd[1]: initrd-parse-etc.service: Triggering OnSuccess= dependencies.
+[    2.279541] archlinux systemd[1]: Reached target Initrd File Systems.
+[    2.279578] archlinux systemd[1]: Reached target Initrd Default Target.
+[    2.280365] archlinux systemd[1]: Starting Cleaning Up and Shutting Down Daemons...
+[    2.295234] archlinux systemd[1]: Stopped target Initrd Default Target.
+[    2.295406] archlinux systemd[1]: Stopped target Basic System.
+[    2.295537] archlinux systemd[1]: Stopped target Initrd Root Device.
+[    2.295660] archlinux systemd[1]: Stopped target Path Units.
+[    2.295783] archlinux systemd[1]: Stopped target Slice Units.
+[    2.295907] archlinux systemd[1]: Stopped target Socket Units.
+[    2.296093] archlinux systemd[1]: Stopped target System Initialization.
+[    2.296222] archlinux systemd[1]: Stopped target Swaps.
+[    2.296370] archlinux systemd[1]: Stopped target Timer Units.
+[    2.297175] archlinux systemd[1]: Starting Plymouth switch root service...
+[    2.297271] archlinux systemd[1]: systemd-modules-load.service: Deactivated successfully.
+[    2.297445] archlinux systemd[1]: Stopped Load Kernel Modules.
+[    2.297599] archlinux systemd[1]: systemd-tmpfiles-setup.service: Deactivated successfully.
+[    2.297688] archlinux systemd[1]: Stopped Create System Files and Directories.
+[    2.297936] archlinux systemd[1]: Stopped target Local File Systems.
+[    2.298156] archlinux systemd[1]: Stopped target Preparation for Local File Systems.
+[    2.298280] archlinux systemd[1]: systemd-udev-trigger.service: Deactivated successfully.
+[    2.298435] archlinux systemd[1]: Stopped Coldplug All udev Devices.
+[    2.298682] archlinux systemd[1]: Stopping Rule-based Manager for Device Events and Files...
+[    2.305483] archlinux systemd[1]: initrd-cleanup.service: Deactivated successfully.
+[    2.305754] archlinux systemd[1]: Finished Cleaning Up and Shutting Down Daemons.
+[    2.309250] archlinux systemd[1]: systemd-udevd.service: Deactivated successfully.
+[    2.309671] archlinux systemd[1]: Stopped Rule-based Manager for Device Events and Files.
+[    2.310292] archlinux systemd[1]: systemd-udevd-varlink.socket: Deactivated successfully.
+[    2.310661] archlinux systemd[1]: Closed udev Varlink Socket.
+[    2.311660] archlinux systemd[1]: Starting Cleanup udev Database...
+[    2.311762] archlinux systemd[1]: systemd-tmpfiles-setup-dev.service: Deactivated successfully.
+[    2.311836] archlinux systemd[1]: Stopped Create Static Device Nodes in /dev.
+[    2.326764] archlinux systemd[1]: initrd-udevadm-cleanup-db.service: Deactivated successfully.
+[    2.326961] archlinux systemd[1]: Finished Cleanup udev Database.
+[    2.327482] archlinux systemd[1]: Reached target Switch Root.
+[    2.336085] archlinux systemd[1]: Finished Plymouth switch root service.
+[    2.337157] archlinux systemd[1]: Starting Switch Root...
+[    2.349211] archlinux systemd[1]: Switching root.
+[    2.383436] archlinux systemd-journald[95]: Journal stopped
+[    2.834943] simurvan-e2e systemd-journald[95]: Received SIGTERM from PID 1 (systemd).
+[    2.834990] simurvan-e2e kernel: NET: Registered PF_VSOCK protocol family
+[    2.835050] simurvan-e2e systemd[1]: systemd 262.2-1-arch running in system mode (+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE)
+[    2.835070] simurvan-e2e systemd[1]: Detected virtualization kvm.
+[    2.835080] simurvan-e2e systemd[1]: Detected architecture x86-64.
+[    2.835092] simurvan-e2e systemd[1]: Received regular credentials: simurvan.e2e.chain
+[    2.835105] simurvan-e2e systemd[1]: Acquired 1 regular credentials, 0 untrusted credentials.
+[    2.835116] simurvan-e2e systemd[1]: Hostname set to <simurvan-e2e>.
+[    2.835131] simurvan-e2e systemd[1]: bpf-restrict-fs: LSM BPF program attached
+[    2.835142] simurvan-e2e kernel: zram: Added device: zram0
+[    2.835153] simurvan-e2e systemd[1]: initrd-switch-root.service: Deactivated successfully.
+[    2.835166] simurvan-e2e systemd[1]: Stopped Switch Root.
+[    2.835178] simurvan-e2e systemd[1]: systemd-journald.service: Scheduled restart job, restart counter is at 1.
+[    2.835187] simurvan-e2e systemd[1]: Created slice Slice /system/dirmngr.
+[    2.835199] simurvan-e2e systemd[1]: Created slice Slice /system/getty.
+[    2.835208] simurvan-e2e systemd[1]: Created slice Slice /system/gpg-agent.
+[    2.835225] simurvan-e2e systemd[1]: Created slice Slice /system/gpg-agent-browser.
+[    2.835243] simurvan-e2e systemd[1]: Created slice Slice /system/gpg-agent-extra.
+[    2.835255] simurvan-e2e systemd[1]: Created slice Slice /system/gpg-agent-ssh.
+[    2.835267] simurvan-e2e systemd[1]: Created slice Slice /system/keyboxd.
+[    2.835280] simurvan-e2e systemd[1]: Created slice Slice /system/modprobe.
+[    2.835317] simurvan-e2e systemd[1]: Created slice Slice /system/systemd-fsck.
+[    2.835335] simurvan-e2e systemd[1]: Created slice Slice /system/systemd-zram-setup.
+[    2.835348] simurvan-e2e systemd[1]: Created slice User and Session Slice.
+[    2.835357] simurvan-e2e systemd[1]: Dispatch Password Requests to Console Directory Watch skipped, unmet condition check ConditionPathExists=!/run/plymouth/pid
+[    2.835364] simurvan-e2e systemd[1]: Started Forward Password Requests to Wall Directory Watch.
+[    2.835372] simurvan-e2e systemd[1]: Set up automount Arbitrary Executable File Formats File System Automount Point.
+[    2.835379] simurvan-e2e systemd[1]: Expecting device /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1...
+[    2.835389] simurvan-e2e systemd[1]: Expecting device /dev/disk/by-uuid/75E3-33F8...
+[    2.835398] simurvan-e2e systemd[1]: Expecting device /dev/zram0...
+[    2.835406] simurvan-e2e systemd[1]: Reached target Local dm-clone Devices.
+[    2.835415] simurvan-e2e systemd[1]: Reached target Image Downloads.
+[    2.835425] simurvan-e2e systemd[1]: Stopped target Switch Root.
+[    2.835432] simurvan-e2e systemd[1]: Stopped target Initrd File Systems.
+[    2.835439] simurvan-e2e systemd[1]: Stopped target Initrd Root File System.
+[    2.835446] simurvan-e2e systemd[1]: Reached target Local Integrity Protected Volumes.
+[    2.835454] simurvan-e2e systemd[1]: Reached target Path Units.
+[    2.835464] simurvan-e2e systemd[1]: Reached target Remote File Systems.
+[    2.835471] simurvan-e2e systemd[1]: Reached target Slice Units.
+[    2.835478] simurvan-e2e systemd[1]: Reached target Local Verity Protected Volumes.
+[    2.835488] simurvan-e2e systemd[1]: Listening on Device-mapper event daemon FIFOs.
+[    2.835495] simurvan-e2e systemd[1]: Listening on Query the User Interactively for a Password.
+[    2.835503] simurvan-e2e systemd[1]: Listening on Process Core Dump Socket.
+[    2.835512] simurvan-e2e systemd[1]: Listening on Credential Encryption/Decryption.
+[    2.835519] simurvan-e2e systemd[1]: Listening on Disk Encryption Enrollment Service Socket.
+[    2.835527] simurvan-e2e systemd[1]: Listening on Factory Reset Management.
+[    2.835536] simurvan-e2e systemd[1]: Listening on Hostname Service Socket.
+[    2.835546] simurvan-e2e systemd[1]: Listening on Console Output Muting Service Socket.
+[    2.835557] simurvan-e2e systemd[1]: TPM PCR Measurements skipped, unmet condition check ConditionSecurity=measured-os
+[    2.835570] simurvan-e2e systemd[1]: Make TPM PCR Policy skipped, unmet condition check ConditionSecurity=measured-uki
+[    2.835582] simurvan-e2e systemd[1]: Listening on Disk Repartitioning Service Socket.
+[    2.835591] simurvan-e2e systemd[1]: Listening on Simple Block Device Backed Storage Provider.
+[    2.835601] simurvan-e2e systemd[1]: Listening on Simple File System Backed Storage Provider.
+[    2.835610] simurvan-e2e systemd[1]: Listening on System Install Tool.
+[    2.835617] simurvan-e2e systemd[1]: Listening on System Updates.
+[    2.835628] simurvan-e2e systemd[1]: Listening on udev Varlink Socket.
+[    2.835638] simurvan-e2e systemd[1]: Listening on User Database Manager Socket.
+[    2.835649] simurvan-e2e systemd[1]: Mounting Huge Pages File System...
+[    2.835662] simurvan-e2e systemd[1]: Mounting POSIX Message Queue File System...
+[    2.835677] simurvan-e2e systemd[1]: Mounting Kernel Debug File System...
+[    2.835687] simurvan-e2e systemd[1]: Mounting Kernel Trace File System...
+[    2.835698] simurvan-e2e systemd[1]: Starting Create List of Static Device Nodes...
+[    2.835711] simurvan-e2e systemd[1]: Load Kernel Module configfs skipped, unmet condition check ConditionKernelModuleLoaded=!configfs
+[    2.835722] simurvan-e2e systemd[1]: Mounting Kernel Configuration File System...
+[    2.835733] simurvan-e2e systemd[1]: Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[    2.835747] simurvan-e2e systemd[1]: Load Kernel Module fuse skipped, unmet condition check ConditionKernelModuleLoaded=!fuse
+[    2.835754] simurvan-e2e systemd[1]: Mounting FUSE Control File System...
+[    2.835763] simurvan-e2e systemd[1]: plymouth-switch-root.service: Deactivated successfully.
+[    2.835771] simurvan-e2e systemd[1]: Stopped Plymouth switch root service.
+[    2.835778] simurvan-e2e systemd[1]: systemd-fsck-root.service: Deactivated successfully.
+[    2.835785] simurvan-e2e systemd[1]: Stopped File System Check on Root Device.
+[    2.835793] simurvan-e2e systemd[1]: Clear Stale Hibernate Storage Info skipped, unmet condition check ConditionPathExists=/sys/firmware/efi/efivars/HibernateLocation-8cf2644b-4b0b-428f-9387-6d876050dc67
+[    2.835800] simurvan-e2e systemd[1]: Starting Journal Service...
+[    2.835807] simurvan-e2e systemd[1]: Starting Load Kernel Modules...
+[    2.835814] simurvan-e2e systemd[1]: TPM PCR Machine ID Measurement skipped, unmet condition check ConditionSecurity=measured-os
+[    2.835822] simurvan-e2e systemd[1]: TPM PCR OS Separator skipped, unmet condition check ConditionSecurity=measured-os
+[    2.835831] simurvan-e2e systemd[1]: Starting Remount Root and Kernel File Systems...
+[    2.835838] simurvan-e2e systemd[1]: Early TPM SRK Setup skipped, unmet condition check ConditionSecurity=measured-os
+[    2.835845] simurvan-e2e systemd[1]: TPM PCR NvPCR Initialization Separator skipped, unmet condition check ConditionPathExists=/etc/initrd-release
+[    2.835853] simurvan-e2e systemd[1]: Reached target Local Encrypted Volumes.
+[    2.835860] simurvan-e2e systemd[1]: TPM NvPCR Product ID Measurement skipped, unmet condition check ConditionSecurity=measured-os
+[    2.835867] simurvan-e2e systemd[1]: Starting Load udev Rules from Credentials...
+[    2.835875] simurvan-e2e systemd[1]: Starting Coldplug All udev Devices...
+[    2.835882] simurvan-e2e systemd[1]: Mounted Huge Pages File System.
+[    2.835891] simurvan-e2e systemd[1]: Mounted POSIX Message Queue File System.
+[    2.835898] simurvan-e2e systemd[1]: Mounted Kernel Debug File System.
+[    2.835905] simurvan-e2e systemd[1]: Mounted Kernel Trace File System.
+[    2.835915] simurvan-e2e systemd[1]: Finished Create List of Static Device Nodes.
+[    2.835922] simurvan-e2e systemd[1]: Mounted Kernel Configuration File System.
+[    2.835929] simurvan-e2e systemd[1]: Mounted FUSE Control File System.
+[    2.835937] simurvan-e2e systemd[1]: Starting Create Static Device Nodes in /dev gracefully...
+[    2.835944] simurvan-e2e systemd[1]: Finished Load Kernel Modules.
+[    2.835951] simurvan-e2e systemd[1]: Starting Apply Kernel Variables...
+[    2.838488] simurvan-e2e systemd-journald[234]: Collecting audit messages is disabled.
+[    2.838521] simurvan-e2e systemd[1]: Finished Load udev Rules from Credentials.
+[    2.838539] simurvan-e2e systemd-journald[234]: Journal started
+[    2.838559] simurvan-e2e systemd-journald[234]: Runtime Journal (/run/log/journal/cffc5a43ebe74fb290a606f029fb3017) is 8M, max 78M, 70M free.
+[    2.710723] simurvan-e2e systemd[1]: Queued start job for default target Graphical Interface.
+[    2.714406] simurvan-e2e systemd[1]: systemd-journald.service: Deactivated successfully.
+[    2.797685] simurvan-e2e systemd-modules-load[235]: Inserted module 'crypto_user'
+[    2.840255] simurvan-e2e systemd[1]: Started Journal Service.
+[    2.864055] simurvan-e2e kernel: BTRFS info (device vda2 state M): use zstd compression, level 3
+[    2.865330] simurvan-e2e systemd[1]: Finished Remount Root and Kernel File Systems.
+[    2.866441] simurvan-e2e systemd[1]: Rebuild Hardware Database skipped, no trigger condition checks were met.
+[    2.870451] simurvan-e2e systemd[1]: Starting Load/Save OS Random Seed...
+[    2.870502] simurvan-e2e systemd[1]: TPM SRK Setup skipped, unmet condition check ConditionSecurity=measured-os
+[    2.874199] simurvan-e2e systemd[1]: Finished Apply Kernel Variables.
+[    2.880353] simurvan-e2e systemd[1]: Starting User Database Manager...
+[    2.895134] simurvan-e2e systemd[1]: Finished Load/Save OS Random Seed.
+[    2.911832] simurvan-e2e systemd[1]: Started User Database Manager.
+[    2.968633] simurvan-e2e systemd[1]: Finished Create Static Device Nodes in /dev gracefully.
+[    2.970843] simurvan-e2e systemd[1]: Starting Create System Users...
+[    2.991081] simurvan-e2e systemd[1]: Finished Create System Users.
+[    2.994219] simurvan-e2e systemd[1]: Starting Journal Log Access Socket...
+[    3.006190] simurvan-e2e systemd[1]: Starting Network Time Synchronization...
+[    3.007620] simurvan-e2e systemd[1]: Starting Create Static Device Nodes in /dev...
+[    3.009117] simurvan-e2e systemd[1]: Finished Coldplug All udev Devices.
+[    3.012782] simurvan-e2e systemd[1]: Listening on Journal Log Access Socket.
+[    3.047825] simurvan-e2e systemd[1]: Finished Create Static Device Nodes in /dev.
+[    3.047977] simurvan-e2e systemd[1]: Started Network Time Synchronization.
+[    3.048219] simurvan-e2e systemd[1]: Reached target Preparation for Local File Systems.
+[    3.048253] simurvan-e2e systemd[1]: Reached target System Time Set.
+[    3.048362] simurvan-e2e systemd[1]: Repartition Root Disk skipped, no trigger condition checks were met.
+[    3.051237] simurvan-e2e systemd[1]: Starting Rule-based Manager for Device Events and Files...
+[    3.074275] simurvan-e2e systemd-udevd[272]: Using default interface naming scheme 'v261'.
+[    3.096781] simurvan-e2e systemd[1]: Started Rule-based Manager for Device Events and Files.
+[    3.105864] simurvan-e2e systemd[1]: Found device /dev/zram0.
+[    3.108808] simurvan-e2e systemd[1]: Starting Create swap on /dev/zram0...
+[    3.110937] simurvan-e2e systemd[1]: Load Kernel Module configfs skipped, unmet condition check ConditionKernelModuleLoaded=!configfs
+[    3.118039] simurvan-e2e systemd[1]: Load Kernel Module fuse skipped, unmet condition check ConditionKernelModuleLoaded=!fuse
+[    3.121127] simurvan-e2e kernel: zram0: detected capacity change from 0 to 3993600
+[    3.125910] simurvan-e2e systemd-makefs[296]: Formatting /dev/zram0 as swap
+[    3.135691] simurvan-e2e systemd-makefs[296]: /dev/zram0 successfully formatted as swap (label "zram0", uuid 25479284-7724-4b2c-9974-cb2ec423b46d)
+[    3.138288] simurvan-e2e systemd[1]: Finished Create swap on /dev/zram0.
+[    3.142491] simurvan-e2e systemd[1]: Activating swap Compressed Swap on /dev/zram0...
+[    3.168049] simurvan-e2e kernel: Adding 1996796k swap on /dev/zram0.  Priority:100 extents:1 across:1996796k SSDsc
+[    3.171803] simurvan-e2e systemd[1]: Activated swap Compressed Swap on /dev/zram0.
+[    3.174730] simurvan-e2e systemd[1]: Reached target Swaps.
+[    3.196063] simurvan-e2e kernel: virtio_net virtio0 enp0s2: renamed from eth0
+[    3.246836] simurvan-e2e systemd[1]: Found device /dev/disk/by-uuid/05805d57-8368-4cc9-9911-45b4c7814ed1.
+[    3.253879] simurvan-e2e systemd[1]: Condition check resulted in /dev/disk/by-uuid/75E3-33F8 being skipped.
+[    3.256099] simurvan-e2e systemd[1]: Starting File System Check on /dev/disk/by-uuid/75E3-33F8...
+[    3.306976] simurvan-e2e systemd-fsck[315]: fsck.fat 4.2 (2021-01-31)
+[    3.306976] simurvan-e2e systemd-fsck[315]: /dev/vda1: 25 files, 49838/261627 clusters
+[    3.312908] simurvan-e2e systemd[1]: Finished File System Check on /dev/disk/by-uuid/75E3-33F8.
+[    3.315027] simurvan-e2e kernel: parport_pc 00:02: reported by Plug and Play ACPI
+[    3.318093] simurvan-e2e kernel: parport0: PC-style at 0x378, irq 7 [PCSPP,TRISTATE]
+[    3.332070] simurvan-e2e kernel: input: VirtualPS/2 VMware VMMouse as /devices/platform/i8042/serio1/input/input4
+[    3.332094] simurvan-e2e kernel: input: PC Speaker as /devices/platform/pcspkr/input/input5
+[    3.338038] simurvan-e2e kernel: input: VirtualPS/2 VMware VMMouse as /devices/platform/i8042/serio1/input/input3
+[    3.338059] simurvan-e2e kernel: i801_smbus 0000:00:1f.3: Enabling SMBus device
+[    3.339248] simurvan-e2e kernel: i801_smbus 0000:00:1f.3: SMBus using PCI interrupt
+[    3.339443] simurvan-e2e kernel: i2c i2c-0: Memory type 0x07 not supported yet, not instantiating SPD
+[    3.383517] simurvan-e2e systemd[1]: systemd-vconsole-setup.service: Deactivated successfully.
+[    3.383756] simurvan-e2e systemd[1]: Stopped Virtual Console Setup.
+[    3.385081] simurvan-e2e systemd[1]: Stopping Virtual Console Setup...
+[    3.387786] simurvan-e2e systemd[1]: Starting Virtual Console Setup...
+[    3.405055] simurvan-e2e systemd-vconsole-setup[320]: All allocated virtual consoles are busy, will not configure key mapping and font.
+[    3.408558] simurvan-e2e systemd[1]: Finished Virtual Console Setup.
+[    3.457028] simurvan-e2e kernel: iTCO_wdt iTCO_wdt.1.auto: Found a ICH9 TCO device (Version=2, TCOBASE=0x0660)
+[    3.458035] simurvan-e2e kernel: iTCO_wdt iTCO_wdt.1.auto: initialized. heartbeat=30 sec (nowayout=0)
+[    3.461045] simurvan-e2e kernel: mousedev: PS/2 mouse device common for all mice
+[    3.477104] simurvan-e2e kernel: ppdev: user-space parallel port driver
+[    3.483092] simurvan-e2e kernel: kvm_amd: TSC scaling supported
+[    3.483210] simurvan-e2e kernel: kvm_amd: Nested Virtualization enabled
+[    3.483252] simurvan-e2e kernel: kvm_amd: Nested Paging enabled
+[    3.483303] simurvan-e2e kernel: kvm_amd: Virtual VMLOAD VMSAVE supported
+[    3.483329] simurvan-e2e kernel: kvm_amd: PMU virtualization is disabled
+[    3.719035] simurvan-e2e systemd[1]: Mounting /.snapshots...
+[    3.720743] simurvan-e2e systemd[1]: Mounting /boot...
+[    3.722328] simurvan-e2e systemd[1]: Mounting /home...
+[    3.726855] simurvan-e2e systemd[1]: Mounting Temporary Directory /tmp...
+[    3.732459] simurvan-e2e systemd[1]: Mounting /var/cache/pacman/pkg...
+[    3.732622] simurvan-e2e systemd[1]: Virtual Machine and Container Storage (Compatibility) skipped, unmet condition check ConditionPathExists=/var/lib/machines.raw
+[    3.732798] simurvan-e2e systemd[1]: Listening on Disk Image Download Service Socket.
+[    3.732908] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.738273] simurvan-e2e systemd[1]: Mounting /var/log...
+[    3.740212] simurvan-e2e systemd[1]: Mounted /home.
+[    3.748721] simurvan-e2e systemd[1]: Mounted /.snapshots.
+[    3.751800] simurvan-e2e systemd[1]: Mounted Temporary Directory /tmp.
+[    3.752059] simurvan-e2e systemd[1]: Mounted /var/cache/pacman/pkg.
+[    3.752256] simurvan-e2e systemd[1]: Mounted /var/log.
+[    3.756833] simurvan-e2e systemd[1]: Starting Flush Journal to Persistent Storage...
+[    3.758920] simurvan-e2e systemd[1]: Mounted /boot.
+[    3.759204] simurvan-e2e systemd[1]: Reached target Local File Systems.
+[    3.759759] simurvan-e2e systemd[1]: Listening on Boot Loader Control Service Socket.
+[    3.759815] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.760554] simurvan-e2e systemd[1]: Listening on System Extension Image Management.
+[    3.760608] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.764110] simurvan-e2e systemd[1]: Starting Tell Plymouth To Write Out Runtime Data...
+[    3.764443] simurvan-e2e systemd[1]: Set Up Additional Binary Formats skipped, no trigger condition checks were met.
+[    3.767186] simurvan-e2e systemd[1]: Starting Update Boot Loader Random Seed...
+[    3.768094] simurvan-e2e systemd-journald[234]: Time spent on flushing to /var/log/journal/cffc5a43ebe74fb290a606f029fb3017 is 19.207ms for 812 entries.
+[    3.768094] simurvan-e2e systemd-journald[234]: System Journal (/var/log/journal/cffc5a43ebe74fb290a606f029fb3017) is 8M, max 2.8G, 2.8G free.
+[    3.799445] simurvan-e2e systemd-journald[234]: Received client request to flush runtime journal.
+[    3.770339] simurvan-e2e systemd[1]: Starting Load JSON user/group Records from Credentials...
+[    3.788310] simurvan-e2e systemd[1]: Finished Load JSON user/group Records from Credentials.
+[    3.797224] simurvan-e2e systemd[1]: Received SIGRTMIN+20 from PID 134 (plymouthd).
+[    3.798375] simurvan-e2e systemd[1]: Finished Tell Plymouth To Write Out Runtime Data.
+[    3.801049] simurvan-e2e systemd[1]: Finished Flush Journal to Persistent Storage.
+[    3.802671] simurvan-e2e bootctl[340]: Random seed file /boot/loader/random-seed successfully refreshed (32 bytes).
+[    3.803665] simurvan-e2e systemd[1]: Starting Create System Files and Directories...
+[    3.803954] simurvan-e2e systemd[1]: Finished Update Boot Loader Random Seed.
+[    3.854355] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.854405] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.854571] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.854612] simurvan-e2e systemd-timesyncd[265]: Network configuration changed, trying to establish connection.
+[    3.867134] simurvan-e2e systemd[1]: Finished Create System Files and Directories.
+[    3.868308] simurvan-e2e systemd[1]: Starting Rebuild Dynamic Linker Cache...
+[    3.868352] simurvan-e2e systemd[1]: Initial Setup skipped, unmet condition check ConditionFirstBoot=yes
+[    3.868368] simurvan-e2e systemd[1]: First Boot Complete skipped, unmet condition check ConditionFirstBoot=yes
+[    3.869154] simurvan-e2e systemd[1]: Starting Rebuild Journal Catalog...
+[    3.869244] simurvan-e2e systemd[1]: Save Transient machine-id to Disk skipped, unmet condition check ConditionPathIsMountPoint=/etc/machine-id
+[    3.871078] simurvan-e2e systemd[1]: Starting Record System Boot/Shutdown in UTMP...
+[    3.890964] simurvan-e2e systemd[1]: Finished Record System Boot/Shutdown in UTMP.
+[    3.903190] simurvan-e2e systemd[1]: Finished Rebuild Journal Catalog.
+[    3.968692] simurvan-e2e systemd[1]: Finished Rebuild Dynamic Linker Cache.
+[    3.969904] simurvan-e2e systemd[1]: Starting Update is Completed...
+[    4.011906] simurvan-e2e systemd[1]: Finished Update is Completed.
+[    4.012526] simurvan-e2e systemd[1]: Reached target System Initialization.
+[    4.012765] simurvan-e2e systemd[1]: Started Refresh existing PGP keys of archlinux-keyring regularly.
+[    4.012899] simurvan-e2e systemd[1]: Started Discard unused filesystem blocks once a week.
+[    4.013054] simurvan-e2e systemd[1]: Started Daily verification of password and group files.
+[    4.013145] simurvan-e2e systemd[1]: Started Hourly Cleanup of Snapper Snapshots.
+[    4.013234] simurvan-e2e systemd[1]: Started Timeline of Snapper Snapshots.
+[    4.013341] simurvan-e2e systemd[1]: Started Daily Cleanup of Temporary Directories.
+[    4.013399] simurvan-e2e systemd[1]: Reached target Timer Units.
+[    4.013551] simurvan-e2e systemd[1]: Listening on D-Bus System Message Bus Socket.
+[    4.013997] simurvan-e2e systemd[1]: Listening on GnuPG network certificate management daemon for /etc/pacman.d/gnupg.
+[    4.014244] simurvan-e2e systemd[1]: Listening on GnuPG cryptographic agent and passphrase cache (access for web browsers) for /etc/pacman.d/gnupg.
+[    4.014463] simurvan-e2e systemd[1]: Listening on GnuPG cryptographic agent and passphrase cache (restricted) for /etc/pacman.d/gnupg.
+[    4.014648] simurvan-e2e systemd[1]: Listening on GnuPG cryptographic agent (ssh-agent emulation) for /etc/pacman.d/gnupg.
+[    4.014820] simurvan-e2e systemd[1]: Listening on GnuPG cryptographic agent and passphrase cache for /etc/pacman.d/gnupg.
+[    4.015065] simurvan-e2e systemd[1]: Listening on GnuPG public key management service for /etc/pacman.d/gnupg.
+[    4.016171] simurvan-e2e systemd[1]: Listening on Authorization Manager Agent Helper.
+[    4.016962] simurvan-e2e systemd[1]: Listening on OpenSSH Server Socket (systemd-ssh-generator, AF_UNIX Local).
+[    4.017158] simurvan-e2e systemd[1]: Listening on User Login Management Varlink Socket.
+[    4.017349] simurvan-e2e systemd[1]: Listening on Virtual Machine and Container Registration Service Socket.
+[    4.017409] simurvan-e2e systemd[1]: Reached target Socket Units.
+[    4.019383] simurvan-e2e systemd[1]: Starting D-Bus System Message Bus...
+[    4.019512] simurvan-e2e systemd[1]: TPM PCR Barrier (Initialization) skipped, unmet condition check ConditionSecurity=measured-os
+[    4.044864] simurvan-e2e systemd[1]: Started D-Bus System Message Bus.
+[    4.045095] simurvan-e2e systemd[1]: Reached target Basic System.
+[    4.048274] simurvan-e2e systemd[1]: Starting Network Manager...
+[    4.051340] simurvan-e2e systemd[1]: Starting Simurvan: this machine's screens and GPU (/etc/simurvan)...
+[    4.056841] simurvan-e2e systemd[1]: Starting Simurvan: recover an interrupted update...
+[    4.064244] simurvan-e2e dbus-broker-launch[360]: Ready
+[    4.070398] simurvan-e2e simurvan[363]: # Written by `simurvan machine detect` at install and at every boot (ADR 0028).
+[    4.070398] simurvan-e2e simurvan[363]: gpu        card0        bochs-drm        0x1234
+[    4.070398] simurvan-e2e simurvan[363]: screen        Virtual-1        1280x800        320x200mm        scale 1
+[    4.071378] simurvan-e2e systemd[1]: Starting User Login Management...
+[    4.071427] simurvan-e2e systemd[1]: TPM PCR Barrier (User) skipped, unmet condition check ConditionSecurity=measured-os
+[    4.072120] simurvan-e2e simurvan[364]: No unfinished update.
+[    4.071897] simurvan-e2e systemd[1]: simurvan-machine.service: Deactivated successfully.
+[    4.072560] simurvan-e2e systemd[1]: Finished Simurvan: this machine's screens and GPU (/etc/simurvan).
+[    4.072965] simurvan-e2e systemd[1]: simurvan-update-recover.service: Deactivated successfully.
+[    4.074241] simurvan-e2e systemd[1]: Finished Simurvan: recover an interrupted update.
+[    4.075184] simurvan-e2e systemd[1]: Simurvan: confirm a new kernel after its first boot skipped, no trigger condition checks were met.
+[    4.077974] simurvan-e2e systemd[1]: Starting Simurvan: new hardware since the install...
+[    4.131203] simurvan-e2e systemd-logind[365]: New seat seat0.
+[    4.133696] simurvan-e2e systemd-logind[365]: Watching system buttons on /dev/input/event0 (Power Button)
+[    4.134759] simurvan-e2e systemd-logind[365]: Watching system buttons on /dev/input/event1 (AT Translated Set 2 keyboard)
+[    4.135065] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8146] NetworkManager (version 1.58.1-3) is starting... (boot:5f3753a4-7d2a-4ad3-b949-ecf056b491cf)
+[    4.135077] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8146] Read config: /etc/NetworkManager/NetworkManager.conf, /usr/lib/NetworkManager/conf.d/20-connectivity.conf
+[    4.135233] simurvan-e2e systemd[1]: Started User Login Management.
+[    4.146053] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8255] manager[0x55dc757a8dc0]: monitoring kernel firmware directory '/lib/firmware'.
+[    4.150175] simurvan-e2e systemd[1]: Starting Hostname Service...
+[    4.166960] simurvan-e2e simurvan[368]: no new hardware since the install
+[    4.167893] simurvan-e2e systemd[1]: simurvan-hardware-check.service: Deactivated successfully.
+[    4.168122] simurvan-e2e systemd[1]: Finished Simurvan: new hardware since the install.
+[    4.194068] simurvan-e2e systemd[1]: Started Hostname Service.
+[    4.195337] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8748] hostname: hostname: using hostnamed
+[    4.195355] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8749] hostname: static hostname changed from (none) to "simurvan-e2e"
+[    4.195938] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8754] dns-mgr: init: dns=default,systemd-resolved rc-manager=symlink
+[    4.203111] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8826] manager[0x55dc757a8dc0]: rfkill: Wi-Fi hardware radio set enabled
+[    4.203126] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8826] manager[0x55dc757a8dc0]: rfkill: WWAN hardware radio set enabled
+[    4.205807] simurvan-e2e systemd[1]: Listening on Load/Save RF Kill Switch Status /dev/rfkill Watch.
+[    4.208124] simurvan-e2e NetworkManager[362]: <info>  [1796474963.8876] Loaded device plugin: NMBluezManager (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-bluetooth.so)
+[    4.229299] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9088] Loaded device plugin: NMTeamFactory (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-team.so)
+[    4.229892] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9094] Loaded device plugin: NMOvsFactory (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-ovs.so)
+[    4.230257] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9098] Loaded device plugin: NMWwanFactory (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-wwan.so)
+[    4.230681] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9102] Loaded device plugin: NMAtmManager (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-adsl.so)
+[    4.231574] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9111] Loaded device plugin: NMWifiFactory (/usr/lib/NetworkManager/1.58.1-3/libnm-device-plugin-wifi.so)
+[    4.231822] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9113] manager: rfkill: Wi-Fi enabled by radio killswitch; enabled by state file
+[    4.231898] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9114] manager: rfkill: WWAN enabled by radio killswitch; enabled by state file
+[    4.231981] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9115] manager: Networking is enabled by state file
+[    4.232260] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9118] settings: Loaded settings plugin: keyfile (internal)
+[    4.233960] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9135] dhcp: init: Using DHCP client 'internal'
+[    4.234222] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9137] manager: (lo): new Loopback device (/org/freedesktop/NetworkManager/Devices/1)
+[    4.234802] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9143] device (lo): state change: unmanaged -> unavailable (reason 'connection-assumed', managed-type: 'external')
+[    4.235654] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9152] device (lo): state change: unavailable -> disconnected (reason 'connection-assumed', managed-type: 'external')
+[    4.235938] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9154] device (lo): Activation: starting connection 'lo' (342668a5-4e3d-476f-b3d5-daacaccf3170)
+[    4.236801] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9163] manager: (enp0s2): new Ethernet device (/org/freedesktop/NetworkManager/Devices/2)
+[    4.237046] simurvan-e2e systemd[1]: Starting Network Manager Script Dispatcher Service...
+[    4.237716] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9172] settings: (enp0s2): created default wired connection 'Wired connection 1'
+[    4.237899] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9174] device (enp0s2): state change: unmanaged -> unavailable (reason 'managed', managed-type: 'external')
+[    4.239458] simurvan-e2e systemd[1]: Started Network Manager.
+[    4.239655] simurvan-e2e systemd[1]: Reached target Network.
+[    4.240131] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9196] bus-manager: acquired D-Bus service "org.freedesktop.NetworkManager"
+[    4.240517] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9200] ovsdb: disconnected from ovsdb
+[    4.240571] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9201] device (lo): state change: disconnected -> prepare (reason 'none', managed-type: 'external')
+[    4.240647] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9202] device (lo): state change: prepare -> config (reason 'none', managed-type: 'external')
+[    4.240693] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9202] device (lo): state change: config -> ip-config (reason 'none', managed-type: 'external')
+[    4.240739] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9203] device (enp0s2): carrier: link connected
+[    4.240948] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9205] device (lo): state change: ip-config -> ip-check (reason 'none', managed-type: 'external')
+[    4.241179] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9207] device (enp0s2): state change: unavailable -> disconnected (reason 'carrier-changed', managed-type: 'full')
+[    4.241605] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9211] policy: auto-activating connection 'Wired connection 1' (e5adbe54-0547-3ff9-86c0-0a6e4b601954)
+[    4.241753] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9213] device (enp0s2): Activation: starting connection 'Wired connection 1' (e5adbe54-0547-3ff9-86c0-0a6e4b601954)
+[    4.241776] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9213] device (enp0s2): state change: disconnected -> prepare (reason 'none', managed-type: 'full')
+[    4.241833] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9213] manager: NetworkManager state is now CONNECTING
+[    4.241871] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9214] device (enp0s2): state change: prepare -> config (reason 'none', managed-type: 'full')
+[    4.242303] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9218] device (enp0s2): state change: config -> ip-config (reason 'none', managed-type: 'full')
+[    4.242656] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9222] dhcp4 (enp0s2): activation: beginning transaction (timeout in 45 seconds)
+[    4.243238] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9227] dhcp4 (enp0s2): state changed new lease, address=10.0.2.15, acd pending
+[    4.245671] simurvan-e2e systemd[1]: Starting Network Manager Wait Online...
+[    4.247895] simurvan-e2e systemd[1]: Starting Permit User Sessions...
+[    4.254329] simurvan-e2e systemd[1]: Started Network Manager Script Dispatcher Service.
+[    4.256504] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9360] device (lo): state change: ip-check -> secondaries (reason 'none', managed-type: 'external')
+[    4.256592] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9361] device (lo): state change: secondaries -> activated (reason 'none', managed-type: 'external')
+[    4.256766] simurvan-e2e NetworkManager[362]: <info>  [1796474963.9363] device (lo): Activation: successful, device activated.
+[    4.260666] simurvan-e2e systemd[1]: Finished Permit User Sessions.
+[    4.262153] simurvan-e2e systemd[1]: Starting Hold until boot process finishes up...
+[    4.264173] simurvan-e2e systemd[1]: Starting Terminate Plymouth Boot Screen...
+[    4.284391] simurvan-e2e console-night[404]: yes: standard output: Broken pipe
+[    4.353508] simurvan-e2e systemd[1]: Received SIGRTMIN+21 from PID 134 (plymouthd).
+[    4.354657] simurvan-e2e systemd[1]: Finished Terminate Plymouth Boot Screen.
+[    4.355164] simurvan-e2e systemd[1]: Finished Hold until boot process finishes up.
+[    4.356993] simurvan-e2e systemd[1]: Starting Simurvan: console font for this screen...
+[    4.408098] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0876] dhcp4 (enp0s2): state changed new lease, address=10.0.2.15
+[    4.409198] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0887] policy: set 'Wired connection 1' (enp0s2) as default for IPv4 routing and DNS
+[    4.410729] simurvan-e2e dbus-broker-launch[360]: Activation request for 'org.freedesktop.resolve1' failed: The systemd unit 'dbus-org.freedesktop.resolve1.service' could not be found.
+[    4.413468] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0930] device (enp0s2): state change: ip-config -> ip-check (reason 'none', managed-type: 'full')
+[    4.414684] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0942] device (enp0s2): state change: ip-check -> secondaries (reason 'none', managed-type: 'full')
+[    4.414803] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0943] device (enp0s2): state change: secondaries -> activated (reason 'none', managed-type: 'full')
+[    4.415501] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0950] manager: NetworkManager state is now CONNECTED_SITE
+[    4.415642] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0952] device (enp0s2): Activation: successful, device activated.
+[    4.417219] simurvan-e2e NetworkManager[362]: <info>  [1796474964.0967] manager: startup complete
+[    4.419944] simurvan-e2e systemd[1]: Finished Network Manager Wait Online.
+[    4.420709] simurvan-e2e systemd[1]: Finished Simurvan: console font for this screen.
+[    4.422099] simurvan-e2e systemd[1]: Reached target Login Prompts.
+[    4.422214] simurvan-e2e systemd[1]: Reached target Network is Online.
+[    4.424311] simurvan-e2e systemd[1]: Starting Greeter daemon...
+[    4.426232] simurvan-e2e systemd[1]: Starting simurvan end-to-end test on a real install...
+[    4.438467] simurvan-e2e systemd[1]: Started Greeter daemon.
+[    4.447506] simurvan-e2e greetd[424]: config: Config { file: ConfigFile { terminal: ConfigTerminal { vt: Specific(1), switch: true }, general: ConfigGeneral { source_profile: true, runfile: "/run/greetd.run", service: "greetd" }, default_session: ConfigSession { command: "/usr/share/simurvan/bin/greeter", user: "greeter", service: "greetd-greeter" }, initial_session: None }, internal: ConfigInternal { session_worker: 0 } }
+[    4.448800] simurvan-e2e greetd[425]: config: Config { file: ConfigFile { terminal: ConfigTerminal { vt: None, switch: false }, general: ConfigGeneral { source_profile: true, runfile: "/run/greetd.run", service: "greetd" }, default_session: ConfigSession { command: "", user: "", service: "" }, initial_session: None }, internal: ConfigInternal { session_worker: 11 } }
+[    4.463739] simurvan-e2e dbus-broker-launch[360]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
+[    4.466766] simurvan-e2e greetd[425]: pam_unix(greetd:session): session opened for user greeter(uid=966) by greeter(uid=0)
+[    4.484950] simurvan-e2e systemd[1]: Created slice User Slice of UID 966.
+[    4.485753] simurvan-e2e systemd[1]: Starting User Runtime Directory /run/user/966...
+[    4.506516] simurvan-e2e systemd-logind[365]: New session '1' of user 'greeter' with class 'greeter' and type 'tty'.
+[    4.511517] simurvan-e2e systemd[1]: Finished User Runtime Directory /run/user/966.
+[    4.512983] simurvan-e2e systemd[1]: Starting User Manager for UID 966...
+[    4.526045] simurvan-e2e (systemd)[430]: pam_warn(systemd-user:setcred): function=[pam_sm_setcred] flags=0x8002 service=[systemd-user] terminal=[] user=[greeter] ruser=[<unknown>] rhost=[<unknown>]
+[    4.526536] simurvan-e2e (systemd)[430]: pam_unix(systemd-user:session): session opened for user greeter(uid=966) by greeter(uid=0)
+[    4.527787] simurvan-e2e systemd-logind[365]: New session '2' of user 'greeter' with class 'manager-early' and type 'unspecified'.
+[    4.597558] simurvan-e2e systemd[430]: Queued start job for default target Main User Target.
+[    4.606307] simurvan-e2e systemd[430]: Created slice User Application Slice.
+[    4.606362] simurvan-e2e systemd[430]: Reached target Paths.
+[    4.606406] simurvan-e2e systemd[430]: Reached target Timers.
+[    4.607130] simurvan-e2e systemd[430]: Starting D-Bus User Message Bus Socket...
+[    4.607222] simurvan-e2e systemd[430]: Listening on GnuPG network certificate management daemon.
+[    4.607298] simurvan-e2e systemd[430]: Listening on GnuPG cryptographic agent and passphrase cache (access for web browsers).
+[    4.607345] simurvan-e2e systemd[430]: Listening on GnuPG cryptographic agent and passphrase cache (restricted).
+[    4.607383] simurvan-e2e systemd[430]: Listening on GnuPG cryptographic agent (ssh-agent emulation).
+[    4.607425] simurvan-e2e systemd[430]: Listening on GnuPG cryptographic agent and passphrase cache.
+[    4.607466] simurvan-e2e systemd[430]: Listening on GnuPG public key management service.
+[    4.607519] simurvan-e2e systemd[430]: Listening on p11-kit server.
+[    4.607533] simurvan-e2e systemd[430]: PipeWire PulseAudio skipped, unmet condition check ConditionUser=!greeter
+[    4.607544] simurvan-e2e systemd[430]: PipeWire Multimedia System Sockets skipped, unmet condition check ConditionUser=!greeter
+[    4.608180] simurvan-e2e systemd[430]: Listening on Query the User Interactively for a Password.
+[    4.608255] simurvan-e2e systemd[430]: Listening on Disk Image Download Service Socket.
+[    4.608741] simurvan-e2e systemd[430]: Listening on Journal Log Access Socket.
+[    4.608840] simurvan-e2e systemd[430]: Listening on Virtual Machine and Container Registration Service Socket.
+[    4.609496] simurvan-e2e systemd[430]: Listening on Simple File System Backed Storage Provider.
+[    4.618194] simurvan-e2e systemd[430]: Listening on D-Bus User Message Bus Socket.
+[    4.618314] simurvan-e2e systemd[430]: Reached target Sockets.
+[    4.618371] simurvan-e2e systemd[430]: Reached target Basic System.
+[    4.618402] simurvan-e2e systemd[430]: Reached target Main User Target.
+[    4.618425] simurvan-e2e systemd[430]: Startup finished in 85ms.
+[    4.618583] simurvan-e2e systemd[1]: Started User Manager for UID 966.
+[    4.625160] simurvan-e2e systemd[1]: Started Session 1 of User greeter.
+[    4.767250] simurvan-e2e NetworkManager[362]: <info>  [1796474964.4467] manager: NetworkManager state is now CONNECTED_GLOBAL
+[    4.781048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [main] User-specified config location: '/usr/share/simurvan/greeter/hyprland.lua'
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]: Welcome to Hyprland!
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                      YY    UJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                     YYY    UUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                    XXXY    UUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                   zXXXX    UUUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                 zzzzX        UUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                cczzz          UUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:              vccccz            UUUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:             vvcccc              UUUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:            vvvvv                  UUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:           uuuvv                    UUUUJ
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:          uuuuu                      UUUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:         nnnuu                        UUUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:        nnnnn                          YUUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:        xxnn                            YUUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:        xxxn                            YYUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:       xxxx                              YYUU
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:       rxxx                              YYYY
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:       rrrx                              YYYY
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:        rrrx                            XXXY
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:        rrrr                            XXXX
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:         rrrr                          zzXX
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:          rrrr                        zzzz
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:           rrrrr                    ccczz
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:            rrrrrx                vccccc
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:              rrrrxxxx        uuvvvvvc
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                 rrxxxxxxnnnnuuuuuv
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]:                     xxxxxnnnnu
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::bumpNofile] Old rlimit: soft -> 1024, hard -> 524288
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::bumpNofile] New rlimit: soft -> 524288, hard -> 524288
+[    4.781454] simurvan-e2e simurvan-greeter-hyprland[479]: WARN ]: [main] WARNING: Hyprland is being launched without start-hyprland. This is highly advised against.
+[    4.781787] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the EventLoopManager!
+[    4.781787] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the KeybindManager!
+[    4.781787] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the AnimationManager!
+[    4.781787] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the DynamicPermissionManager!
+[    4.781787] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the MonitorState!
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the WorkspaceState!
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the ConfigManager!
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [Config::initConfigManager] [cfg] Config is either explicit or special
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the Error Overlay!
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the LayoutManager!
+[    4.783048] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the TokenManager!
+[    4.784293] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [Config::Lua::CConfigManager::postConfigReload] Disabling stdout logs (debug.enable_stdout_logs = 0). Further logs will be written to /run/user/966/hypr/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1796474964_316418658/hyprland.log
+[    4.784293] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the PointerManager!
+[    4.784293] simurvan-e2e simurvan-greeter-hyprland[479]: DEBUG ]: [CCompositor::initManagers] Creating the AsyncResourceGatherer!
+[    4.935537] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 26: 1234:1111, driver (null)
+[    4.937575] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 27: 1234:1111, driver (null)
+[    4.939031] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 28: 1234:1111, driver (null)
+[    4.940874] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 27: 1234:1111, driver (null)
+[    4.941879] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 28: 1234:1111, driver (null)
+[    4.950644] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 33: 1234:1111, driver (null)
+[    4.952776] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 34: 1234:1111, driver (null)
+[    4.953871] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 35: 1234:1111, driver (null)
+[    4.955862] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 34: 1234:1111, driver (null)
+[    4.956819] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 35: 1234:1111, driver (null)
+[    4.989120] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 36: 1234:1111, driver (null)
+[    4.990670] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 37: 1234:1111, driver (null)
+[    4.991738] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 38: 1234:1111, driver (null)
+[    4.993638] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 37: 1234:1111, driver (null)
+[    4.994611] simurvan-e2e simurvan-greeter-hyprland[479]: pci id for fd 38: 1234:1111, driver (null)
+[    5.098448] simurvan-e2e systemd[430]: Created slice User Core Session Slice.
+[    5.099293] simurvan-e2e systemd[430]: Starting D-Bus User Message Bus...
+[    5.112630] simurvan-e2e dbus-broker-launch[536]: Service file '/usr/share/dbus-1/services/fr.emersion.mako.service' is not named after the D-Bus name 'org.freedesktop.Notifications'.
+[    5.113407] simurvan-e2e dbus-broker-launch[536]: Policy to allow eavesdropping in /usr/share/dbus-1/session.conf +31: Eavesdropping is deprecated and ignored
+[    5.113407] simurvan-e2e dbus-broker-launch[536]: Policy to allow eavesdropping in /usr/share/dbus-1/session.conf +33: Eavesdropping is deprecated and ignored
+[    5.113689] simurvan-e2e systemd[430]: Started D-Bus User Message Bus.
+[    5.115390] simurvan-e2e dbus-broker-launch[536]: Ready
+[    5.119581] simurvan-e2e systemd[430]: Starting Virtual filesystem service...
+[    5.146667] simurvan-e2e systemd[430]: Started Virtual filesystem service.
+[    5.153158] simurvan-e2e systemd[430]: Starting User preferences database...
+[    5.167155] simurvan-e2e systemd[430]: Started User preferences database.
+[    5.167875] simurvan-e2e Hyprland[479]: failed to commit changes to dconf: GDBus.Error:org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code4: Failed to create file “/.config/dconf/user.45S1Z3”: No such file or directory
+[    5.168454] simurvan-e2e Hyprland[479]: failed to commit changes to dconf: GDBus.Error:org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code4: Failed to create file “/.config/dconf/user.7LT1Z3”: No such file or directory
+[    5.172961] simurvan-e2e Hyprland[479]: failed to commit changes to dconf: GDBus.Error:org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code4: Failed to create file “/.config/dconf/user.5D01Z3”: No such file or directory
+[    5.173425] simurvan-e2e Hyprland[479]: failed to commit changes to dconf: GDBus.Error:org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code4: Failed to create file “/.config/dconf/user.5R01Z3”: No such file or directory
+[    5.337969] simurvan-e2e simurvan-greeter-qs[568]:   INFO: Launching config: "/usr/share/simurvan/shell/greeter.qml"
+[    5.338356] simurvan-e2e simurvan-greeter-qs[568]:   INFO: Shell ID: "563fab6b203af4febb8acaae33697d05" Path ID "563fab6b203af4febb8acaae33697d05"
+[    5.345576] simurvan-e2e systemd[430]: Portal service skipped, unmet condition check ConditionUser=!greeter
+[    5.483422] simurvan-e2e systemd[430]: Starting User folders update...
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Desktop
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Downloads
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Templates
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Public
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Documents
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Music
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Pictures
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Videos
+[    5.498142] simurvan-e2e xdg-user-dirs-update[575]: Can't create dir //Projects
+[    5.499320] simurvan-e2e systemd[430]: Finished User folders update.
+[    5.499612] simurvan-e2e systemd[430]: Reached target Session services which should run early before the graphical session is brought up.
+[    5.500080] simurvan-e2e systemd[430]: Reached target Current graphical user session.
+[    5.500388] simurvan-e2e systemd[430]: Reached target Hyprland session.
+[    5.524675] simurvan-e2e simurvan-greeter-hyprland[574]: XWAYLAND: Disabling GLAMOR support
+[    5.526078] simurvan-e2e simurvan-greeter-qs[568]:   INFO: Saving logs to "/run/user/966/quickshell/by-id/sfdyokpt/log.qslog"
+[    5.574093] simurvan-e2e simurvan-greeter-hyprland[581]: The XKEYBOARD keymap compiler (xkbcomp) reports:
+[    5.574093] simurvan-e2e simurvan-greeter-hyprland[581]: > Warning:          Unsupported maximum keycode 709, clipping.
+[    5.574093] simurvan-e2e simurvan-greeter-hyprland[581]: >                   X11 cannot support keycodes above 255.
+[    5.574435] simurvan-e2e simurvan-greeter-hyprland[581]: > Warning:          Virtual modifier Hyper multiply defined
+[    5.574435] simurvan-e2e simurvan-greeter-hyprland[581]: >                   Using 0, ignoring 0
+[    5.574435] simurvan-e2e simurvan-greeter-hyprland[581]: > Warning:          Virtual modifier ScrollLock multiply defined
+[    5.574435] simurvan-e2e simurvan-greeter-hyprland[581]: >                   Using 0, ignoring 0
+[    5.575097] simurvan-e2e simurvan-greeter-hyprland[581]: Errors from xkbcomp are not fatal to the X server
+[    5.651166] simurvan-e2e simurvan-greeter-qs[568]:  DEBUG quickshell.service.greetd: Connected to greetd socket.
+[    5.651788] simurvan-e2e simurvan-greeter-qs[568]:   INFO: Configuration Loaded
+[    5.655789] simurvan-e2e systemd[430]: Portal service skipped, unmet condition check ConditionUser=!greeter
+[    5.692152] simurvan-e2e simurvan-greeter-qs[568]:   WARN qt.qpa.services: Failed to register with host portal QDBusError("org.freedesktop.DBus.Error.NameHasNoOwner", "Could not activate remote peer 'org.freedesktop.portal.Desktop': unit failed")
+[    6.232218] simurvan-e2e simurvan-greeter[606]: the login screen is on the screen (1 s after Hyprland started)
+[    6.419636] simurvan-e2e NetworkManager[362]: <info>  [1796474966.0991] policy: set 'Wired connection 1' (enp0s2) as default for IPv6 routing and DNS
+[    9.805805] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   14.278460] simurvan-e2e systemd[1]: NetworkManager-dispatcher.service: Deactivated successfully.
+[   14.964177] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   19.985787] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   25.029271] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   30.242219] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   34.006613] simurvan-e2e systemd-timesyncd[265]: Contacted time server 23.186.168.131:123 (2.arch.pool.ntp.org).
+[   34.007144] simurvan-e2e systemd-timesyncd[265]: Initial clock synchronization to Sat 2026-12-05 12:49:54.324864 UTC.
+[   34.236259] simurvan-e2e systemd[1]: systemd-hostnamed.service: Deactivated successfully.
+[   35.280481] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   40.372502] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   45.389456] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).
+[   49.568844] simurvan-e2e systemd-journald[234]: Received client request to sync journal (with offlining).

@@ -6,6 +6,7 @@ versioning: [SemVer](https://semver.org).
 ## [Unreleased]
 
 ### Fixed
+- `packaging/repo-audit.sh table`: Packages #127 (main, after the keyring fix) still failed with "no secret key available to sign with": the container's keyring dir already held a `trustdb.gpg` but no secret key, so the audit skipped `pacman-key --init`. It now asks gpg whether the keyring has a secret key and makes one when not.
 - `packaging/repo-audit.sh table`: a fresh Arch container has no pacman keyring, so `pacman-key --lsign-key` failed (Packages #125's audit job red on main). The audit now makes the keyring (`pacman-key --init`) before it adds and trusts the key, and prints pacman-key's own output when a step fails. `tests/repo_audit_test.sh` holds the order.
 
 ### Added (release step R1: the package pipeline proved end to end; ADR 0043, ADR 0045, ADR 0042)

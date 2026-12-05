@@ -18,7 +18,8 @@
 # the snapshot, beside its packager's signature, each signature checked
 # here; nothing lib32-. The cache is proved here: for each package of the
 # table, pacman resolves its files onto the image with no repository at
-# all. The medium's signed manifest (iso/build.sh) then covers each file.
+# all; and each package LEAVE_OUT names resolves onto the image from the
+# snapshot, as the first boot with a network will install it. The medium's signed manifest (iso/build.sh) then covers each file.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 
@@ -57,6 +58,14 @@ for p in $LEAVE_OUT; do
     [[ -n ${given[$p]:-} ]] || die "LEAVE_OUT names $p, which no row of the table gives"
 done
 ((${#want[@]})) || die "nothing to cache: the image holds every package of the table"
+# What is left out installs on the first boot with a network, from this
+# same snapshot (decision 4): pacman must resolve each onto the image here
+# (nothing is downloaded), so a package the snapshot lacks or one that
+# conflicts with the image turns the build red, not a machine's first boot.
+for p in $LEAVE_OUT; do
+    pacman --config "$conf" --root "$tgt" -Sp --print-format '%n' -- "$p" >/dev/null 2>"$tmp/err" ||
+        die "$p (left out, for the first boot with a network) does not resolve onto the image from the snapshot: $(tr '\n' ' ' <"$tmp/err")"
+done
 
 say "downloading ${#want[@]} packages and what the image lacks of their dependencies"
 bash "$HERE/../packaging/pacman-fetch.sh" --config "$conf" --root "$tgt" \

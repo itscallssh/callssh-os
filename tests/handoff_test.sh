@@ -4,8 +4,9 @@
 # handed on to the desktop (tests/e2e/handoff-lib.sh, check_handoff.py
 # --held), checked here before it runs in a VM:
 #   - each hop's probe (e2e_handoff_hops) against fake roots: the repo's
-#     own system/ tree as Simurvan ships it today, and each hop built or
-#     broken by hand;
+#     own system/ tree as Simurvan ships it today, over Arch's builds and
+#     over Simurvan's own (the strings its patches add, ADR 0049), and each
+#     hop built or broken by hand;
 #   - the runner's verdict (e2e_handoff_verdict): PASS when the screen held
 #     the frame, MEASURE (never red) while a hop is missing, FAIL only when
 #     every hop is built and a console frame still showed;
@@ -60,12 +61,26 @@ hop() { # hop ROOT NAME: yes or no
 }
 R=$W/root
 fresh "$R"
-same "Simurvan today: every hop but the shared VT is missing" "$(e2e_handoff_hops "$R")" \
-    "retain=no closefb=no vt_graphics=no same_vt=yes adopt=no leave=no"
+same "Simurvan's system/ over Arch's Plymouth and greetd: it quits retaining, the rest needs Simurvan's builds" "$(e2e_handoff_hops "$R")" \
+    "retain=yes closefb=no vt_graphics=no same_vt=yes adopt=no leave=no"
+# Simurvan's Plymouth and greetd (ADR 0049): the renderer and the binary
+# carry what their patches add (packaging/plymouth, packaging/greetd; their
+# PKGBUILDs check the built files for it, tests/handoff_patches_test.sh the
+# patches): the strings, taken from the patches themselves.
+own=$R.own
+fresh "$own"
+grep '^+' "$ROOT/packaging/plymouth/closefb-retain-splash.patch" | grep -o '\[simurvan\] CLOSEFB[^"]*' >"$own/usr/lib/plymouth/renderers/drm.so"
+grep '^+' "$ROOT/packaging/greetd/keep-graphics-mode.patch" | grep -o '"keep_graphics_mode"' >"$own/usr/bin/greetd"
+same "Simurvan today (its system/ and its Plymouth and greetd): only Hyprland's hops are missing" "$(e2e_handoff_hops "$own")" \
+    "retain=yes closefb=yes vt_graphics=yes same_vt=yes adopt=no leave=no"
+rm -f -- "$own/usr/lib/systemd/system/plymouth-quit.service.d/simurvan-retain.conf"
+same "without Simurvan's retain drop-in Plymouth quits as Arch's unit says" "$(hop "$own" retain)" no
 same "the line names every hop the verdict asks for" "$(e2e_handoff_hops "$R" | sed 's/=[a-z]*//g')" "${E2E_HANDOFF_HOPS[*]}"
 same "a trailing slash on the root is the same root" "$(e2e_handoff_hops "$R/")" "$(e2e_handoff_hops "$R")"
 
 # retain: plymouth quit --retain-splash, drop-ins in systemd's order.
+rm -f -- "$R/usr/lib/systemd/system/plymouth-quit.service.d/simurvan-retain.conf"
+same "Arch's unit alone: no" "$(hop "$R" retain)" no
 mkdir -p -- "$R/usr/lib/systemd/system/plymouth-quit.service.d"
 printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/plymouth quit --retain-splash' \
     >"$R/usr/lib/systemd/system/plymouth-quit.service.d/50-retain.conf"
@@ -84,13 +99,13 @@ same "--retain-splash without quit is not a quit" "$(hop "$R" retain)" no
 fresh "$R"
 printf 'drm renderer CLOSEFB\n' >"$R/usr/lib/plymouth/renderers/drm.so"
 same "Plymouth's renderer with CLOSEFB: closefb" "$(hop "$R" closefb)" yes
-same "and only that hop" "$(e2e_handoff_hops "$R")" "retain=no closefb=yes vt_graphics=no same_vt=yes adopt=no leave=no"
+same "and only that hop" "$(e2e_handoff_hops "$R")" "retain=yes closefb=yes vt_graphics=no same_vt=yes adopt=no leave=no"
 
 # vt_graphics: the configuration greetd.service really runs with, and a
 # greetd that knows the key.
 fresh "$R"
 conf=$R/usr/share/simurvan/config/greetd.toml
-sed -i 's/^vt = 1$/vt = 1\nkeep_graphics_mode = true/' "$conf"
+check "Simurvan's configuration has the key" grep -qx 'keep_graphics_mode = true' "$conf"
 same "the key without a greetd that knows it: no" "$(hop "$R" vt_graphics)" no
 printf 'greetd keep_graphics_mode\n' >"$R/usr/bin/greetd"
 same "the key and a greetd that knows it: vt_graphics" "$(hop "$R" vt_graphics)" yes
@@ -151,7 +166,7 @@ night_rows=('1.0 splash' '1.1 splash' '1.2 night' '1.3 light' '#E2E-GREETER-READ
 tsv "$W/held.tsv" "${held_rows[@]}"
 tsv "$W/night.tsv" "${night_rows[@]}"
 all="retain=yes closefb=yes vt_graphics=yes same_vt=yes adopt=yes leave=yes"
-today="retain=no closefb=no vt_graphics=no same_vt=yes adopt=no leave=no"
+today="retain=yes closefb=yes vt_graphics=yes same_vt=yes adopt=no leave=no"  # ADR 0049
 printf 'E2E: PASS ...\r\nE2E: E2E-HANDOFF-HOPS %s\r\n' "$today" >"$W/today.log"
 printf 'E2E: E2E-HANDOFF-HOPS %s\n' "$all" >"$W/all.log"
 printf 'E2E: PASS ...\n' >"$W/silent.log"
@@ -169,7 +184,7 @@ verdict 1 FAIL "$W/night.tsv" "$W/all.log"
 verdict 0 MEASURE "$W/none.tsv" "$W/today.log"
 verdict 1 FAIL "$W/none.tsv" "$W/all.log"
 out=$(e2e_handoff_verdict "$W/night.tsv" "$W/today.log")
-check "a measurement names the hops still missing" grep -q 'missing: retain closefb vt_graphics adopt leave;' <<<"$out"
+check "a measurement names the hops still missing" grep -q 'missing: adopt leave;' <<<"$out"
 check "and the frames not held, in both spans" grep -q 'boot screen -> login screen: night x1 (1.20-1.20 s); password -> desktop: night x1 (3.10-3.10 s)' <<<"$out"
 out=$(e2e_handoff_verdict "$W/night.tsv" "$W/all.log")
 check "a failure says every hop was built" grep -q "though every hop of ADR 0041 is built ($all)" <<<"$out"

@@ -104,6 +104,7 @@ for f in /usr/lib/systemd/system/simurvan-update-recover.service \
     /usr/share/simurvan/shell/settings/bar.json /usr/share/simurvan/shell/services/Layers.qml \
     /usr/lib/systemd/system/greetd.service.d/simurvan.conf \
     /usr/lib/systemd/system/plymouth-quit.service.d/simurvan-night.conf /usr/share/simurvan/bin/console-night \
+    /usr/lib/systemd/system/plymouth-quit.service.d/simurvan-retain.conf \
     /usr/lib/systemd/system/simurvan-machine.service \
     /usr/share/simurvan/bin/setup-user /usr/share/simurvan/bin/firstboot \
     /usr/share/simurvan/hypr/simurvan.lua /usr/share/simurvan/shell/shell.qml \

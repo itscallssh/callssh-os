@@ -229,6 +229,8 @@ expect 0 "the ISO E2E builds fast only for a pull request" \
     grep -qF "SIMURVAN_ISO_COMPRESSION: \${{ github.event_name == 'pull_request' && 'fast' || 'release' }}" .github/workflows/iso-e2e.yml
 expect 0 "and nothing else in it sets the compression (a run by hand builds release)" \
     test "$(grep -cE 'SIMURVAN_ISO_COMPRESSION[:=]' .github/workflows/iso-e2e.yml)" = 1
+expect 0 "the image build names the tar's largest files and directories (a size jump is read, not guessed)" \
+    bash -c 'grep -q "the largest files the tar carries" iso/make-image.sh && grep -q "the tar by directory" iso/make-image.sh'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

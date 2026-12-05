@@ -126,4 +126,19 @@ missing=$(LC_ALL=C comm -23 "$work/image-all" "$work/image-covered" | head -n5)
 [[ -z $missing ]] || die "files in neither root.tar.zst nor shared.list: $missing"
 grep -qx './usr/bin/pacman' "$work/image-covered" || die "the image has no usr/bin/pacman"
 say "image: $(du -h "$out/root.tar.zst" | cut -f1) root, $(du -h "$out/boot.tar.zst" | cut -f1) boot, $(($(wc -l <"$out/shared.list") - 1)) files from the live root, $(wc -l <"$out/packages.txt") packages"
+# What the tar carries, biggest first (uncompressed), with the package that
+# owns each: a jump in the ISO's size is read here, not guessed (ADR 0045).
+say "image: the largest files the tar carries (MiB, owner)"
+zstd -dc --long=27 "$out/root.tar.zst" | tar --quoting-style=literal -tvf - |
+    awk '$1 ~ /^-/ {printf "%d\t%s\n", $3, substr($0, index($0, $6))}' | sort -rn | head -n 15 |
+    while IFS=$'\t' read -r bytes path; do
+        path=${path#./}
+        printf '    %6d  %s  (%s)\n' "$((bytes / 1048576))" "$path" \
+            "$(pacman --root "$tgt" -Qoq -- "/$path" 2>/dev/null | head -n1 || true)"
+    done || true
+say "image: the tar by directory (MiB, top 12)"
+zstd -dc --long=27 "$out/root.tar.zst" | tar --quoting-style=literal -tvf - |
+    awk '$1 ~ /^-/ {p = substr($0, index($0, $6)); n = split(p, d, "/"); k = d[2] "/" d[3] "/" d[4]; a[k] += $3}
+         END {for (k in a) printf "%d\t%s\n", a[k] / 1048576, k}' | sort -rn | head -n 12 |
+    while IFS=$'\t' read -r mib dir; do printf '    %6d  %s\n' "$mib" "$dir"; done || true
 rm -rf -- "$tgt" "$listed" "$work/image-all" "$work/image-covered"

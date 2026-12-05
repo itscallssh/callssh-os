@@ -42,8 +42,22 @@ note() { # note TEXT [PRIORITY]: to the journal (simurvan-greeter) and to stderr
     fi
 }
 
+# greetd leaves tty1 in the mode the boot screen left it in, graphics
+# (keep_graphics_mode, ADR 0049), so that the boot screen's frame can be
+# handed on. The kernel's console draws nothing in graphics mode: the text
+# login puts the VT back in text mode first, or nothing it writes shows.
+# logind does that for a session whose controller lets go of it
+# (session_restore_vt): this takes control of the session and, as busctl
+# ends, lets go. When Hyprland held the session, logind did it already;
+# when the VT is in text mode, nothing changes. Never fatal.
+console_text() {
+    busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+        org.freedesktop.login1.Session TakeControl b false >/dev/null 2>&1 || true
+}
+
 text_login() {
     note "the graphical login could not start ($1); text login"
+    console_text
     exec agreety --cmd "$SESSION"
 }
 

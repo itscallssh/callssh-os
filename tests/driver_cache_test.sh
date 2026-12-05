@@ -6,7 +6,8 @@
 # the image lacks), the index the installer reads, and every refusal (a
 # lib32- package, a file without its signature, a signature that does not
 # verify, a package that does not install onto the image from the cache
-# alone, a cache over CACHE_MAX_MIB, an ISO inside the margin). The real
+# alone, a package left out that does not resolve onto the image from the
+# snapshot, a cache over CACHE_MAX_MIB, an ISO inside the margin). The real
 # cache is built by the ISO build and checked there. Needs bash,
 # coreutils; no root, no network.
 set -uo pipefail
@@ -71,7 +72,9 @@ case $op in
             [[ $n == "${FAKE_NOSIG:-}" ]] || echo sig >"$cache/$(file "$n").sig"
          done; done
          [[ -n ${FAKE_LIB32:-} ]] && : >"$cache/lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
-    -Sp) for n in $(closure "${pkgs[0]}"); do printf '%s %s\n' "$n" "$(file "$n")"; done
+    -Sp) [[ ${pkgs[0]} == "${FAKE_SP_FAIL:-none}" ]] && { echo "error: target not found: ${pkgs[0]}" >&2; exit 1; }
+         printf '%s\n' "${pkgs[0]}" >>"$FAKE/sp.calls"
+         for n in $(closure "${pkgs[0]}"); do printf '%s %s\n' "$n" "$(file "$n")"; done
          [[ -n ${FAKE_LIB32:-} && ${pkgs[0]} == vulkan-intel ]] && echo "lib32-x lib32-x-1-1-x86_64.pkg.tar.zst"; exit 0 ;;
     -Up) # As pacman: the same file twice is refused.
          [[ $(printf '%s\n' "${pkgs[@]}" | sort | uniq -d) == "" ]] || { echo "error: '${pkgs[0]}': duplicate target" >&2; exit 1; }
@@ -94,6 +97,8 @@ check "index: every file named once" bash -c "[[ \$(grep -c '^package ' '$I') ==
 check "nothing LEAVE_OUT names" fails grep -qE 'nvidia|marvell' "$I"
 check "nothing the image holds" fails grep -q intel-ucode "$I"
 check "each file beside its signature, nothing else" bash -c "cd '$W/tree/simurvan/drivers' && [[ \$(ls | grep -c '\.sig\$') == 6 && \$(ls | wc -l) == 13 ]]"
+check "every package LEAVE_OUT names is resolved onto the image (first boot's path)" bash -c "source '$ROOT/iso/driver-cache.conf'; for p in \$LEAVE_OUT; do grep -qx \"\$p\" '$W/sp.calls' || exit 1; done"
+refuse "a package left out that the snapshot cannot give" 'nvidia-open \(left out, for the first boot with a network\) does not resolve onto the image from the snapshot: error: target not found: nvidia-open' env FAKE_SP_FAIL=nvidia-open bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
 refuse "a lib32- package" 'nothing lib32-' env FAKE_LIB32=1 bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
 refuse "a file without its signature" 'thermald-1.0-1-x86_64.pkg.tar.zst has no signature' env FAKE_NOSIG=thermald bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
 refuse "a signature that does not verify" 'libva-1.0-1-x86_64.pkg.tar.zst: its signature does not verify' env FAKE_BADSIG=libva bash -c "$(declare -f D); W='$W' ROOT='$ROOT'; D"
@@ -118,6 +123,10 @@ refuse "a release check without a margin" 'no margin' S release 1000 ''
 check "fast: under 2900 MiB kept" S fast $((2899 << 20)) ''
 refuse "fast: 2900 MiB refused" '2900 MiB' S fast $((2900 << 20)) ''
 check "iso/build.sh keeps an ISO only through iso_size_check with the conf's margin" bash -c "grep -q 'iso_size_check \"\$ISO_COMPRESSION\" \"\$size\" \"\$ISO_MARGIN_MIB\"' '$ROOT/iso/build.sh' && grep -q 'source \"\$ROOT/iso/driver-cache.conf\"' '$ROOT/iso/build.sh'"
+# Release step R1: the ISO E2E reads the real medium's cache as the
+# install does (Index::audit, unit-tested in driver_cache.rs).
+check "the live E2E checks the medium's cache through the installer" bash -c "grep -q 'if dc=\$(/usr/local/bin/simurvan-installer --driver-cache 2>&1); then' '$ROOT/tests/e2e/iso-live.sh' && grep -q 'say \"FAIL the medium.s driver cache: \$dc\"' '$ROOT/tests/e2e/iso-live.sh'"
+check "and the installer answers --driver-cache with the cache's audit" bash -c "grep -q '\[\"--driver-cache\"\] => driver_cache(),' '$ROOT/crates/simurvan-installer/src/main.rs' && grep -q 'cache.index.audit(&table, &driver_cache::leave_out())' '$ROOT/crates/simurvan-installer/src/main.rs'"
 # shellcheck disable=SC2016  # the literal call in make-image.sh
 check "iso/make-image.sh builds the cache from the image's root" grep -q '"$HERE/driver-cache.sh" "$tgt" "$tree" "$installer" "$conf"' "$ROOT/iso/make-image.sh"
 

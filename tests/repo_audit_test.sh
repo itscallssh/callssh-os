@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# The audit of what the simurvan repositories serve (packaging/repo-audit.sh,
+# release step R1) against stand-in repositories signed with a throwaway
+# key, served over file://: a whole, signed, current channel passes, and
+# every way a published channel can be wrong is a failure that names it:
+#
+# - channel testing-nonfree ([simurvan-nonfree], ADR 0043): a database or a
+#   package not signed by the key, a package that is not the file the
+#   database names, a half set, a stranger, a version that is not its
+#   recipe's, modules depending on another linux, module files under
+#   another kernel's directory; and, as namcap would look at what makepkg
+#   made, a package without its license file, user space without its
+#   modprobe file or a service the table's 580 row enables;
+# - channel testing ([simurvan]): a nonfree package or a LicenseRef-*
+#   license in it, a recipe's package missing or at another version;
+# - table: each x86_64 row of the real hardware table resolved through a
+#   stand-in pacman, each package that depends on linux checked for its
+#   modules' kernel, nonfree packages from [simurvan-nonfree] only; a row
+#   pacman cannot resolve and modules for another kernel fail.
+#
+# Needs bash, coreutils, tar with zstd, gpg, curl, python3 (tomllib); no
+# root, no network.
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+AUDIT=$ROOT/packaging/repo-audit.sh
+PASS=0 FAIL=0
+check() { # check <name> <cmd...>
+    local name=$1 out
+    shift
+    if out=$("$@" 2>&1); then PASS=$((PASS + 1)); else
+        FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$name" "$(tail -n 15 <<<"$out")"
+    fi
+}
+refuse() { # refuse <name> <pattern> <cmd...>: must fail, saying pattern
+    local name=$1 pat=$2 out
+    shift 2
+    if out=$("$@" 2>&1) || ! grep -qE -- "$pat" <<<"$out"; then
+        FAIL=$((FAIL + 1)); printf 'FAIL %s (accepted, or refused for another reason)\n%s\n' "$name" "$(tail -n 15 <<<"$out")"
+    else PASS=$((PASS + 1)); fi
+}
+fails() { ! "$@"; }
+
+W=$(mktemp -d /tmp/repo-audit-test.XXXXXX)
+trap 'gpgconf --homedir "$W/signer" --kill all >/dev/null 2>&1; gpgconf --homedir "$W/other" --kill all >/dev/null 2>&1; rm -rf -- "$W"' EXIT
+mkdir -p "$W/srv" "$W/bin"
+
+# ------------------------------------------------------------ two keys
+newkey() { # newkey DIR: a throwaway signing key; prints its fingerprint
+    install -d -m700 "$1"
+    GNUPGHOME=$1 gpg --batch --quiet --pinentry-mode loopback --passphrase '' \
+        --quick-gen-key "repo audit test <t@invalid>" ed25519 sign never >/dev/null 2>&1 || return 1
+    GNUPGHOME=$1 gpg --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }'
+}
+FPR=$(newkey "$W/signer") || { echo "cannot make a throwaway key"; exit 1; }
+newkey "$W/other" >/dev/null || { echo "cannot make a second throwaway key"; exit 1; }
+GNUPGHOME=$W/signer gpg --batch --armor --export "$FPR" >"$W/key.asc"
+sign() { GNUPGHOME=${2:-$W/signer} gpg --batch --yes --quiet --detach-sign -o "$1.sig" -- "$1"; }
+
+# --------------------------------------------------------- the recipes
+rv() { # rv RECIPE: its pkgver-pkgrel
+    # shellcheck disable=SC2016
+    bash -c 'source "$1" >/dev/null 2>&1; printf "%s-%s" "$pkgver" "$pkgrel"' _ "$ROOT/packaging/$1/PKGBUILD"
+}
+LINUX=7.3.6.arch1-1 REL=7.3.6-arch1-1
+NV=$(rv nvidia-580xx) NVU=$(rv nvidia-580xx-utils)
+
+# mkpkg DIR NAME VER ARCH LICENSE DEPENDS(comma) FILE...: a package file
+# with its .PKGINFO and empty files, signed (SIGNER=other: by another key).
+mkpkg() {
+    local dir=$1 name=$2 ver=$3 arch=$4 lic=$5 deps=$6 d f
+    shift 6
+    f=$name-$ver-$arch.pkg.tar.zst
+    d=$(mktemp -d "$W/pkg.XXXXXX")
+    {
+        printf 'pkgname = %s\npkgver = %s\narch = %s\nlicense = %s\n' "$name" "$ver" "$arch" "$lic"
+        tr ',' '\n' <<<"$deps" | sed '/^$/d; s/^/depend = /'
+    } >"$d/.PKGINFO"
+    local x files=()
+    for x in "$@"; do [[ -n $x ]] && files+=("$x"); done
+    for x in "${files[@]}"; do install -D -m644 /dev/null "$d/$x"; done
+    (cd "$d" && tar --zstd -cf "$dir/$f" .PKGINFO "${files[@]}")
+    rm -rf -- "$d"
+    if [[ ${SIGNER:-} == other ]]; then sign "$dir/$f" "$W/other"; else sign "$dir/$f"; fi
+}
+# mkdb DIR NAME: the database (and file list) of every package in DIR,
+# signed; LICENSE and DEPENDS read from each .PKGINFO.
+mkdb() {
+    local dir=$1 db=$2 t f info n v
+    t=$(mktemp -d "$W/db.XXXXXX")
+    for f in "$dir"/*.pkg.tar.zst; do
+        [[ -e $f ]] || continue
+        info=$(tar --zstd -xOf "$f" .PKGINFO)
+        n=$(awk -F' = ' '$1 == "pkgname" { print $2 }' <<<"$info")
+        v=$(awk -F' = ' '$1 == "pkgver" { print $2 }' <<<"$info")
+        mkdir -p "$t/$n-$v"
+        {
+            printf '%%FILENAME%%\n%s\n\n%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n' "${f##*/}" "$n" "$v"
+            printf '%%CSIZE%%\n%s\n\n%%SHA256SUM%%\n%s\n\n' "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            printf '%%LICENSE%%\n%s\n\n' "$(awk -F' = ' '$1 == "license" { print $2 }' <<<"$info")"
+            printf '%%DEPENDS%%\n'
+            awk -F' = ' '$1 == "depend" { print $2 }' <<<"$info"
+            printf '\n'
+        } >"$t/$n-$v/desc"
+    done
+    (cd "$t" && tar -czf "$dir/$db.db" -- *)
+    cp "$dir/$db.db" "$dir/$db.files"
+    rm -rf -- "$t"
+    sign "$dir/$db.db"
+    sign "$dir/$db.files"
+}
+UTILS=()
+A() { env AUDIT_REPO_URL="file://$W/srv" AUDIT_KEYRING="$W/key.asc" AUDIT_KEY_FPR="$FPR" AUDIT_LINUX="$LINUX" PATH="$W/bin:$PATH" bash "$AUDIT" "$@"; }
+
+# ----------------------------------------------------- testing-nonfree
+NF=$W/srv/testing-nonfree
+mods=("usr/lib/modules/$REL/extramodules/nvidia.ko.zst" "usr/lib/modules/$REL/extramodules/nvidia-drm.ko.zst")
+utils=(usr/share/licenses/nvidia-580xx-utils/LICENSE usr/lib/modprobe.d/nvidia-580xx-utils.conf
+    usr/share/glvnd/egl_vendor.d/10_nvidia.json usr/lib/gbm/nvidia-drm_gbm.so usr/share/vulkan/icd.d/nvidia_icd.json
+    usr/lib/systemd/system/nvidia-hibernate.service usr/lib/systemd/system/nvidia-resume.service usr/lib/systemd/system/nvidia-suspend.service)
+nonfree_set() { # nonfree_set [MODULE DEPENDS] [MODULE FILES...]
+    rm -rf -- "$NF"
+    mkdir -p "$NF"
+    local deps=${1:-linux=$LINUX,nvidia-580xx-utils=${NVU%-*}}
+    shift || true
+    (($#)) || set -- "${mods[@]}"
+    mkpkg "$NF" nvidia-580xx "$NV" x86_64 LicenseRef-NVIDIA "$deps" "$@" usr/share/licenses/nvidia-580xx/LICENSE
+    mkpkg "$NF" nvidia-580xx-utils "$NVU" x86_64 LicenseRef-NVIDIA libglvnd,egl-wayland usr/lib/libnvidia-glcore.so "${UTILS[@]:-${utils[@]}}"
+}
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+check "a whole set, signed, for the snapshot's linux: passes" A channel testing-nonfree
+A channel testing-nonfree >"$W/out" 2>&1
+check "it says each package is the database's and signed by the key" bash -c "[[ \$(grep -c 'is the database.s (SHA-256 and size)' '$W/out') == 2 && \$(grep -c 'is signed by $FPR' '$W/out') == 4 ]]"
+check "it says the user space has what the 580 row relies on" grep -q 'nvidia-580xx-utils has its EGL, GBM and Vulkan files, its modprobe file and the row.s services (nvidia-hibernate.service nvidia-resume.service nvidia-suspend.service)' "$W/out"
+check "it says the modules' linux and kernel" bash -c "grep -q 'depends on exactly the snapshot.s linux=$LINUX' '$W/out' && grep -q 'nvidia-580xx.s 2 modules are for $REL' '$W/out'"
+
+nonfree_set "linux=7.3.5.arch1-1,nvidia-580xx-utils=${NVU%-*}"
+mkdb "$NF" simurvan-nonfree
+refuse "modules depending on another linux" 'nvidia-580xx depends on linux=7.3.5.arch1-1 but the snapshot.s linux is 7.3.6.arch1-1' A channel testing-nonfree
+
+nonfree_set "" usr/lib/modules/7.3.5-arch1-1/extramodules/nvidia.ko.zst
+mkdb "$NF" simurvan-nonfree
+refuse "module files under another kernel's directory" 'has modules outside /usr/lib/modules/7.3.6-arch1-1/' A channel testing-nonfree
+
+nonfree_set "linux=$LINUX,nvidia-580xx-utils=1.0"
+mkdb "$NF" simurvan-nonfree
+refuse "modules not depending on the published user space" "does not depend on the published nvidia-580xx-utils=${NVU%-*}" A channel testing-nonfree
+
+UTILS=("${utils[@]/usr\/lib\/systemd\/system\/nvidia-resume.service/}")
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+refuse "user space without a service the table's 580 row enables" "nvidia-580xx-utils lacks nvidia-resume.service, which the table.s 580 row enables" A channel testing-nonfree
+UTILS=("${utils[@]/usr\/lib\/modprobe.d\/nvidia-580xx-utils.conf/}")
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+refuse "user space without its modprobe file (nouveau first)" 'nvidia-580xx-utils has no usr/lib/modprobe.d/nvidia-580xx-utils.conf' A channel testing-nonfree
+UTILS=("${utils[@]/usr\/share\/licenses\/nvidia-580xx-utils\/LICENSE/}")
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+refuse "a package without its license file" 'nvidia-580xx-utils carries no usr/share/licenses/nvidia-580xx-utils/LICENSE' A channel testing-nonfree
+UTILS=()
+
+nonfree_set
+rm -f "$NF"/nvidia-580xx-utils-*
+mkdb "$NF" simurvan-nonfree
+refuse "a half set" 'nvidia-580xx-utils is not published' A channel testing-nonfree
+
+nonfree_set
+mkpkg "$NF" stranger 1-1 x86_64 LicenseRef-X ""
+mkdb "$NF" simurvan-nonfree
+refuse "a stranger in [simurvan-nonfree]" 'stranger is not one of NONFREE_PACKAGES' A channel testing-nonfree
+
+nonfree_set
+rm -f "$NF"/nvidia-580xx-[0-9]*
+mkpkg "$NF" nvidia-580xx "${NV%-*}-99" x86_64 LicenseRef-NVIDIA "linux=$LINUX,nvidia-580xx-utils=${NVU%-*}" "${mods[@]}"
+mkdb "$NF" simurvan-nonfree
+refuse "a version that is not its recipe's" "nvidia-580xx is ${NV%-*}-99, but its recipe builds $NV" A channel testing-nonfree
+
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+printf 'x' >>"$NF/nvidia-580xx-utils-$NVU-x86_64.pkg.tar.zst"
+refuse "a package that is not the file the database names" "nvidia-580xx-utils-$NVU-x86_64.pkg.tar.zst is not the file the database names" A channel testing-nonfree
+
+nonfree_set
+SIGNER=other mkpkg "$NF" nvidia-580xx-utils "$NVU" x86_64 LicenseRef-NVIDIA libglvnd usr/lib/x.so
+mkdb "$NF" simurvan-nonfree
+refuse "a package signed by another key" "nvidia-580xx-utils-$NVU-x86_64.pkg.tar.zst has no good signature by $FPR" A channel testing-nonfree
+
+nonfree_set
+mkdb "$NF" simurvan-nonfree
+sign "$NF/simurvan-nonfree.db" "$W/other"
+refuse "a database signed by another key" "simurvan-nonfree.db has no good signature by $FPR" A channel testing-nonfree
+rm -f "$NF/simurvan-nonfree.db.sig"
+refuse "a database without a signature" "simurvan-nonfree.db has no good signature" A channel testing-nonfree
+rm -rf -- "$NF"
+refuse "no [simurvan-nonfree] published at all" 'no simurvan-nonfree.db at' A channel testing-nonfree
+refuse "a -nonfree channel it is not published for" 'not published for stable' A channel stable-nonfree
+
+# ------------------------------------------------------------- testing
+T=$W/srv/testing
+free_set() {
+    rm -rf -- "$T"
+    mkdir -p "$T"
+    mkpkg "$T" simurvan-keyring "$(rv simurvan-keyring)" any GPL-3.0-only pacman
+    mkpkg "$T" simurvan-snapshot "$(rv simurvan-snapshot)" any GPL-3.0-only pacman
+    mkpkg "$T" quickshell "$(rv quickshell)" x86_64 LGPL-3.0-only qt6-base
+    mkpkg "$T" hyprland "$(rv hyprland)" x86_64 BSD-3-Clause mesa
+    mkpkg "$T" simurvan "0.0.1.r1.g$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null || echo 0)-1" x86_64 GPL-3.0-only pacman
+}
+free_set
+mkdb "$T" simurvan
+check "[simurvan] whole, signed, each recipe at its version: passes" A channel testing
+free_set
+mkpkg "$T" nvidia-580xx "$NV" x86_64 LicenseRef-NVIDIA "linux=$LINUX"
+mkdb "$T" simurvan
+refuse "a nonfree package in [simurvan]" "nvidia-580xx is NONFREE_PACKAGES', never \[simurvan\]'s" A channel testing
+free_set
+mkpkg "$T" something 1-1 x86_64 LicenseRef-Foo ""
+mkdb "$T" simurvan
+refuse "a LicenseRef-* license in [simurvan]" 'something has a LicenseRef-\* license' A channel testing
+free_set
+rm -f "$T"/hyprland-*
+mkpkg "$T" hyprland 0.0.1-1 x86_64 BSD-3-Clause mesa
+mkdb "$T" simurvan
+refuse "a recipe's package at another version" "hyprland is 0.0.1-1, but its recipe builds $(rv hyprland)" A channel testing
+free_set
+rm -f "$T"/quickshell-*
+mkdb "$T" simurvan
+refuse "a recipe's package missing" 'quickshell is not published' A channel testing
+if git -C "$ROOT" rev-parse --is-shallow-repository 2>/dev/null | grep -qx false; then
+    free_set
+    rm -f "$T"/simurvan-0.0.1*
+    mkpkg "$T" simurvan 0.0.1.r1.gdeadbeef-1 x86_64 GPL-3.0-only pacman
+    mkdb "$T" simurvan
+    refuse "simurvan from a commit not in this history" 'names no commit of this history \(deadbeef\)' A channel testing
+fi
+refuse "an unknown channel" 'unknown channel' A channel nightly
+
+# --------------------------------------------------------------- table
+# pacman: data in $FAKE/repo (NAME VERSION REPO DEPENDS MODULE-RELEASE),
+# any other name is an extra package with no dependency; FAKE_MISSING
+# names one pacman cannot find.
+cat >"$W/repo.tsv" <<S
+nvidia-open 620.73.04-2 extra linux $REL
+nvidia-utils 620.73.04-1 extra - -
+nvidia-580xx $NV simurvan-nonfree linux=$LINUX $REL
+nvidia-580xx-utils $NVU simurvan-nonfree - -
+S
+cat >"$W/bin/pacman" <<'S'
+#!/usr/bin/env bash
+op='' fmt='' cache='' conf='' pkgs=()
+while (($#)); do
+    case $1 in
+        --dbpath) shift 2; continue ;;
+        --config) conf=$2; shift 2; continue ;;
+        --print-format) fmt=$2; shift 2; continue ;;
+        --cachedir) cache=$2; shift 2; continue ;;
+        -Sy | -Sp | -Si | -Sw) op=$1 ;;
+        --noconfirm | --) ;;
+        *) pkgs+=("$1") ;;
+    esac
+    shift
+done
+row() { awk -v n="$1" '$1 == n' "$FAKE/repo.tsv"; }
+info() { # NAME -> NAME VER REPO DEPS REL
+    local r
+    r=$(row "$1")
+    [[ -n $r ]] && echo "$r" || echo "$1 1-1 extra - -"
+}
+case $op in
+    -Sy) grep -q '^\[simurvan-nonfree\]$' "$conf" && grep -q '^Server = file://' "$conf" || { echo "error: no [simurvan-nonfree] served here" >&2; exit 1; }
+         echo sy >>"$FAKE/calls" ;;
+    -Sp) for p in "${pkgs[@]}"; do
+             [[ $p == "${FAKE_MISSING:-none}" ]] && { echo "error: target not found: $p" >&2; exit 1; }
+         done
+         for p in "${pkgs[@]}"; do
+             read -r n v r _ _ < <(info "$p")
+             case $fmt in
+                 %r) echo "$r" ;;
+                 *) echo "$n $v $n-$v-x86_64.pkg.tar.zst" ;;
+             esac
+         done ;;
+    -Si) read -r n v r d _ < <(info "${pkgs[0]}")
+         printf 'Repository      : %s\nName            : %s\nDepends On      : %s\n' "$r" "$n" "$([[ $d == - ]] && echo None || echo "$d")" ;;
+    -Sw) read -r n v r d rel < <(info "${pkgs[0]}")
+         t=$(mktemp -d)
+         printf 'pkgname = %s\n' "$n" >"$t/.PKGINFO"
+         [[ $rel != - ]] && install -D -m644 /dev/null "$t/usr/lib/modules/${FAKE_REL:-$rel}/extramodules/nvidia.ko.zst"
+         (cd "$t" && tar --zstd -cf "$cache/$n-$v-x86_64.pkg.tar.zst" .)
+         rm -rf "$t" ;;
+esac
+S
+printf '#!/bin/sh\nexit 0\n' >"$W/bin/pacman-key"
+chmod +x "$W/bin/pacman" "$W/bin/pacman-key"
+printf '[options]\nArchitecture = x86_64\n\n[core]\nServer = file:///none\n' >"$W/pacman.conf"
+TA() { FAKE="$W" AUDIT_PACMAN_CONF="$W/pacman.conf" SIMURVAN_MACHINE=x86_64 A table testing; }
+rows=$(python3 - "$ROOT/system/usr/share/simurvan/config/hardware.toml" <<'PY'
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb"))
+n = 0
+for r in t["row"]:
+    w = r.get("when", [])
+    if w and not any("x86_64" in x.get("arch", ["x86_64"]) for x in w):
+        continue
+    n += bool(r.get("packages") or r.get("nonfree"))
+print(n)
+PY
+)
+TA >"$W/out" 2>&1
+check "table: every x86_64 row that installs anything resolves" bash -c "grep -q 'every check passed' '$W/out' && [[ \$(grep -cE '^ok    row [a-z0-9-]+: .* resolve, ' '$W/out') == $rows ]] && ((${rows:-0} > 10))"
+check "table: the Turing-and-newer path, nvidia-open's modules for the snapshot's kernel" grep -q "row nvidia-turing-and-newer: nvidia-open 620.73.04-2 carries its modules for $REL" "$W/out"
+check "table: the Maxwell, Pascal, Volta path, from [simurvan-nonfree], its modules for the snapshot's kernel" bash -c "grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx comes from \[simurvan-nonfree\]' '$W/out' && grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx-utils comes from \[simurvan-nonfree\]' '$W/out' && grep -q 'row nvidia-maxwell-pascal-volta: nvidia-580xx $NV carries its modules for $REL' '$W/out'"
+check "table: the nouveau path installs nothing (the kernel's own driver)" fails grep -q 'row nvidia-nouveau' "$W/out"
+check "table: [simurvan-nonfree] synced through the installer's own section" grep -qx sy "$W/calls"
+refuse "table: a row pacman cannot resolve" 'row nvidia-turing-and-newer: pacman cannot resolve .*target not found: nvidia-open' env FAKE_MISSING=nvidia-open bash -c "$(declare -f A TA); W='$W' AUDIT='$AUDIT' FPR='$FPR' LINUX='$LINUX'; TA"
+refuse "table: modules for another kernel" 'nvidia-open 620.73.04-2 has modules for another kernel than 7.3.6-arch1-1' env FAKE_REL=7.3.5-arch1-1 bash -c "$(declare -f A TA); W='$W' AUDIT='$AUDIT' FPR='$FPR' LINUX='$LINUX'; TA"
+sed -i 's/^nvidia-580xx-utils .*/nvidia-580xx-utils 1-1 extra - -/' "$W/repo.tsv"
+refuse "table: a nonfree package from another repository" 'nvidia-580xx-utils does not come from \[simurvan-nonfree\]' TA
+
+# ------------------------------------------------------------- wiring
+check "Packages audits both channels and the table after publishing" python3 - "$ROOT/.github/workflows/packages.yml" <<'PY'
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+j = w["jobs"]["audit"]
+assert set(j["needs"]) == {"publish", "nonfree"}, j["needs"]
+assert "!cancelled()" in j["if"], j["if"]
+runs = "\n".join(s.get("run", "") for s in j["steps"])
+for c in ("channel testing", "channel testing-nonfree", "table testing", "use-snapshot.sh"):
+    assert c in runs, c
+assert any(s.get("with", {}).get("fetch-depth") == 0 for s in j["steps"] if "checkout" in s.get("uses", ""))
+PY
+
+printf 'repo audit: %d passed, %d failed\n' "$PASS" "$FAIL"
+((FAIL == 0))

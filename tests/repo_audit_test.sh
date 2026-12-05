@@ -291,6 +291,7 @@ case $op in
          rm -rf "$t" ;;
 esac
 S
+# shellcheck disable=SC2016  # $* and $FAKE are the fake pacman-key's, expanded when it runs
 printf '#!/bin/sh\necho "$*" >>"$FAKE/keycalls"\nexit 0\n' >"$W/bin/pacman-key"
 chmod +x "$W/bin/pacman" "$W/bin/pacman-key"
 printf '[options]\nArchitecture = x86_64\n\n[core]\nServer = file:///none\n' >"$W/pacman.conf"

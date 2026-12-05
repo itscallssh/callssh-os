@@ -226,12 +226,13 @@ fn tenths(d: std::time::Duration) -> String {
 }
 
 /// `--image-shared TARGET LIVE OUT`: the files of the built system TARGET
-/// that the live root LIVE holds byte for byte, as `OUT/shared.list` and
+/// that the live root LIVE holds byte for byte, as `OUT/shared.list` (with
+/// each file's time in TARGET, which the install gives its copy) and
 /// `OUT/shared.exclude` (tar's `-X` list).
 fn image_shared(target: &str, live: &str, out: &str) -> Result<(), String> {
     use simurvan_install_core::image;
     let list = image::dedup(Path::new(target), Path::new(live))?;
-    let text: String = list.iter().map(image::Shared::render).collect();
+    let text = image::Shared::render_list(&list);
     let o = Path::new(out);
     std::fs::write(o.join(image::SHARED), text).map_err(|e| format!("{out}: {e}"))?;
     std::fs::write(o.join("shared.exclude"), image::excludes(&list))

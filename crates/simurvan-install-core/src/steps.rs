@@ -2035,6 +2035,8 @@ fn install_steps<E: Exec>(
     chroot(m, env, STEPS[8], &["visudo", "-c"])?;
 
     // 9. Simurvan's packages from the ISO, its repository, snapper, login.
+    // Its own builds of Arch's quickshell, hyprland, plymouth and greetd
+    // (ADR 0015, 0038, 0049) replace the snapshot's.
     begin(9, progress);
     target_mounted(m, STEPS[9], mnt, &root, &esp)?;
     let mut files = Vec::new();
@@ -2043,6 +2045,8 @@ fn install_steps<E: Exec>(
         "simurvan-snapshot-",
         "quickshell-",
         "hyprland-",
+        "plymouth-",
+        "greetd-",
         "simurvan-",
     ] {
         let f = iso_pkg(m, env, p)?;
@@ -2082,6 +2086,8 @@ fn install_steps<E: Exec>(
         "simurvan-snapshot",
         "quickshell",
         "hyprland",
+        "plymouth",
+        "greetd",
     ] {
         chroot(m, env, STEPS[9], &["pacman", "-Qkk", p])?;
     }
@@ -2939,6 +2945,8 @@ mod install_tests {
             "simurvan-snapshot-2026.11.29-1-any",
             "quickshell-0.3.2-1.2-x86_64",
             "hyprland-0.57.2-2.1-x86_64",
+            "plymouth-26.134.222-3.1-x86_64",
+            "greetd-0.10.3-2.1-x86_64",
             "simurvan-0.0.1.r1.gabc-1-x86_64",
         ] {
             w(&format!("usr/local/share/simurvan/pkgs/{p}.pkg.tar.zst"), p);
@@ -3341,9 +3349,14 @@ mod install_tests {
             uid,
             gid,
             size: 20000,
+            mtime: 1_790_247_835,
+            mtime_nsec: 0,
             path: "usr/lib/firmware/a.bin".into(),
         };
-        put("simurvan/image/shared.list", shared.render().as_bytes());
+        put(
+            "simurvan/image/shared.list",
+            crate::image::Shared::render_list(std::slice::from_ref(&shared)).as_bytes(),
+        );
         put("arch/x86_64/airootfs.sfs", b"sfs");
         let manifest = crate::medium::write_manifest(&mnt).unwrap_or_default();
         put("simurvan/medium.sha256", manifest.as_bytes());
@@ -3403,6 +3416,17 @@ mod install_tests {
         assert_eq!(
             std::fs::read(t.path().join("mnt/usr/lib/firmware/a.bin")).unwrap_or_default(),
             fw
+        );
+        // The time the list carries (the image's package's), not the live
+        // file's (ADR 0049: `pacman -Qkk` checks it in step 9).
+        assert_eq!(
+            std::fs::metadata(t.path().join("mnt/usr/lib/firmware/a.bin"))
+                .ok()
+                .map(|m| {
+                    use std::os::unix::fs::MetadataExt;
+                    (m.mtime(), m.mtime_nsec())
+                }),
+            Some((1_790_247_835, 0))
         );
         assert!(
             events

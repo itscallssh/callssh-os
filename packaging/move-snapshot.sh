@@ -19,6 +19,8 @@
 #   soname) gives pkgrel=<Arch's>.1; another pkgver stops the move, since the
 #   patch must be checked against the new source by hand
 #   (packaging/hyprland, tests/hyprland_patch_test.sh).
+# - Simurvan's Plymouth and greetd (ADR 0049) follow Arch's the same way
+#   (packaging/plymouth, packaging/greetd, tests/handoff_patches_test.sh).
 # - NVIDIA's 580 legacy modules (ADR 0042 H2b) are built for one exact
 #   linux (packaging/nvidia-580xx, _linux): a new linux of the same series
 #   (7.3.6 -> 7.3.7, or Arch's rebuild 7.3.6.arch1-2) is written there with
@@ -37,6 +39,8 @@ CONF=$HERE/snapshot.conf
 SNAP_PKGBUILD=$HERE/simurvan-snapshot/PKGBUILD
 QS_PKGBUILD=$HERE/quickshell/PKGBUILD
 HY_PKGBUILD=$HERE/hyprland/PKGBUILD
+PL_PKGBUILD=$HERE/plymouth/PKGBUILD
+GD_PKGBUILD=$HERE/greetd/PKGBUILD
 NV_PKGBUILD=$HERE/nvidia-580xx/PKGBUILD
 die() { printf 'move-snapshot: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
@@ -75,6 +79,30 @@ hy_base=${BASH_REMATCH[1]}
     die "$new has Hyprland $hy_arch and Simurvan builds $hy_ver: move packaging/hyprland to it first (source, checksum, the patch checked by tests/hyprland_patch_test.sh; ADR 0038)"
 hy_arch_rel=${hy_arch##*-}
 [[ $hy_arch_rel =~ ^[0-9]+$ ]] || die "Arch's hyprland pkgrel is not a number: $hy_arch"
+# Plymouth and greetd (ADR 0049): the same rule, decided here too. follow
+# NAME PKGBUILD TEST sets to[NAME] to Arch's pkgrel when Arch rebuilt the
+# same version, empty when nothing changes; any other version stops.
+declare -A to=() seen=() pkgbuild_of=([plymouth]=$PL_PKGBUILD [greetd]=$GD_PKGBUILD)
+follow() {
+    local name=$1 pkgbuild=$2 test=$3 arch ver rel base
+    arch=$(tar -tzf "$work/extra.db" | sed -n "s|^\(\./\)\{0,1\}$name-\([0-9][^/]*-[^/-]*\)/\$|\2|p" | head -n1)
+    [[ -n $arch ]] || die "$name not found in $new's extra.db"
+    ver=$(sed -n 's/^pkgver=//p' "$pkgbuild")
+    rel=$(sed -n 's/^pkgrel=//p' "$pkgbuild")
+    [[ $rel =~ ^([0-9]+)\.([0-9]+)$ ]] || die "$name pkgrel is not <Arch's>.<Simurvan's>: $rel"
+    base=${BASH_REMATCH[1]}
+    [[ ${arch%-*} == "$ver" ]] ||
+        die "$new has $name $arch and Simurvan builds $ver: move packaging/$name to it first (source, checksums, the patch checked by $test; ADR 0049)"
+    [[ ${arch##*-} =~ ^[0-9]+$ ]] || die "Arch's $name pkgrel is not a number: $arch"
+    to[$name]=''
+    if [[ ${arch##*-} != "$base" ]]; then
+        to[$name]=${arch##*-}
+    fi
+    seen[$name]="$arch, Simurvan's $ver-$rel"
+}
+for name in plymouth greetd; do
+    follow "$name" "${pkgbuild_of[$name]}" tests/handoff_patches_test.sh
+done
 # The kernel NVIDIA's 580 modules are built for: decided before anything is
 # written too. A series is the version up to its second dot (7.3 of 7.3.6,
 # 7.4 of 7.4.arch1).
@@ -120,6 +148,16 @@ if [[ $hy_arch_rel != "$hy_base" ]]; then
 else
     say "hyprland: $hy_arch, as Simurvan's $hy_ver-$hy_rel is built on; unchanged"
 fi
+
+for name in plymouth greetd; do
+    if [[ -n ${to[$name]} ]]; then
+        sed -i "s|^pkgrel=.*|pkgrel=${to[$name]}.1|" "${pkgbuild_of[$name]}"
+        grep -qx "pkgrel=${to[$name]}.1" "${pkgbuild_of[$name]}" || die "could not follow Arch's $name pkgrel"
+        say "$name: Arch rebuilt it ($name ${seen[$name]}); Simurvan's pkgrel -> ${to[$name]}.1"
+    else
+        say "$name: ${seen[$name]}, as it is built on; unchanged"
+    fi
+done
 
 if [[ $lx_new != "$lx_old" ]]; then
     nv_next=$((nv_rel + 1))

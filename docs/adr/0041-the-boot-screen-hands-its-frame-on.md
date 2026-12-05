@@ -1,6 +1,6 @@
 # 0041. The boot screen hands its last frame on, to the desktop
 
-- Status: proposed; its proof is in place as a measurement ([0048](0048-the-handoff-proven-before-it-is-built.md)), no hop built yet
+- Status: proposed; its proof is in place as a measurement ([0048](0048-the-handoff-proven-before-it-is-built.md)); hops `retain`, `closefb` and `vt_graphics` built, with what the sources showed since ([0049](0049-the-handoffs-first-hops.md)); `adopt`, `leave` and the units' order to come
 - Date: 2026-12-04
 
 ## Context

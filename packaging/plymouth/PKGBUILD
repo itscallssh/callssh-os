@@ -1,0 +1,140 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Simurvan's build of Plymouth (ADR 0041, ADR 0049): Plymouth's own release,
+# built on Simurvan's Arch snapshot exactly as Arch builds it
+# (gitlab.archlinux.org/archlinux/packaging/packages/plymouth, 0BSD: the
+# same source, cherry-pick, edits and helper files, read from Arch's
+# repository at the tag of the snapshot's build), with one patch of
+# Simurvan's, and served from the [simurvan] repository, which pacman reads
+# before Arch's.
+#
+# closefb-retain-splash.patch: on `plymouth quit --retain-splash`
+# (system/usr/lib/systemd/system/plymouth-quit.service.d/simurvan-retain.conf)
+# the DRM renderer closes the framebuffer each screen shows with
+# DRM_IOCTL_MODE_CLOSEFB (Linux 6.8) before plymouthd exits, instead of
+# letting the kernel remove it, which turns the screen off: the boot
+# screen's last frame stays until the next DRM master shows its own. A
+# kernel without CLOSEFB, a quit without --retain-splash, or `plymouth.rmfb`
+# on the kernel command line: upstream behaviour.
+#
+# The version is the snapshot's Plymouth with Arch's pkgrel and one more
+# number: 26.134.222-3.1 is Arch's 26.134.222-3 with this patch. When the
+# snapshot moves to another Plymouth (or Arch rebuilds it),
+# packaging/move-snapshot.sh follows Arch's pkgrel or stops for a new
+# pkgver here (the patch and Arch's recipe are then checked against the new
+# source by tests/handoff_patches_test.sh).
+
+pkgname=plymouth
+pkgver=26.134.222
+pkgrel=3.1
+pkgdesc='Graphical boot splash screen (Simurvan build: CLOSEFB on quit --retain-splash)'
+# x86_64 only: aarch64 keeps Arch Linux ARM's Plymouth for now.
+arch=(x86_64)
+url='https://www.freedesktop.org/wiki/Software/Plymouth/'
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(
+  adwaita-fonts
+  bash
+  cairo
+  filesystem
+  fontconfig
+  freetype2
+  glib2
+  glibc
+  libdrm
+  libevdev
+  libpng
+  libx11
+  libxkbcommon
+  pango
+  systemd-libs
+  xkeyboard-config
+)
+makedepends=(
+  docbook-xsl
+  git
+  gtk3
+  meson
+)
+optdepends=('gtk3: x11 renderer')
+backup=(
+  etc/logrotate.d/bootlog
+  etc/plymouth/plymouthd.conf
+)
+_arch=https://gitlab.archlinux.org/archlinux/packaging/packages/plymouth/-/raw/26.134.222-3
+source=(
+  "git+https://gitlab.freedesktop.org/plymouth/$pkgname.git#tag=$pkgver"
+  "plymouth-font-file.c::$_arch/plymouth-font-file.c"
+  "plymouth.initcpio_hook::$_arch/plymouth.initcpio_hook"
+  "plymouth.initcpio_install::$_arch/plymouth.initcpio_install"
+  "plymouth-shutdown.initcpio_install::$_arch/plymouth-shutdown.initcpio_install"
+  "50-plymouth.conf::$_arch/50-plymouth.conf"
+  closefb-retain-splash.patch
+)
+sha256sums=('3c645362756f906e2b78ad9a079b085da651765bc831de8c0a9dcbceecddc39c'
+            '1c7a9147730bb55ab75e2ccd0a517555b4536b6ce6b34476a9bb6b9c29ded6f5'
+            'de852646e615e06d4125eb2e646d0528d1e349bd9e9877c08c5d32c43d288b6f'
+            'f17838523459078aa5a8532ef18041863f6bb5de0a5f4d4a8960e3958c0b7c4a'
+            'a954c7c4e322fdb18bd4f8cb552a7d4bb9707469eb759720ee39ecfbae547e1e'
+            'f895de71fce0cbf480527cd7f1bd9d2c81b255e0848cfb64e8fc4b37dc599d17'
+            'a71c6c43928859bef6a4a245a80bc23ef610fffd1e36a54769586b2c72ddd39b')
+
+prepare() {
+  cd $pkgname || return 1
+
+  # Arch's: fix default XKB keymap fallback overriding KEYMAP
+  # https://gitlab.freedesktop.org/plymouth/plymouth/-/merge_requests/388
+  git cherry-pick -n cea90be39d263e388003a07d125b469c0803d55c
+
+  # Simurvan's (ADR 0049).
+  patch -Np1 -i "$srcdir/closefb-retain-splash.patch"
+
+  # Arch's: use mkinitcpio to update initrd
+  sed -i 's/^dracut -f$/mkinitcpio -P/' scripts/plymouth-update-initrd
+
+  # Arch's: change default theme
+  sed -i 's/^Theme=spinner$/Theme=bgrt/' src/plymouthd.defaults
+
+  # Arch's: switch from Cantarell to Adwaita Sans; set monospace font to Adwaita Mono
+  sed -i 's/Cantarell/Adwaita Sans/
+          /TitleFont=Adwaita/a MonospaceFont=Adwaita Mono 12' scripts/keymap-render.py themes/*/*.plymouth.desktop
+}
+
+build() {
+  arch-meson $pkgname build \
+    -D logo=/usr/share/pixmaps/archlinux-logo.png
+  meson compile -C build
+
+  # Compile font helper script
+  # shellcheck disable=SC2086,SC2046  # makepkg's flags, word-split as Arch does
+  gcc -o plymouth-font-file plymouth-font-file.c $CFLAGS $LDFLAGS $(pkg-config --cflags --libs pangoft2)
+
+  # Convert logo for the spinner theme
+  rsvg-convert '/usr/share/pixmaps/archlinux-logo-text-dark.svg' -o archlinux-logo-text-dark.png
+}
+
+check() {
+  # The patched code is in what is packaged: the probe of the ISO E2E
+  # (tests/e2e/handoff-lib.sh, closefb) reads CLOSEFB in the DRM renderer.
+  grep -aq '\[simurvan\] CLOSEFB' build/src/plugins/renderers/drm/drm.so
+  grep -aq 'retaining the splash' build/src/plymouthd
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  rm -r "$pkgdir/run"
+
+  # Install font helper script
+  install -Dm755 plymouth-font-file "$pkgdir/usr/lib/plymouth/plymouth-font-file"
+
+  # Install mkinitcpio hook
+  install -Dm644 plymouth.initcpio_hook "$pkgdir/usr/lib/initcpio/hooks/$pkgname"
+  install -Dm644 plymouth.initcpio_install "$pkgdir/usr/lib/initcpio/install/$pkgname"
+
+  # Install mkinitcpio shutdown hook and systemd drop-in snippet
+  install -Dm644 plymouth-shutdown.initcpio_install "$pkgdir/usr/lib/initcpio/install/$pkgname-shutdown"
+  install -Dm644 50-plymouth.conf "$pkgdir/usr/lib/tmpfiles.d/50-plymouth.conf"
+
+  # Install logo for the spinner theme
+  install -Dm644 archlinux-logo-text-dark.png "$pkgdir/usr/share/$pkgname/themes/spinner/watermark.png"
+}

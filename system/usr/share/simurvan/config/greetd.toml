@@ -5,6 +5,12 @@
 
 [terminal]
 vt = 1
+# ADR 0041, ADR 0049: tty1 stays in the graphics mode the boot screen left
+# it in (plymouth quit --retain-splash), so the kernel's console is not put
+# in front of the boot screen's frame. Simurvan's greetd knows this key
+# (packaging/greetd); greetd without it ignores it and sets text mode as
+# before. The text login sets text mode itself (bin/greeter, console_text).
+keep_graphics_mode = true
 
 [default_session]
 command = "/usr/share/simurvan/bin/greeter"

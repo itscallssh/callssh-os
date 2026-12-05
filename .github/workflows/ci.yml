@@ -98,6 +98,10 @@ jobs:
       # The E2E's pixel judges (ADR 0036) against real screens of earlier
       # runs: the login screen and the desktop drawn, and broken ones.
       - run: bash tests/pixel_checks_test.sh
+      # ADR 0041, ADR 0048: the proof that the boot screen's frame is
+      # handed on to the desktop: each hop's probe on fake roots, the
+      # verdict (measured until every hop is built), the E2E's wiring.
+      - run: bash tests/handoff_test.sh
       # CI's own tools (ADR 0037): retries only on network flakes; the
       # speed summary of the ISO E2E run.
       - run: bash tests/net_retry_test.sh

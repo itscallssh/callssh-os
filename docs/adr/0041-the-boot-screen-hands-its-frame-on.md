@@ -1,6 +1,6 @@
 # 0041. The boot screen hands its last frame on, to the desktop
 
-- Status: proposed
+- Status: proposed; its proof is in place as a measurement ([0048](0048-the-handoff-proven-before-it-is-built.md)), no hop built yet
 - Date: 2026-12-04
 
 ## Context

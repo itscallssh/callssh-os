@@ -49,10 +49,11 @@ Template: copy [0000-template.md](0000-template.md).
 | [0038](0038-own-hyprland-vmwgfx-handles.md) | Hyprland built by Simurvan, releasing vmwgfx's surface handles | accepted |
 | [0039](0039-faster-install-measured-per-step.md) | A faster install, measured step by step | accepted |
 | [0040](0040-one-night-from-boot-screen-to-login.md) | One night from the boot screen to the login screen | accepted |
-| [0041](0041-the-boot-screen-hands-its-frame-on.md) | The boot screen hands its last frame on, to the desktop | proposed |
+| [0041](0041-the-boot-screen-hands-its-frame-on.md) | The boot screen hands its last frame on, to the desktop | proposed; its proof is in place as a measurement ([0048](0048-the-handoff-proven-before-it-is-built.md)), no hop built yet |
 | [0042](0042-the-machine-says-what-it-needs.md) | The machine says what it needs: a hardware table as data, matched against `/sys` | accepted (2026-12-04, Saman); H1 (the table, the matcher, `simurvan hardware plan`) done; installing the plan is H2, the per-boot check H3, more makers' rows H4 |
 | [0043](0043-simurvan-nonfree.md) | [simurvan-nonfree]: proprietary drivers in their own repository, GitHub only | accepted (2026-12-04, Saman: option B); ADR 0042 H2d |
 | [0044](0044-the-table-is-held-to-the-kernel.md) | The hardware table is held to the kernel; current hardware gets its rows | proposed (2026-12-04); ADR 0042 H2e |
 | [0045](0045-driver-cache-on-the-iso.md) | The ISO carries the drivers; what does not fit installs at the first boot with a network | proposed (2026-12-04, Saman: option B); ADR 0042 H2c |
 | [0046](0046-every-boot-looks-again.md) | Every boot looks at the hardware again, and doctor says how the devices work | proposed (2026-12-04); ADR 0042 H3 |
 | [0047](0047-brand-hardware-rows.md) | Brand hardware: what the table adds for makers' machines, and what it refuses | proposed (2026-12-05); ADR 0042 H4 |
+| [0048](0048-the-handoff-proven-before-it-is-built.md) | The handoff is proven by the screen before it is built: measured until every hop is, a check from then on | proposed (2026-12-05); ADR 0041 part 1 |

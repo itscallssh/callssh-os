@@ -200,6 +200,13 @@ jobs:
         with:
           path: /var/cache/simurvan-hyprland
           key: iso-hyprland-v1-${{ hashFiles('packaging/hyprland/**', 'packaging/snapshot.conf') }}
+      # And for Simurvan's Plymouth and greetd (ADR 0049), in one directory.
+      - name: Restore the Plymouth and greetd cache
+        id: handoffcache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/simurvan-handoff
+          key: iso-handoff-v1-${{ hashFiles('packaging/plymouth/**', 'packaging/greetd/**', 'packaging/snapshot.conf') }}
       # The ISO is built from Simurvan's Arch snapshot (ADR 0012), so the
       # Quickshell built here links the Qt installed systems have (ADR 0015).
       - run: bash packaging/use-snapshot.sh
@@ -214,6 +221,8 @@ jobs:
         env:
           SIMURVAN_QUICKSHELL_CACHE: /var/cache/simurvan-quickshell
           SIMURVAN_HYPRLAND_CACHE: /var/cache/simurvan-hyprland
+          SIMURVAN_PLYMOUTH_CACHE: /var/cache/simurvan-handoff
+          SIMURVAN_GREETD_CACHE: /var/cache/simurvan-handoff
         run: bash iso/build.sh --out out
       - name: What was built
         id: iso
@@ -270,6 +279,19 @@ jobs:
         with:
           path: /var/cache/simurvan-hyprland
           key: ${{ steps.hyprcache.outputs.cache-primary-key }}
+      - name: Is Plymouth or greetd built here
+        id: handoffbuilt
+        if: steps.handoffcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if compgen -G '/var/cache/simurvan-handoff/*.pkg.tar.zst' >/dev/null; then any=yes; else any=no; fi
+          echo "any=$any" >>"$GITHUB_OUTPUT"
+      - name: Save the Plymouth and greetd cache
+        if: steps.handoffcache.outputs.cache-hit != 'true' && steps.handoffbuilt.outputs.any == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/simurvan-handoff
+          key: ${{ steps.handoffcache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: iso-under-test

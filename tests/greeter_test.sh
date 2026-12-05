@@ -64,6 +64,15 @@ printf '#!/bin/sh\nexit 0\n' >"$bin/qs"
 cat >"$bin/agreety" <<'S'
 #!/usr/bin/env bash
 echo "$*" >"$WORK/agreety-args"
+echo agreety >>"$WORK/order"
+S
+# busctl (ADR 0049): the text login asks logind for tty1's text mode
+# first; BUSCTL_FAILS makes it fail (no logind, no session).
+cat >"$bin/busctl" <<'S'
+#!/usr/bin/env bash
+echo "$*" >>"$WORK/busctl-args"
+echo busctl >>"$WORK/order"
+[[ -z ${BUSCTL_FAILS:-} ]]
 S
 # systemd-cat: runs the command after --; without one, keeps what it reads.
 cat >"$bin/journal" <<'S'
@@ -84,7 +93,8 @@ printf '#!/bin/sh\nexec bash %q "$@"\n' "$CLIENT_ENV" >"$bin/client-env"
 chmod +x "$bin"/*
 
 run() { # run [VAR=value...]: the launcher with the stand-ins
-    rm -f -- "$work/hyprland-args" "$work/agreety-args" "$work/hyprland-env" "$work/drawn" "$work/hyprland-stopped" "$work/journal"
+    rm -f -- "$work/hyprland-args" "$work/agreety-args" "$work/hyprland-env" "$work/drawn" "$work/hyprland-stopped" "$work/journal" \
+        "$work/busctl-args" "$work/order"
     env -i PATH="$bin:/usr/bin:/bin" WORK="$work" XDG_RUNTIME_DIR="$work/run" HOME=/ \
         SIMURVAN_SYS="$work/sys" SIMURVAN_GREETER_LIB="$work/lib" SIMURVAN_JOURNAL=journal \
         SIMURVAN_CLIENT_ENV_CMD="$bin/client-env" SIMURVAN_GREETER_WAIT=2 "$@" bash "$GREETER" 2>"$work/stderr"
@@ -98,8 +108,15 @@ gpu() { # gpu DRIVER VENDOR DEVICE: card0 of the fake machine
 }
 in_env() { grep -qx -- "$1" "$work/hyprland-env"; }
 no_env() { ! grep -q -- "^$1=" "$work/hyprland-env"; }
-text_login() { grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"; }
-no_text_login() { test ! -e "$work/agreety-args"; }
+# The text login, with tty1 put back in text mode first (ADR 0049: greetd
+# keeps the boot screen's graphics mode): logind's TakeControl on this
+# session, before agreety.
+text_login() {
+    grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args" &&
+        grep -qx -- 'call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session TakeControl b false' "$work/busctl-args" &&
+        [[ $(tr '\n' ' ' <"$work/order") == 'busctl agreety ' ]]
+}
+no_text_login() { test ! -e "$work/agreety-args" -a ! -e "$work/busctl-args"; }
 
 mkdir -p "$work/run"
 gpu virtio-pci 0x1af4 0x1050
@@ -126,6 +143,9 @@ run HYPR_RC=3
 check "Hyprland failing: the text login" text_login
 check "says why" grep -q 'Hyprland exited with 3' "$work/stderr"
 check "in the journal too" grep -q '^simurvan-greeter: the graphical login could not start (Hyprland exited with 3)' "$work/journal"
+
+run HYPR_RC=3 BUSCTL_FAILS=1
+check "no logind to ask for text mode: still the text login" grep -qx -- '--cmd /usr/share/simurvan/bin/session' "$work/agreety-args"
 
 run HYPR_GREETER_FAILS=1
 check "the greeter failing: the text login" text_login

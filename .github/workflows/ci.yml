@@ -134,6 +134,10 @@ jobs:
       # stand-ins for libdrm, and the patch on the exact source it builds.
       # The build itself runs in the ISO build; the ISO E2E runs it.
       - run: pacman -S --noconfirm --needed libdrm pkgconf && bash tests/hyprland_patch_test.sh
+      # Simurvan's Plymouth and greetd (ADR 0049, two hops of ADR 0041's
+      # handoff): each patch on the exact source it builds, greetd's tests
+      # on the patched source, what the E2E's probes read, the wiring.
+      - run: pacman -S --noconfirm --needed patch curl pam && bash tests/handoff_patches_test.sh
       # The Hyprland config against the 0.57.2 Lua API stubs, with every
       # theme rendered by the binary just built.
       - run: python3 tests/hypr_lua_check.py target/debug/simurvan

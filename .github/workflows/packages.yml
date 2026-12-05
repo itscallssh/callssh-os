@@ -50,16 +50,16 @@ jobs:
         env:
           KEY: ${{ secrets.PKG_SIGNING_KEY }}
         run: bash packaging/import-signing-key.sh
-      # Quickshell (ADR 0015) and Hyprland (ADR 0038) take minutes to build
-      # and a rebuild is never the same bytes: build each only when its
-      # version is not published yet.
+      # Quickshell (ADR 0015), Hyprland (ADR 0038), Plymouth and greetd (ADR
+      # 0049) take minutes to build and a rebuild is never the same bytes:
+      # build each only when its version is not published yet.
       - name: Build
         run: |
           set -eu
           . packaging/repo.conf
           curl -fsSL -o testing.db "$REPO_URL/testing/$REPO_NAME.db" || : >testing.db
           extra=
-          for p in quickshell hyprland; do
+          for p in quickshell hyprland plymouth greetd; do
             v=$(bash -c '. "$1"; echo "$pkgver-$pkgrel"' _ "packaging/$p/PKGBUILD")
             if [ -s testing.db ] &&
                tar -xzOf testing.db --wildcards '*/desc' | grep -qx "$p-$v-x86_64.pkg.tar.zst"; then
@@ -68,7 +68,7 @@ jobs:
               extra="$extra --$p"
             fi
           done
-          # shellcheck disable=SC2086  # zero, one or two words
+          # shellcheck disable=SC2086  # zero to four words
           bash packaging/build-packages.sh out $extra
       - name: Publish
         env:

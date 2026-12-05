@@ -8,9 +8,11 @@
 | `system/` | the installed tree, as it lands on disk (services, hook, snapper filter, Hyprland files, skel) |
 | `packaging/stage.sh DESTDIR BIN` | the one definition of the layout: `system/` plus the binary, the shell, rendered themes, docs, and the sealed `MANIFEST.sha256` |
 | `packaging/simurvan/PKGBUILD` | the package, built from this checkout |
-| `packaging/build-packages.sh OUT [--bin BIN] [--quickshell] [--hyprland] [--nvidia-580xx]` | runs makepkg (as user `builder`) on Arch; used by CI, the ISO and `install.sh` |
+| `packaging/build-packages.sh OUT [--bin BIN] [--quickshell] [--hyprland] [--plymouth] [--greetd] [--nvidia-580xx]` | runs makepkg (as user `builder`) on Arch; used by CI, the ISO and `install.sh` |
 | `packaging/quickshell/PKGBUILD` | Quickshell built against the snapshot's Qt (ADR 0015) |
 | `packaging/hyprland/PKGBUILD` | Hyprland with Simurvan's vmwgfx handle release (ADR 0038): the patch, its header, x86_64; `tests/hyprland_patch_test.sh` checks them |
+| `packaging/plymouth/PKGBUILD` | Plymouth as Arch builds it, closing its last framebuffer (CLOSEFB) on `quit --retain-splash` (ADR 0049), x86_64; `tests/handoff_patches_test.sh` checks the patch |
+| `packaging/greetd/PKGBUILD` | greetd as Arch builds it, with `keep_graphics_mode` in `[terminal]` (ADR 0049), x86_64; `tests/handoff_patches_test.sh` checks the patch and runs greetd's tests |
 | `packaging/nvidia-580xx-utils/PKGBUILD`, `packaging/nvidia-580xx/PKGBUILD` | NVIDIA's 580 legacy driver for Maxwell, Pascal and Volta (ADR 0042 H2b): its user space, and its kernel modules built for the snapshot's exact `linux` (`_linux`, followed by `move-snapshot.sh`); x86_64; `tests/nvidia_580xx_test.sh` checks them. Not free software: published to `[simurvan-nonfree]` only (ADR 0043), never to `[simurvan]` |
 | `packaging/nonfree.sh plan CHANNEL` / `verify PACKAGE...` | `[simurvan-nonfree]` (ADR 0043): whether the Packages workflow's `nonfree` job builds (refused when the recipe's `linux` is not the snapshot's), and the check that what it built is the whole set for the snapshot's `linux` before it is published; `tests/nonfree_test.sh` |
 | `packaging/build-aarch64.sh WORK OUT [--quickshell]` | builds the same packages for aarch64 inside an Arch root made only from the pinned copy (ADR 0018); used by the aarch64 Packages workflow |

@@ -72,7 +72,24 @@ kind() { local o; o=$(python3 "$E2E/check_handoff.py" --kind "$SHOTS/$1.png") &&
 expect 0 "the boot screen with the name is the splash" kind boot-screen-name splash
 expect 0 "a black screen is black" kind black black
 expect 0 "the login screen is light" kind greeter-gpu light
-expect 0 "the text login on the night console is dark, not black" kind text-login-night dark
+# ADR 0041: the console's frames are told from the rest. The text login
+# on the night console is text (its glyphs are a few pixels of 16,000);
+# the night alone and an empty dark screen, made here at QEMU's size.
+expect 0 "the text login on the night console is text, not black" kind text-login-night text
+made() { # made NAME R G B: a flat 1280x800 PNG in the night's place
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import check_handoff as c; r, g, b = map(int, sys.argv[3:6]); c.write_png(sys.argv[2], 1280, 800, bytes((r, g, b)) * (1280 * 800))' "$E2E" "$1" "$2" "$3" "$4"
+}
+made_kind() { local o; o=$(python3 "$E2E/check_handoff.py" --kind "$1") && [[ $(cut -f2 <<<"$o") == "$2" ]]; }
+made "${TMPDIR:-/tmp}/pixel-checks-night.png" 10 16 39
+made "${TMPDIR:-/tmp}/pixel-checks-blank.png" 17 17 17
+made "${TMPDIR:-/tmp}/pixel-checks-light.png" 246 243 236
+expect 0 "the night with nothing on it is night" made_kind "${TMPDIR:-/tmp}/pixel-checks-night.png" night
+expect 0 "an empty dark screen is blank" made_kind "${TMPDIR:-/tmp}/pixel-checks-blank.png" blank
+expect 0 "an empty light screen (the session's background) is light, never a console frame" made_kind "${TMPDIR:-/tmp}/pixel-checks-light.png" light
+for s in greeter-gpu greeter-software greeter-qxl-1024 desktop-bare desktop-nautilus desktop-qxl-1024 desktop-no-shell; do
+    expect 0 "$s is light, never a console frame" kind "$s" light
+done
+rm -f -- "${TMPDIR:-/tmp}"/pixel-checks-{night,blank,light}.png
 expect 0 "the boot screen before the name is drawn is dark, not black" kind boot-screen dark
 
 # Not a PNG the reader takes: 2, never a pass.

@@ -106,10 +106,13 @@ check "{super-ret} is Super with Enter" test "$(keys '{super-ret}' de)" = "[['me
 check "{super-shift-2} is Super and Shift with 2" test "$(keys '{super-shift-2}{super-shift-1}' de)" = "[['meta_l', 'shift', '2'], ['meta_l', 'shift', '1']]"
 check "Super with two keys or an unknown key types nothing" test "$(keys '{super-ab}{super-shift-}{super-shift-?}{super--}' us)" = "[]"
 
-# The handoff watch (ADR 0040): a stand-in monitor that shows the screens
-# SEQ names, one per raw (PPM) screendump, and writes the guest's ready
-# line to LOG after the last; it hangs up after the first PNG screendump
-# that comes after the ready line. check_handoff.py judges what was seen.
+# The handoff watch (ADR 0040, ADR 0041): a stand-in monitor that shows
+# the screens SEQ names, one per raw (PPM) screendump. An item @LINE is no
+# screen: LINE is written to LOG once the screen before it was shown, as
+# the guest says it. A SEQ without one gets the guest's ready line after
+# its last screen. It hangs up after the first PNG screendump that comes
+# once every line was written and every screen shown.
+# check_handoff.py judges what was seen.
 cat >"$work/screens.py" <<'PY'
 import json
 import os
@@ -117,6 +120,8 @@ import socket
 import sys
 
 path, seq, log = sys.argv[1], sys.argv[2].split(","), sys.argv[3]
+if not any(k.startswith("@") for k in seq):
+    seq.append("@E2E-GREETER-READY")
 W, H = 160, 100
 TOP, BOTTOM = (12, 20, 48), (7, 12, 30)
 
@@ -128,12 +133,18 @@ def screen(kind):
         for x in range(W):
             if kind == "black":
                 p = (0, 0, 0)
-            elif kind == "splash":
+            elif kind in ("splash", "rising"):
                 p = tuple(round(TOP[k] + (BOTTOM[k] - TOP[k]) * f) for k in range(3))
-                if 60 <= x < 100 and 45 <= y < 55:
+                if kind == "splash" and 60 <= x < 100 and 45 <= y < 55:
                     p = (238, 241, 248)
-            elif kind == "dark":
+            elif kind == "night":
                 p = (10, 16, 39)
+            elif kind == "text":
+                # The console on the night with a word on it: thin
+                # glyphs, as the text login's (a few pixels of 16,000).
+                p = (170, 170, 170) if y == 12 and x in (12, 20, 28, 36) else (10, 16, 39)
+            elif kind == "blank":
+                p = (17, 17, 17)
             else:
                 p = (246, 243, 236)
             rows.append(bytes(p))
@@ -147,24 +158,28 @@ conn, _addr = server.accept()
 stream = conn.makefile("rw")
 stream.write(json.dumps({"QMP": {"version": {}, "capabilities": []}}) + "\n")
 stream.flush()
-shown, ready = 0, False
+screens = [k for k in seq if not k.startswith("@")]
+pos, last = 0, screens[-1]
 for line in stream:
     command = json.loads(line)
     end = False
     if command.get("execute") == "screendump":
         args = command["arguments"]
         if args.get("format") == "ppm":
+            while pos < len(seq) and seq[pos].startswith("@"):
+                pos += 1
+            kind = seq[pos] if pos < len(seq) else last
             with open(args["filename"], "wb") as picture:
-                picture.write(screen(seq[min(shown, len(seq) - 1)]))
-            shown += 1
-            if shown >= len(seq) and not ready:
+                picture.write(screen(kind))
+            pos += 1
+            while pos < len(seq) and seq[pos].startswith("@"):
                 with open(log, "a") as l:
-                    l.write("E2E: PASS ...\nE2E-GREETER-READY\n")
-                ready = True
+                    l.write("E2E: PASS ...\n" + seq[pos][1:] + "\n")
+                pos += 1
         else:
             with open(args["filename"], "wb") as picture:
-                picture.write(b"png %d" % shown)
-            end = ready
+                picture.write(b"png %d" % pos)
+            end = pos >= len(seq)
     stream.write(json.dumps({"return": {}}) + "\n")
     stream.flush()
     if end:
@@ -173,12 +188,14 @@ conn.close()
 server.close()
 os.unlink(path)
 PY
-watch() { # watch SEQ: the helper with the handoff watch; then check_handoff.py's verdict
+watch() { # watch SEQ [ARGS...]: the helper with the handoff watch; then check_handoff.py's verdict
+    local seq=$1
+    shift
     rm -rf -- "$work/shots" "$work/qmp.sock" "$work/handoff.tsv"
     : >"$work/boot.log"
-    python3 "$work/screens.py" "$work/qmp.sock" "$1" "$work/boot.log" &
+    python3 "$work/screens.py" "$work/qmp.sock" "$seq" "$work/boot.log" &
     monitor_pid=$!
-    QMP_WATCH=$work/handoff.tsv QMP_WATCH_EVERY=0.02 timeout 30 python3 "$SHOTS" "$work/qmp.sock" "$work/shots" boot1 0.5 "$work/boot.log"
+    QMP_WATCH=$work/handoff.tsv QMP_WATCH_EVERY=0.02 timeout 30 python3 "$SHOTS" "$work/qmp.sock" "$work/shots" boot1 "${SHOT_EVERY:-0.5}" "$work/boot.log" "$@"
     kill "$monitor_pid" 2>/dev/null
     wait "$monitor_pid" 2>/dev/null
     monitor_pid=
@@ -186,25 +203,25 @@ watch() { # watch SEQ: the helper with the handoff watch; then check_handoff.py'
 }
 kinds() { grep -v '^[#s]' "$work/handoff.tsv" | cut -f2 | uniq | paste -sd, -; }
 
-watch black,splash,splash,splash,dark,dark,light,light
+watch black,splash,splash,splash,night,night,light,light
 check "the boot screen, its night, the login screen: no black frame" test $? -eq 0
-check "every screen sorted" test "$(kinds)" = "black,splash,dark,light"
+check "every screen sorted" test "$(kinds)" = "black,splash,night,light"
 check "the watch ends at the ready line" grep -qx '# E2E-GREETER-READY at [0-9.]*' "$work/handoff.tsv"
-check "the verdict says what was between" grep -q 'between: splash -> dark -> light' "$work/verdict"
+check "the verdict says what was between" grep -q 'between: splash -> night -> light' "$work/verdict"
 check "the first screen of each kind is kept" test -s "$work/shots/$(grep -P '\tlight\t' "$work/handoff.tsv" | head -n1 | cut -f5)"
 check "the black screen before the boot screen does not count" grep -q '^no black frame' "$work/verdict"
 
-watch black,splash,splash,black,dark,light,light
+watch black,splash,splash,black,night,light,light
 check "a black frame between the boot screen and the login screen fails" test $? -eq 1
 check "and says when" grep -q '1 black screen(s) after the boot screen' "$work/verdict"
 check "the black frame is kept to look at" test "$(find "$work/shots" -name 'boot1-handoff-*-black.png' | wc -l)" -eq 2
 check "with the boot screen just before it" test "$(find "$work/shots" -name 'boot1-handoff-*-splash.png' | wc -l)" -eq 2
 
-watch black,dark,light,light
+watch black,night,light,light
 check "no boot screen seen: fails" test $? -eq 1
 check "and says so" grep -q 'the boot screen was never seen' "$work/verdict"
 
-watch black,splash,splash,dark,dark
+watch black,splash,splash,night,night
 check "no login screen after the boot screen: fails" test $? -eq 1
 
 # Screens taken too far apart cannot tell: a gap over the limit fails.
@@ -212,6 +229,59 @@ printf '%s\n' 'seconds	kind	black	mean	png' '1.0	splash	0	0,0,0	-' '2.0	dark	0	0
 python3 "$ROOT/tests/e2e/check_handoff.py" "$work/sparse.tsv" >"$work/verdict"
 check "a 1 s gap is too wide to tell" test $? -eq 1
 check "and says so" grep -q 'not watched closely enough' "$work/verdict"
+
+# ADR 0041: the watch goes on past the login screen, through the password,
+# to the desktop. The marks come into the TSV in order, at their times;
+# the 0040 verdict still judges only up to the login screen.
+held() { python3 "$ROOT/tests/e2e/check_handoff.py" --held "$work/handoff.tsv" >"$work/held"; }
+marks() { sed -n 's/^# \(.*\) at [0-9.]*$/\1/p' "$work/handoff.tsv" | paste -sd, -; }
+export QMP_WATCH_UNTIL=E2E-DESKTOP-SHOWN QMP_WATCH_MARKS=E2E-GREETER-READY QMP_WATCH_TAIL=0.05
+watch black,splash,splash,night,text,blank,light,light,@E2E-GREETER-READY,light,night,light,@E2E-DESKTOP-SHOWN,light \
+    E2E-GREETER-READY secret
+check "watched to the desktop: the night console still passes ADR 0040" test $? -eq 0
+check "the marks in order: ready, typed, desktop" test "$(marks)" = "E2E-GREETER-READY,typed,E2E-DESKTOP-SHOWN"
+check "the console with text on it is text, an empty dark screen blank" test "$(kinds)" = "black,splash,night,text,blank,light,night,light"
+check "the marks' times go forward" bash -c "sed -n 's/^# .* at //p' '$work/handoff.tsv' | sort -c -g"
+held
+check "but its frame was not held (ADR 0041)" test $? -eq 1
+check "the verdict names each kind not held, before the login screen" grep -q 'boot screen -> login screen: night x1 ([0-9.-]* s), text x1 ([0-9.-]* s), blank x1' "$work/held"
+check "and after the password" grep -q 'password -> desktop: night x1' "$work/held"
+check "a night frame shown again is kept to look at" test "$(find "$work/shots" -name 'boot1-handoff-*-night.png' | wc -l)" -eq 2
+
+watch black,splash,splash,rising,light,light,@E2E-GREETER-READY,light,light,light,@E2E-DESKTOP-SHOWN,light E2E-GREETER-READY secret
+held
+check "the boot screen handed on to the login screen and the desktop: held" test $? -eq 0
+check "and says both spans" grep -q '^held: boot screen .* to login screen .*; password .* to desktop ' "$work/held"
+
+watch black,splash,splash,light,light,@E2E-GREETER-READY,light,light E2E-GREETER-READY secret
+held
+check "the desktop never said shown: not held" test $? -eq 1
+check "and says so" grep -q 'E2E-DESKTOP-SHOWN never came' "$work/held"
+
+# A watch that never hears its last line ends by itself (QMP_WATCH_LIMIT),
+# counted from the last mark: never before the first one (a passphrase
+# asked on the boot screen takes its time).
+# (The PNG screens every 2 s here: the stand-in hangs up at the first one
+# after its last screen, which must come after the limit.)
+QMP_WATCH_LIMIT=0.3 SHOT_EVERY=2 watch splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,splash,light,light,light
+check "the watch limit ends a watch whose last line never comes" grep -q '^# watch limit, E2E-DESKTOP-SHOWN not seen at ' "$work/handoff.tsv"
+check "but only after the first mark: every screen before it was taken" test "$(grep -cP '\tsplash\t' "$work/handoff.tsv")" -eq 20
+check "and the limit is counted from that mark" python3 -c '
+import sys
+marks = {l[2:].rsplit(" at ", 1)[0]: float(l.rsplit(" at ", 1)[1]) for l in open(sys.argv[1]) if l.startswith("# ")}
+sys.exit(0 if marks["watch limit, E2E-DESKTOP-SHOWN not seen"] - marks["E2E-GREETER-READY"] >= 0.3 else 1)' "$work/handoff.tsv"
+unset QMP_WATCH_UNTIL QMP_WATCH_MARKS QMP_WATCH_TAIL
+
+# A TSV of an ADR 0040 watch (to the ready line only): the password was
+# never watched, so it is not held, and the 0040 verdict is as before.
+printf '%s\n' 'seconds	kind	black	mean	png' '1.0	splash	0	0,0,0	-' '1.1	light	0	0,0,0	-' '# E2E-GREETER-READY at 1.150' >"$work/old.tsv"
+python3 "$ROOT/tests/e2e/check_handoff.py" "$work/old.tsv" >"$work/verdict"
+check "an ADR 0040 watch still judged as before" test $? -eq 0
+python3 "$ROOT/tests/e2e/check_handoff.py" --held "$work/old.tsv" >"$work/held"
+check "but cannot say the frame was held to the desktop" test $? -eq 1
+check "and says why" grep -q 'the password was never typed while the screen was watched' "$work/held"
+python3 "$ROOT/tests/e2e/check_handoff.py" --held "$work/nonexistent.tsv" 2>/dev/null
+check "a TSV that cannot be read is 2, never a pass" test $? -eq 2
 
 echo "$PASS passed, $FAIL failed"
 ((FAIL == 0))

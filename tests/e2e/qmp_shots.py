@@ -41,6 +41,14 @@ sorted (check_handoff.py), one TSV line each, until QMP_WATCH_UNTIL
 kind changes, and every black one, are kept as PREFIX-handoff-*.png.
 check_handoff.py TSV judges it.
 
+ADR 0041 watches on to the desktop: QMP_WATCH_UNTIL=E2E-DESKTOP-SHOWN,
+QMP_WATCH_MARKS (comma-separated serial lines, such as E2E-GREETER-READY)
+written into the TSV as they come, "# typed at SECONDS" once the password
+(TEXT) is typed, QMP_WATCH_TAIL seconds (default 0) watched after the last
+line, and QMP_WATCH_LIMIT seconds (default: none) after the last mark at
+most when it never comes (none before the first mark). check_handoff.py
+--held TSV judges it.
+
 Usage: qmp_shots.py SOCKET OUT_DIR PREFIX [INTERVAL [LOG [MARKER TEXT]]]
 
 QMP_TYPE_TEXT may be empty: Enter alone, again and again (Ventoy's menus).
@@ -190,6 +198,7 @@ def main() -> int:
         acks = os.environ.get("QMP_SHOT_ACKS", "")
         watcher = None
         if os.environ.get("QMP_WATCH") and log_path:
+            limit = os.environ.get("QMP_WATCH_LIMIT", "")
             watcher = Watcher(
                 os.environ["QMP_WATCH"],
                 out,
@@ -197,6 +206,9 @@ def main() -> int:
                 log_path,
                 os.environ.get("QMP_WATCH_UNTIL", "E2E-GREETER-READY"),
                 float(os.environ.get("QMP_WATCH_EVERY", "0.1")),
+                marks=[m for m in os.environ.get("QMP_WATCH_MARKS", "").split(",") if m],
+                tail=float(os.environ.get("QMP_WATCH_TAIL", "0")),
+                limit=float(limit) if limit else None,
             )
         next_frame = t0
         while True:
@@ -263,11 +275,19 @@ def main() -> int:
                 except OSError:
                     seen = False
                 if seen:
+                    if watcher is not None:
+                        # The line that asked for the password is written
+                        # before the wait and the keys, at its own time.
+                        watcher.take_marks(time.time() - t0)
                     time.sleep(2)  # let the field take focus
                     for chord in keys_of(text + "{ret}", layout):
                         call({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in chord]}})
                         time.sleep(0.08)
                     typed = True
+                    if watcher is not None:
+                        # ADR 0041: from here to the desktop is the
+                        # second span of the handoff.
+                        watcher.note("typed", time.time() - t0)
             watching = watcher is not None and not watcher.done
             if watching:
                 watcher.tick(call, time.time() - t0)

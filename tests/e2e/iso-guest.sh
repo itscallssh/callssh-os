@@ -80,9 +80,20 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/hw-settings-guest.sh"
 # shellcheck source=e2e/journal-lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/journal-lib.sh"
 e2e_journal_keep 5
+# ADR 0041: what the installed system carries of each hop of the boot
+# screen's frame handed on, and when the desktop is on the screen.
+# shellcheck source=e2e/handoff-lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/handoff-lib.sh"
 
-# Also on the VM's screen (tty1), where the runner takes screenshots.
-say() { printf 'E2E: %s\n' "$*"; printf '%s\n' "$*" >>"$STATE/log"; printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; }
+# Also on the VM's screen (tty1), where the runner takes screenshots;
+# never while boot 1's handoff is watched (E2E_TTY1=0, below): text this
+# test wrote on the console would be a console frame of the test's own.
+E2E_TTY1=1
+say() {
+    printf 'E2E: %s\n' "$*"
+    printf '%s\n' "$*" >>"$STATE/log"
+    if ((E2E_TTY1)); then printf 'E2E: %s\n' "$*" >/dev/tty1 2>/dev/null || true; fi
+}
 pass() { say "PASS $1"; }
 fail() { say "FAIL $1: $(printf '%s' "${2:-}" | tr '\n' ' ' | cut -c1-4000)"; FAILS=$((FAILS + 1)); echo "$1" >>"$STATE/failed"; }
 out_of() { "$@" 2>&1; echo "exit=$?"; }
@@ -348,6 +359,9 @@ login_screen() {
     # ADR 0040: when the boot screen let go and the login screen came, on
     # the guest's clock (the host's handoff.tsv has the screens).
     say "NOTE handoff: $(journalctl -b -o short-monotonic --no-pager -q -u plymouth-quit -u greetd -t simurvan-greeter 2>&1 | head -n 12 | tr '\n' ';')"
+    # ADR 0041: which hops of the frame handed on this system carries; the
+    # runner arms the strict judge of the screen only when every one is.
+    say "E2E-HANDOFF-HOPS $(e2e_handoff_hops /)"
     sleep 3   # the field takes focus, the lights have faded in
     # What reached the screen, judged by its pixels on the host
     # (check_greeter.py): a greeter that runs and shows nothing passes
@@ -369,6 +383,12 @@ login_screen() {
         fi
         sleep 0.2
     done
+    # ADR 0041: the desktop is on the screen; the runner's watch of the
+    # handoff ends a moment after this. The console is the test's again.
+    if [[ -n $shown ]]; then
+        say "E2E-DESKTOP-SHOWN"
+    fi
+    E2E_TTY1=1
     if pgrep -u saman -x Hyprland >/dev/null && pgrep -u saman -f '/usr/share/simurvan/shell' >/dev/null; then
         pass "the password from the install logs in: saman's desktop and shell are running"
     else
@@ -1491,6 +1511,11 @@ stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 # kernel chain's first boot (stage 1, its boot 8) and the canary's stage 6
 # (boot 7: boot 6 panics before any script runs).
 JOURNAL_NAME=$chain-stage$stage
+# Boot 1 (the canary chain's stage 1) is watched from the boot screen to
+# the desktop (ADR 0041): nothing on tty1 until the desktop is up.
+if [[ $chain == canary && $stage == 1 ]]; then
+    E2E_TTY1=0
+fi
 # Every boot: the boot screen let go at once (greetd waits for it; a hung
 # quit would hold the login screen back up to Plymouth's 20 s). Measured
 # 76 to 168 ms on all 13 boots of run 47446034111, console=ttyS0 or not.

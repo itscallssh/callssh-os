@@ -15,7 +15,9 @@ JOBS.json   GET /repos/O/R/actions/runs/ID/jobs (this run)
 RUNS.json   GET /repos/O/R/actions/runs?head_sha=SHA (every workflow run)
 TIMINGS.tsv tests/e2e/iso-x86_64.sh's VM seconds: NAME, SECONDS, ended|timeout;
             with it, the install and login measures are checked against
-            their budgets
+            their budgets. Its row "cpu, CLASS, CORES, MODEL"
+            (tests/ci/host-cpu.sh) names the runner's CPU: the VMs run on
+            it, so every seconds line says the CPU class it was measured on
 STEPS.tsv   tests/e2e/install_timeline.py's seconds of each install step:
             NUMBER, NAME, SECONDS (ADR 0039)
 N (login)   milliseconds from the login to the shell's layers on boot 1
@@ -129,11 +131,36 @@ def runs_part(runs, run_id, now):
     return out
 
 
+def cpu_of(parts):
+    """The runner's CPU from a timings.tsv row (tests/ci/host-cpu.sh):
+    (class, cores, model), or None for any other row."""
+    if len(parts) < 2 or parts[0] != "cpu" or parts[1].isdigit() or not parts[1].strip():
+        return None
+    cores = parts[2] if len(parts) > 2 and parts[2].isdigit() else ""
+    model = parts[3].strip() if len(parts) > 3 else ""
+    return parts[1].strip(), cores, model
+
+
+def cpu_line(cpu):
+    """The CPU class the seconds were measured on, one line."""
+    if cpu is None:
+        return "Runner CPU class: not logged (no cpu row in timings.tsv)."
+    cls, cores, model = cpu
+    extra = [f"{cores} cores"] if cores else []
+    if model and model != cls:
+        extra.append(model)
+    return f"Runner CPU class: **{cls}**" + (f" ({', '.join(extra)})" if extra else "") + "."
+
+
 def timings_part(path, installed, login_ms=""):
-    rows, chains = [], {"canary": 0, "kernel": 0}
+    rows, chains, cpu = [], {"canary": 0, "kernel": 0}, None
     with open(path) as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
+            if cpu is None:
+                cpu = cpu_of(parts)
+                if cpu is not None:
+                    continue
             if len(parts) != 3 or not parts[1].isdigit():
                 continue
             name, secs, end = parts[0], int(parts[1]), parts[2]
@@ -143,10 +170,11 @@ def timings_part(path, installed, login_ms=""):
             elif name.startswith("boot"):
                 chains["canary"] += secs
     if not rows:
-        return []
-    out = ["### Install and boots (VM seconds, tests/e2e/iso-x86_64.sh)", ""]
+        return [cpu_line(cpu)] if cpu else []
+    on = f", on {cpu[0]}" if cpu else ""
+    out = ["### Install and boots (VM seconds, tests/e2e/iso-x86_64.sh)", "", cpu_line(cpu), ""]
     out += table(["VM", "Seconds", "Ended"], rows)
-    out += ["", f"Canary chain {chains['canary']} s, kernel chain {chains['kernel']} s, side by side."]
+    out += ["", f"Canary chain {chains['canary']} s, kernel chain {chains['kernel']} s, side by side{on}."]
     if installed:
         out.append(f"The installer itself: {installed} s (its own count, after the cut-off install).")
     if str(login_ms).isdigit():

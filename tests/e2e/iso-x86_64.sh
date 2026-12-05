@@ -18,7 +18,9 @@
 # time limit: ISO_E2E_INSTALL_TIMEOUT (1200 s; an install takes about 500),
 # ISO_E2E_FIRST_BOOT_TIMEOUT (900 s; a first boot about 220, Chromium
 # included) and ISO_E2E_BOOT_TIMEOUT (480 s; any other boot at most 70).
-# Each VM's seconds go to WORK_DIR/timings.tsv.
+# Each VM's seconds go to WORK_DIR/timings.tsv, after a first row naming
+# the runner's CPU (tests/ci/host-cpu.sh: cpu, its class, cores, model),
+# since the VMs run on the host's CPU and its class sets their speed.
 #
 #   tests/e2e/iso-x86_64.sh ISO POOL_DIR WORK_DIR
 #
@@ -119,6 +121,9 @@ e2e_accel
 
 mkdir -p -- "$WORK/shots"
 rm -f -- "$WORK"/boot*.log "$WORK"/kernel-boot*.log "$WORK/timings.tsv" "$WORK/handoff.tsv"
+# The runner's CPU first: the seconds below are compared by CPU class.
+bash "$HERE/../ci/host-cpu.sh" >"$WORK/timings.tsv" || true
+say "this runner's CPU: $(cut -f2- "$WORK/timings.tsv" | tr '\t' ' ')"
 # The runner says here, on the guest's web server, when it has taken a
 # screen the guest asked for (qmp_shots.py QMP_SHOT_ACKS): iso-live.sh
 # changes the screen only after that.

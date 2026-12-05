@@ -115,3 +115,32 @@ failed when they grew. Like `LIVE_INITRAMFS_BUDGET` in `iso/build.sh` (ADR
 - Raising a budget needs the measure that made it necessary, written here.
 - `tests/speed_summary_test.sh` covers both measures on, over (exit 3 and
   the error line, tables still written) and not taken.
+
+## Amendment (2026-12-05): the runner's CPU, and the kernels cached
+
+The install job's time on one tree varied by more than a minute with the
+runner: its VMs run on the host's CPU (`-cpu host`), and the same code took
+897 s on an Intel Xeon 6975P-C and 1044 s on an AMD EPYC 7763; Arch's
+linux download (`fetch-kernels.sh`) took 29 s on one run and 114 s on
+another of the same tree.
+
+- The install job logs the runner's CPU (step "The runner's CPU",
+  `tests/ci/host-cpu.sh`), and `iso-x86_64.sh` writes it as the first row
+  of `timings.tsv`: `cpu`, its class (the model without marks, core count
+  and clock), the logical CPUs, the model. Its second field is never a
+  number, so a reader of VM rows passes over it. The speed summary names
+  the class above the VM table and on the chains line; runs are compared
+  only within one class. The budgets are unchanged: they already hold
+  the slowest class.
+- The two linux packages and their signatures are kept in `actions/cache`,
+  keyed by `packaging/snapshot.conf` and `fetch-kernels.sh`, saved only on
+  a miss and only after the fetch passed. A hit saves the download, never
+  a check: `core.db` and the archive's list are downloaded every run, the
+  release is checked against `core.db`'s sha256 on both paths, every
+  cached file against the `SHA256SUMS` it was saved with, and a cached
+  file that fails either is dropped and downloaded again. The guest
+  checks the signatures with Arch's keyring as before.
+- `tests/iso_e2e_speed_test.sh` checks the workflow's cache steps and key,
+  `fetch-kernels.sh` against a stand-in archive (miss, hit, a damaged and a
+  poisoned cache, a wrong archive) and the CPU row;
+  `tests/speed_summary_test.sh` reads it.

@@ -13,8 +13,9 @@
 #           mirrorlist, the snapshot's after packaging/use-snapshot.sh)
 # WORK      scratch space (about 3 GB)
 # PKGS      the ISO's own packages (simurvan, its keyring and snapshot,
-#           quickshell, hyprland): installed into the image with what they need, so
-#           the install's step 9 finds them there and downloads nothing
+#           quickshell, hyprland, plymouth, greetd): installed into the image
+#           with what they need, so the install's step 9 finds them there and
+#           downloads nothing
 #
 # SIMURVAN_ISO_COMPRESSION (iso/compression.sh, ADR 0037) sets the zstd
 # level: 19 for release (the default), lower for a fast pull request build.
@@ -51,18 +52,19 @@ say "image: installing the base system into $tgt"
 pacstrap -C "$conf" -c -G -M "$tgt" "${pkgs[@]}" >"$work/image-pacstrap.log" 2>&1 ||
     { tail -n 40 "$work/image-pacstrap.log" >&2; die "pacstrap failed"; }
 own_files=()
-for p in simurvan-keyring simurvan-snapshot quickshell hyprland simurvan; do
+for p in simurvan-keyring simurvan-snapshot quickshell hyprland plymouth greetd simurvan; do
     f=$(compgen -G "$own/$p-[0-9]*.pkg.tar.zst" | sort | tail -n1) || die "no $p package in $own"
     own_files+=("$f")
 done
 pacstrap -C "$conf" -c -G -M -U "$tgt" "${own_files[@]}" >>"$work/image-pacstrap.log" 2>&1 ||
     { tail -n 40 "$work/image-pacstrap.log" >&2; die "installing the ISO's own packages failed"; }
 pacman --root "$tgt" -Q >"$out/packages.txt"
-for p in simurvan simurvan-keyring simurvan-snapshot quickshell hyprland; do
+for p in simurvan simurvan-keyring simurvan-snapshot quickshell hyprland plymouth greetd; do
     grep -q "^$p " "$out/packages.txt" || die "$p is not in the image"
 done
 # Exactly these builds, not the snapshot's package of the same name
-# (hyprland is in base.txt too: Simurvan's build replaces Arch's).
+# (hyprland and greetd are in base.txt too, plymouth in the installer's
+# base: Simurvan's builds replace Arch's).
 for f in "${own_files[@]}"; do
     nv=$(pacman -Qp -- "$f") || die "cannot read $f"
     grep -qxF -- "$nv" "$out/packages.txt" || die "the image does not have $nv"

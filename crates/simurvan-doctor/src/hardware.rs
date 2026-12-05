@@ -46,10 +46,16 @@ fn strs(v: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// NVIDIA's driver to a person: its packages, and its VA-API driver
+/// (libva-nvidia-driver, on both NVIDIA rows, ADR 0047).
+fn nvidia(p: &str) -> bool {
+    p.starts_with("nvidia-") || p == "libva-nvidia-driver"
+}
+
 /// What a person calls the packages that wait.
 fn words(pkgs: &[String]) -> String {
     let mut out = Vec::new();
-    if pkgs.iter().any(|p| p.starts_with("nvidia-")) {
+    if pkgs.iter().any(|p| nvidia(p)) {
         out.push("the NVIDIA graphics driver".to_owned());
     }
     if pkgs.iter().any(|p| p == "linux-firmware-marvell") {
@@ -57,7 +63,7 @@ fn words(pkgs: &[String]) -> String {
     }
     let rest: Vec<&str> = pkgs
         .iter()
-        .filter(|p| !p.starts_with("nvidia-") && *p != "linux-firmware-marvell")
+        .filter(|p| !nvidia(p) && *p != "linux-firmware-marvell")
         .map(String::as_str)
         .collect();
     if !rest.is_empty() {
@@ -276,6 +282,34 @@ mod tests {
             "not installed yet: the NVIDIA graphics driver (nvidia-open nvidia-utils); try 2 failed: could not resolve host; installed after the install: marvell-wifi"
         );
         assert!(r.hint.starts_with("it tries again on its own"));
+    }
+
+    #[test]
+    fn nvidia_s_va_api_driver_is_part_of_the_nvidia_driver_in_words() {
+        // Both NVIDIA rows give libva-nvidia-driver (ADR 0047): a person
+        // reads one driver, not a package name beside it.
+        let pkgs = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            words(&pkgs(&[
+                "libva-nvidia-driver",
+                "nvidia-open",
+                "nvidia-utils"
+            ])),
+            "the NVIDIA graphics driver (libva-nvidia-driver nvidia-open nvidia-utils)"
+        );
+        assert_eq!(
+            words(&pkgs(&[
+                "libva-nvidia-driver",
+                "nvidia-580xx-utils",
+                "linux-firmware-marvell"
+            ])),
+            "the NVIDIA graphics driver and the Marvell Wi-Fi firmware (libva-nvidia-driver nvidia-580xx-utils linux-firmware-marvell)"
+        );
+        // Another VA-API driver is not NVIDIA's.
+        assert_eq!(
+            words(&pkgs(&["libva-intel-driver"])),
+            "libva-intel-driver (libva-intel-driver)"
+        );
     }
 
     #[test]

@@ -47,6 +47,11 @@ Current generation (ADR 0044):
 - `desktop-amd-rdna4.txt`: Zen 5 desktop with an RX 9070 XT (RDNA 4) and
   WCN7850 Wi-Fi 7.
 
+Brand hardware (ADR 0047):
+
+- `laptop-intel-nova-lake.txt`: Nova Lake-P laptop, the first Intel client
+  CPU of family 18 (model 3), its GPU on xe.
+
 The device ids are real (pci.ids, usb.ids, the kernel's and NVIDIA's own
 lists); every file but `qemu-q35-ovmf.txt` is written from those ids and
 the kernel's own messages, not recorded on the machine it names. Their DMI

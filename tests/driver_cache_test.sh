@@ -38,7 +38,7 @@ mkdir -p "$W/bin" "$W/img/var/lib/pacman/local" "$W/img/var/lib/pacman/sync" "$W
 cat >"$W/installer" <<'S'
 #!/usr/bin/env bash
 [[ $1 == --table-packages && $2 == x86_64 ]] || exit 2
-printf '%s\n' intel-ucode intel-media-driver linux-firmware-marvell nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel
+printf '%s\n' intel-ucode intel-media-driver libva-nvidia-driver linux-firmware-marvell nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel
 S
 # What each package brings that the image lacks ($FAKE/deps: NAME DEP...).
 cat >"$W/deps" <<'S'
@@ -106,7 +106,7 @@ echo "thermald nvidia-utils" >>"$W/deps"
 refuse "a package that brings one left out" 'thermald brings nvidia-utils, which LEAVE_OUT leaves out: add thermald to LEAVE_OUT' D
 mv -f "$W/deps.good" "$W/deps"
 check "and the cache builds again without it" D
-check "the conf's LEAVE_OUT is what the build reads" bash -c "source '$ROOT/iso/driver-cache.conf' && [[ \$LEAVE_OUT == 'nvidia-open nvidia-utils nvidia-prime linux-firmware-marvell' && \$ISO_MARGIN_MIB == 64 ]]"
+check "the conf's LEAVE_OUT is what the build reads" bash -c "source '$ROOT/iso/driver-cache.conf' && [[ \$LEAVE_OUT == 'nvidia-open nvidia-utils nvidia-prime libva-nvidia-driver linux-firmware-marvell' && \$ISO_MARGIN_MIB == 64 ]]"
 
 # ---- the release ISO's size guard (ADR 0045)
 S() { bash -c 'source "$1/iso/compression.sh" && iso_size_check "$2" "$3" "$4"' _ "$ROOT" "$@"; }

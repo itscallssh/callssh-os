@@ -970,14 +970,21 @@ mod tests {
             strs(&p.packages),
             [
                 "intel-ucode",
+                "libsmbios",
                 "libva-intel-driver",
                 "thermald",
                 "vulkan-intel"
             ]
         );
+        // A Dell Latitude: Dell's firmware tools too (ADR 0047).
         assert_eq!(
             rows(&p),
-            ["intel-microcode", "intel-thermald", "intel-gpu-gen7"]
+            [
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu-gen7",
+                "dell"
+            ]
         );
         assert!(!p.packages.iter().any(|x| x == "intel-media-driver"));
     }
@@ -999,6 +1006,7 @@ mod tests {
             [
                 "intel-media-driver",
                 "intel-ucode",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
@@ -1007,6 +1015,9 @@ mod tests {
             ]
         );
         assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
+        // The open modules keep video memory across suspend on their own
+        // (595+): no suspend services (ADR 0047), only thermald's.
+        assert_eq!(strs(&p.services), ["thermald.service"]);
         assert_eq!(
             rows(&p),
             [
@@ -1041,7 +1052,18 @@ mod tests {
     fn desktop_nvidia_pascal_needs_the_legacy_driver_from_simurvan_nonfree() {
         let p = file("desktop-nvidia-pascal.txt");
         // Simurvan's prebuilt modules: no DKMS, so no linux-headers.
-        assert_eq!(strs(&p.packages), ["amd-ucode"]);
+        // VA-API on NVDEC comes from Arch (ADR 0047).
+        assert_eq!(strs(&p.packages), ["amd-ucode", "libva-nvidia-driver"]);
+        // NVIDIA's own modules keep video memory across suspend only with
+        // its three services (ADR 0047).
+        assert_eq!(
+            strs(&p.services),
+            [
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend.service"
+            ]
+        );
         // Not free software: [simurvan-nonfree] (ADR 0043), not [simurvan].
         assert_eq!(strs(&p.nonfree), ["nvidia-580xx", "nvidia-580xx-utils"]);
         assert!(p.simurvan.is_empty(), "{p:?}");
@@ -1153,13 +1175,20 @@ mod tests {
         let p = file("desktop-nvidia-blackwell.txt");
         assert_eq!(
             strs(&p.packages),
-            ["amd-ucode", "nvidia-open", "nvidia-utils", "vulkan-radeon"]
+            [
+                "amd-ucode",
+                "libva-nvidia-driver",
+                "nvidia-open",
+                "nvidia-utils",
+                "vulkan-radeon"
+            ]
         );
         assert_eq!(strs(&p.cmdline), NVIDIA_ARGS);
         assert_eq!(
             rows(&p),
             ["amd-microcode", "amd-gpu", "nvidia-turing-and-newer"]
         );
+        assert!(p.services.is_empty(), "open modules: no suspend services");
         // A desktop: the screen is where the firmware showed its own.
         assert_eq!(p.primary_gpu.as_deref(), Some("0000:01:00.0"));
         assert!(!rows(&p).contains(&"nvidia-hybrid"));
@@ -1174,47 +1203,49 @@ mod tests {
             "laptop-intel-panther-lake.txt",
         ] {
             let p = file(name);
-            assert_eq!(
-                rows(&p),
-                [
-                    "intel-microcode",
-                    "intel-thermald",
-                    "intel-gpu",
-                    "intel-npu",
-                    "intel-ipu7-camera",
-                    "sensor-hub",
-                    "thunderbolt"
-                ],
-                "{name}"
-            );
-            assert_eq!(
-                strs(&p.packages),
-                [
-                    "bolt",
-                    "iio-sensor-proxy",
-                    "intel-media-driver",
-                    "intel-ucode",
-                    "libcamera",
-                    "pipewire-libcamera",
-                    "thermald",
-                    "vpl-gpu-rt",
-                    "vulkan-intel"
-                ],
-                "{name}"
-            );
+            // The Lunar Lake laptop is a Dell XPS 13: Dell's firmware tools
+            // too (ADR 0047); the Panther Lake one is a ThinkPad: nothing.
+            let dell = name.contains("lunar");
+            let mut want_rows = vec![
+                "intel-microcode",
+                "intel-thermald",
+                "intel-gpu",
+                "intel-npu",
+                "intel-ipu7-camera",
+                "sensor-hub",
+                "thunderbolt",
+            ];
+            let mut want_pkgs = vec![
+                "bolt",
+                "iio-sensor-proxy",
+                "intel-media-driver",
+                "intel-ucode",
+                "libcamera",
+                "pipewire-libcamera",
+                "thermald",
+                "vpl-gpu-rt",
+                "vulkan-intel",
+            ];
+            if dell {
+                want_rows.push("dell");
+                want_pkgs.insert(5, "libsmbios");
+            }
+            assert_eq!(rows(&p), want_rows, "{name}");
+            assert_eq!(strs(&p.packages), want_pkgs, "{name}");
             assert_eq!(strs(&p.services), ["thermald.service"], "{name}");
             assert!(p.cmdline.is_empty() && p.modprobe.is_empty(), "{name}");
             assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
             let noted: Vec<&str> = p.notes.iter().map(|(r, _)| r.as_str()).collect();
-            assert_eq!(
-                noted,
-                [
-                    "intel-npu",
-                    "intel-ipu7-camera",
-                    "sensor-hub",
-                    "thunderbolt"
-                ]
-            );
+            let mut want_notes = vec![
+                "intel-npu",
+                "intel-ipu7-camera",
+                "sensor-hub",
+                "thunderbolt",
+            ];
+            if dell {
+                want_notes.push("dell");
+            }
+            assert_eq!(noted, want_notes, "{name}");
             // The NPU's user space is said, not installed.
             assert!(p.notes[0].1.contains("intel-npu-driver"), "{:?}", p.notes);
             assert!(!p.packages.iter().any(|x| x == "intel-npu-driver"));
@@ -1229,6 +1260,190 @@ mod tests {
         let lnl = file("laptop-intel-lunar-lake.txt");
         assert_eq!(lnl.fired[2].because, ["pci 0000:00:02.0 [8086:64a0]"]);
         assert_eq!(lnl.fired[6].because, ["pci 0000:00:0d.2 [8086:a833]"]);
+    }
+
+    #[test]
+    fn intel_nova_lake_laptop_is_cpu_family_18() {
+        // Nova Lake is family 18 in /proc/cpuinfo, not 6 (ADR 0047): the
+        // laptop gets thermald, by its own block of the row.
+        let p = file("laptop-intel-nova-lake.txt");
+        assert_eq!(rows(&p), ["intel-microcode", "intel-thermald", "intel-gpu"]);
+        assert_eq!(
+            p.fired[1].because,
+            ["battery", "cpu GenuineIntel family 18 model 3"]
+        );
+        assert_eq!(
+            strs(&p.packages),
+            [
+                "intel-media-driver",
+                "intel-ucode",
+                "thermald",
+                "vpl-gpu-rt",
+                "vulkan-intel"
+            ]
+        );
+        assert_eq!(strs(&p.services), ["thermald.service"]);
+        assert_eq!(p.primary_gpu.as_deref(), Some("0000:00:02.0"));
+    }
+
+    /// The rows a machine of one CPU line (`cpu VENDOR FAMILY MODEL
+    /// FLAGS`) fires, with or without a battery.
+    fn cpu_rows(cpu: &str, battery: bool) -> Vec<String> {
+        let mut m = format!("cpu {cpu}\n");
+        if battery {
+            m.push_str("battery BAT0 50 Discharging\n");
+        }
+        plan_of(&m, "x86_64")
+            .fired
+            .into_iter()
+            .map(|f| f.row)
+            .collect()
+    }
+
+    #[test]
+    fn thermald_by_cpu_family_and_model_and_never_elsewhere() {
+        let both = ["intel-microcode", "intel-thermald"];
+        let ucode = ["intel-microcode"];
+        for (cpu, battery, want, what) in [
+            (
+                "GenuineIntel 18 3 fpu",
+                true,
+                &both[..],
+                "Nova Lake-P laptop",
+            ),
+            (
+                "GenuineIntel 18 1 fpu",
+                true,
+                &both,
+                "Nova Lake-S in a laptop",
+            ),
+            (
+                "GenuineIntel 18 6 fpu",
+                true,
+                &both,
+                "Razor Lake: the same family",
+            ),
+            (
+                "GenuineIntel 18 3 fpu",
+                false,
+                &ucode,
+                "Nova Lake desktop: no thermald",
+            ),
+            (
+                "GenuineIntel 18 3 fpu hypervisor",
+                true,
+                &[],
+                "a VM's guest: neither",
+            ),
+            (
+                "GenuineIntel 19 1 fpu",
+                true,
+                &ucode,
+                "family 19 is Xeon: thermald does not know it",
+            ),
+            (
+                "GenuineIntel 6 42 fpu",
+                true,
+                &both,
+                "Sandy Bridge, the first thermald knows",
+            ),
+            (
+                "GenuineIntel 6 41 fpu",
+                true,
+                &ucode,
+                "older than Sandy Bridge",
+            ),
+            (
+                "GenuineIntel 15 3 fpu",
+                true,
+                &ucode,
+                "a Pentium 4 (family 15): not family 18",
+            ),
+            (
+                "AuthenticAMD 26 36 fpu",
+                true,
+                &["amd-microcode"],
+                "AMD Zen 5 laptop",
+            ),
+        ] {
+            assert_eq!(cpu_rows(cpu, battery), want, "{what}: {cpu}");
+        }
+    }
+
+    #[test]
+    fn dell_laptops_get_dell_s_tools_and_nothing_else_does() {
+        let dell = |dmi: &str, battery: bool| {
+            let mut m = format!("dmi sys_vendor {dmi}\n");
+            if battery {
+                m.push_str("battery BAT0 50 Discharging\n");
+            }
+            plan_of(&m, "x86_64")
+        };
+        let p = dell("Dell Inc.", true);
+        assert_eq!(rows(&p), ["dell"]);
+        assert_eq!(strs(&p.packages), ["libsmbios"]);
+        assert_eq!(p.fired[0].because, ["battery", "dmi sys_vendor=Dell Inc."]);
+        assert!(p.notes[0].1.contains("smbios-battery-ctl"), "{:?}", p.notes);
+        // The case of a DMI string is not counted.
+        assert_eq!(rows(&dell("DELL INC.", true)), ["dell"]);
+        // A Dell desktop or server: no battery, no row.
+        assert_eq!(rows(&dell("Dell Inc.", false)), Vec::<&str>::new());
+        // Other makers: nothing of Dell's.
+        for other in ["LENOVO", "HP", "Dell Computer Corporation", "Alienware"] {
+            assert!(dell(other, true).fired.is_empty(), "{other}");
+        }
+        // And not on aarch64 (libsmbios is x86's SMBIOS).
+        let m = "dmi sys_vendor Dell Inc.\nbattery BAT0 50 Discharging\n";
+        assert_eq!(rows(&plan_of(m, "aarch64")), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn nvidia_suspend_services_only_for_nvidia_s_own_modules() {
+        // ADR 0047: NVIDIA's open modules (595+) keep video memory across
+        // suspend through the kernel's notifiers, and Arch disables the
+        // services for them; NVIDIA's own 580 modules need all three.
+        let t = table();
+        let row = |id: &str| t.rows.iter().find(|r| r.id == id);
+        let (Some(open), Some(legacy)) = (
+            row("nvidia-turing-and-newer"),
+            row("nvidia-maxwell-pascal-volta"),
+        ) else {
+            assert!(
+                t.rows.is_empty(),
+                "both NVIDIA driver rows are in the table"
+            );
+            return;
+        };
+        assert!(open.services.is_empty(), "{:?}", open.services);
+        assert_eq!(
+            strs(&legacy.services),
+            [
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend.service"
+            ]
+        );
+        // VA-API on NVDEC wherever NVIDIA's driver is; nouveau and the
+        // aarch64 placeholder get nothing of it.
+        for r in [open, legacy] {
+            assert!(
+                r.packages.iter().any(|p| p == "libva-nvidia-driver"),
+                "{}",
+                r.id
+            );
+        }
+        for id in ["nvidia-nouveau", "nvidia-n1x", "nvidia-hybrid"] {
+            let r = row(id);
+            assert!(r.is_some(), "{id}");
+            assert!(
+                r.is_some_and(|r| r.services.is_empty()
+                    && !r.packages.iter().any(|p| p == "libva-nvidia-driver")),
+                "{id}"
+            );
+        }
+        // And on a machine: a Kepler GPU on nouveau gets neither.
+        let p = file("desktop-nvidia-kepler.txt");
+        assert!(!p.packages.iter().any(|x| x == "libva-nvidia-driver") && p.services.is_empty());
     }
 
     #[test]
@@ -1270,6 +1485,7 @@ mod tests {
                 "intel-media-driver",
                 "intel-ucode",
                 "libcamera",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",

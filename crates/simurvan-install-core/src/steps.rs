@@ -3559,6 +3559,13 @@ mod install_tests {
         let unit = t.path().join("mnt/usr/lib/systemd/system/thermald.service");
         assert!(std::fs::create_dir_all(unit.parent().unwrap_or(t.path())).is_ok());
         assert!(std::fs::write(&unit, "[Unit]\n").is_ok());
+        // nvidia-580xx-utils ships NVIDIA's suspend units (ADR 0047).
+        if names.contains(&"nvidia-580xx-utils") {
+            for u in ["nvidia-hibernate", "nvidia-resume", "nvidia-suspend"] {
+                let f = unit.with_file_name(format!("{u}.service"));
+                assert!(std::fs::write(f, "[Unit]\n").is_ok());
+            }
+        }
         let Some(c) = confirmed() else {
             return (t, Vec::new(), Vec::new(), serde_json::Value::Null);
         };
@@ -3726,7 +3733,7 @@ mod install_tests {
         assert_eq!(v["rows"][2]["status"], "applied", "{v}");
         assert_eq!(
             v["later"],
-            serde_json::json!(["nvidia-open", "nvidia-utils"])
+            serde_json::json!(["libva-nvidia-driver", "nvidia-open", "nvidia-utils"])
         );
         assert_eq!(
             v["added"],
@@ -3851,12 +3858,13 @@ mod install_tests {
                 .is_some_and(|w| w.contains("not in this medium's driver cache (not used: ")),
             "{v}"
         );
-        assert_eq!(v["later"].as_array().map(Vec::len), Some(6), "{v}");
+        assert_eq!(v["later"].as_array().map(Vec::len), Some(7), "{v}");
     }
 
-    const TURING: [&str; 7] = [
+    const TURING: [&str; 8] = [
         "intel-media-driver",
         "intel-ucode",
+        "libva-nvidia-driver",
         "nvidia-open",
         "nvidia-prime",
         "nvidia-utils",
@@ -3899,7 +3907,7 @@ mod install_tests {
                 assert_eq!(words.iter().filter(|w| **w == p).count(), 1, "{p}: {line}");
             }
             assert!(line.ends_with(
-                " intel-media-driver nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel"
+                " intel-media-driver libva-nvidia-driver nvidia-open nvidia-prime nvidia-utils thermald vulkan-intel"
             ), "{line}");
         }
         // The service, enabled with the others' step, before the initramfs.
@@ -3932,6 +3940,7 @@ mod install_tests {
             v["added"],
             serde_json::json!([
                 "intel-media-driver",
+                "libva-nvidia-driver",
                 "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
@@ -3952,7 +3961,9 @@ mod install_tests {
             == "hardware plan (ADR 0042): intel-microcode, intel-thermald, intel-gpu-gen8-to-gen11, nvidia-turing-and-newer, nvidia-hybrid")), "{events:?}");
         let n = notes(&events);
         assert_eq!(n.len(), 5, "{n:?}");
-        assert!(n[3].starts_with("nvidia-turing-and-newer: nvidia-open, nvidia-utils; kernel"));
+        assert!(n[3].starts_with(
+            "nvidia-turing-and-newer: libva-nvidia-driver, nvidia-open, nvidia-utils; kernel"
+        ));
     }
 
     #[test]
@@ -4107,7 +4118,12 @@ mod install_tests {
                         "base 1-1\nlinux 7.3.6.arch1-1\nnvidia-580xx-utils 580.196.07-1\nnvidia-580xx 580.196.07-2\n",
                     )
             },
-            &["amd-ucode", "nvidia-580xx", "nvidia-580xx-utils"],
+            &[
+                "amd-ucode",
+                "libva-nvidia-driver",
+                "nvidia-580xx",
+                "nvidia-580xx-utils",
+            ],
         );
         let pos = |p: &str| seen.iter().position(|c| c.starts_with(p));
         let conf = t.path().join("tmp/simurvan-install").join(NONFREE_CONF);
@@ -4147,6 +4163,21 @@ mod install_tests {
         assert_eq!(v["format"], crate::hardware_install::FORMAT);
         assert_eq!(v["rows"][1]["status"], "applied");
         assert_eq!(v["nonfree"][0], "nvidia-580xx");
+        // NVIDIA's suspend services, enabled with the row (ADR 0047).
+        assert_eq!(
+            v["enabled"],
+            serde_json::json!([
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend.service"
+            ]),
+            "{v}"
+        );
+        assert!(
+            seen.iter().any(|c| c
+                == "arch-chroot /mnt systemctl enable nvidia-hibernate.service nvidia-resume.service nvidia-suspend.service"),
+            "{seen:?}"
+        );
         assert_eq!(
             v["nonfree_repo"]["server"],
             "https://github.com/simurlabs/pkgs/releases/download/testing-nonfree"
@@ -4207,10 +4238,15 @@ mod install_tests {
         let why = "no build for this install's linux in [simurvan-nonfree] yet (pacman: unable to satisfy dependency 'linux=7.3.7.arch1-1' required by nvidia-580xx); the GPU stays on the kernel's nouveau driver";
         assert_eq!(v["rows"][1]["why"], why);
         assert!(notes(&events).iter().any(|n| *n
-            == format!("nvidia-maxwell-pascal-volta: pending until the first boot with a network, {why} (nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1 installs then, on its own)")), "{events:?}");
-        // ADR 0045: the first boot with a network tries again.
+            == format!("nvidia-maxwell-pascal-volta: pending until the first boot with a network, {why} (libva-nvidia-driver; nvidia-580xx, nvidia-580xx-utils from [simurvan-nonfree]; kernel nvidia_drm.fbdev=1 nvidia_drm.modeset=1; service nvidia-hibernate.service nvidia-resume.service nvidia-suspend.service installs then, on its own)")), "{events:?}");
+        // ADR 0045: the first boot with a network tries again, the row
+        // whole: its Arch package waits with the driver it serves.
         assert_eq!(v["rows"][1]["later"], true);
-        assert_eq!(v["later"][0], "nvidia-580xx");
+        assert_eq!(
+            v["later"],
+            serde_json::json!(["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]),
+            "{v}"
+        );
         assert!(
             seen.iter()
                 .any(|c| c == "arch-chroot /mnt systemctl enable simurvan-hardware-later.timer"),
@@ -4288,6 +4324,7 @@ mod install_tests {
         let names = [
             "intel-media-driver",
             "intel-ucode",
+            "libva-nvidia-driver",
             "nvidia-open",
             "nvidia-prime",
             "nvidia-utils",

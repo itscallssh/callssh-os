@@ -364,7 +364,10 @@ mod tests {
         let nv = &found.added[0];
         assert_eq!(nv.status, "pending");
         assert!(nv.later);
-        assert_eq!(nv.packages, ["nvidia-open", "nvidia-utils"]);
+        assert_eq!(
+            nv.packages,
+            ["libva-nvidia-driver", "nvidia-open", "nvidia-utils"]
+        );
         assert_eq!(nv.cmdline, ["nvidia_drm.fbdev=1", "nvidia_drm.modeset=1"]);
         assert!(
             nv.why
@@ -379,12 +382,17 @@ mod tests {
         let have = set(&["intel-media-driver", "vulkan-intel", "vpl-gpu-rt"]);
         assert_eq!(
             found.waiting(&have),
-            ["nvidia-open", "nvidia-prime", "nvidia-utils"]
+            [
+                "libva-nvidia-driver",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils"
+            ]
         );
         let text = found.render(&have);
         assert!(
             text.lines().next().is_some_and(|l| l.starts_with("new hardware: ")
-                && l.ends_with("nvidia-open, nvidia-utils; installs on its own at the first boot with a network")),
+                && l.ends_with("libva-nvidia-driver, nvidia-open, nvidia-utils; installs on its own at the first boot with a network")),
             "{text}"
         );
 
@@ -397,7 +405,12 @@ mod tests {
             && r["status"] == "pending"));
         assert_eq!(
             rec["later"],
-            serde_json::json!(["nvidia-open", "nvidia-prime", "nvidia-utils"])
+            serde_json::json!([
+                "libva-nvidia-driver",
+                "nvidia-open",
+                "nvidia-prime",
+                "nvidia-utils"
+            ])
         );
         // As hardware-later, the notice and doctor read it.
         let later: Vec<&str> = rows
@@ -472,9 +485,10 @@ mod tests {
         assert_eq!(o.row, "nvidia-maxwell-pascal-volta");
         assert!(o.later && o.status == "pending", "{o:?}");
         assert_eq!(o.nonfree, ["nvidia-580xx", "nvidia-580xx-utils"]);
+        assert_eq!(o.packages, ["libva-nvidia-driver"]);
         assert_eq!(
             found.waiting(&BTreeSet::new()),
-            ["nvidia-580xx", "nvidia-580xx-utils"]
+            ["libva-nvidia-driver", "nvidia-580xx", "nvidia-580xx-utils"]
         );
 
         // The same row, were its driver one of [simurvan]'s own builds:

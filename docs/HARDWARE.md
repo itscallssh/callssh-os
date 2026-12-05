@@ -34,8 +34,8 @@ nvidia-open 620.73.04.
 | Intel GMA 500/600/3600 (PowerVR) | a note: no 3D driver exists | matched |
 | AMD graphics on amdgpu, RDNA 4 (RX 9070), Strix Point (890M) and Strix Halo (8060S) included | `vulkan-radeon`; VA-API is Mesa's | matched |
 | AMD graphics left to radeon | a note: no Vulkan | matched |
-| NVIDIA Turing and newer, Blackwell (RTX 50 desktop and laptop) included | `nvidia-open`, `nvidia-utils`, modesetting; `nvidia-prime` on hybrid laptops | matched |
-| NVIDIA Maxwell, Pascal, Volta | NVIDIA's 580 driver from `[simurvan-nonfree]` (ADR 0043) | matched |
+| NVIDIA Turing and newer, Blackwell (RTX 50 desktop and laptop) included | `nvidia-open`, `nvidia-utils`, modesetting, VA-API through `libva-nvidia-driver` (ADR 0047); `nvidia-prime` on hybrid laptops; no suspend services (the open modules keep video memory across suspend themselves) | matched |
+| NVIDIA Maxwell, Pascal, Volta | NVIDIA's 580 driver from `[simurvan-nonfree]` (ADR 0043), its suspend, hibernate and resume services, VA-API through `libva-nvidia-driver` (ADR 0047) | matched |
 | NVIDIA Kepler and older | nouveau, a note | matched |
 | Intel NPU (Meteor Lake to Panther Lake) | kernel and firmware; a note naming `intel-npu-driver` | kernel only |
 | AMD NPU (XDNA: Phoenix to Strix) | kernel and firmware; a note naming `xrt-plugin-amdxdna` | kernel only |
@@ -47,9 +47,11 @@ nvidia-open 620.73.04.
 | Marvell Wi-Fi (88W8897 in the Surface Pro 4 to 7, 88W8997, mwl8k cards) | `linux-firmware-marvell` | matched |
 | Bluetooth (Intel on PCIe and USB, MediaTek, Realtek) | firmware in the base set, `bluez` | kernel only |
 | AMD Zen 5 CPUs | `amd-ucode`; `amd-pstate` (EPP) is the kernel's default, `power-profiles-daemon` is in the base set | matched |
-| Intel CPUs (family 6) | `intel-ucode`; `thermald` on laptops | matched |
+| Intel CPUs (family 6, and family 18: Nova Lake, Razor Lake) | `intel-ucode`; `thermald` on laptops (ADR 0047) | matched |
 | Framework, ASUS ROG/TUF | `framework-system`, `asusctl` | matched |
-| Microsoft Surface touch and pen, Apple T2 Macs | a note: not supported yet | matched |
+| Dell laptops | `libsmbios` (`smbios-battery-ctl`, `smbios-thermal-ctl`) (ADR 0047) | matched |
+| Lenovo, HP and other makers' laptops | the kernel's platform drivers (`thinkpad_acpi`, `ideapad-laptop`, `hp-wmi`, ...): charge limits where the firmware has them, power profiles through `power-profiles-daemon`; Arch has no maker's tool for them | kernel only |
+| Microsoft Surface touch and pen, Apple T2 Macs | a note: not supported yet (both need a kernel Simurvan does not build, ADR 0047) | matched |
 | Fingerprint readers | not handled yet (needs PAM in the login screen, `sudo` and the lock screen) | not supported |
 | Intel low-power mode daemon (`intel-lpmd`) | not installed: off by default in its own configuration | not supported |
 | Snapdragon X laptops | aarch64 kernel; not covered by the coverage data | not supported |

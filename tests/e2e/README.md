@@ -112,6 +112,13 @@ also takes the screen as it was then (`shots/desktop-fail-N.png`) and
 writes Hyprland's view of it to the guest's log. Logs and screens go to
 the branch `e2e/iso-<run id>` too, readable with plain git.
 
+`timings.tsv` starts with the runner's CPU (`cpu`, its class, cores,
+model; `tests/ci/host-cpu.sh`): the VMs run on the host's CPU, so the
+seconds after it are compared with runs on the same class only (ADR
+0037, amendment of 2026-12-05). The two linux packages
+(`fetch-kernels.sh OUT_DIR [CACHE_DIR]`) come from the job's cache when
+it has them, checked as a download is.
+
 Every boot of the installed system keeps its own journal
 (`journal-lib.sh`), so what went wrong can be quoted from systemd's own
 words. While the test runs, journald writes its files to the `@log` disk

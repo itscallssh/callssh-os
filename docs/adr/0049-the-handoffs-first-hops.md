@@ -122,7 +122,9 @@ copied.
    each only when its version is not published; the ISO takes the
    published file or builds it (the ISO E2E caches it); the system image
    and the installer's step 9 install them over the snapshot's and check
-   them (`pacman -Qkk`); `move-snapshot.sh` follows Arch's rebuilds
+   them (`pacman -Qkk`; the live system keeps Arch's Plymouth, whose data
+   files are byte for byte Simurvan's, so the image shares them with it
+   and the install gives each copy its package's time, ADR 0027); `move-snapshot.sh` follows Arch's rebuilds
    (`26.134.222-3.1`, `0.10.3-2.1`: Arch's pkgrel and one number) and
    stops at a new version, for the patch to be checked against it. x86_64
    only: aarch64 keeps Arch Linux ARM's (the drop-in and the key apply

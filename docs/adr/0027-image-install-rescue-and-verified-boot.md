@@ -108,9 +108,15 @@ Repository hygiene found in the audit:
    kernel modules); the rest packs to 287 MiB. So the image is a tar, not a
    send stream: `simurvan/image/root.tar.zst` (xattrs and ACLs kept)
    without `/boot` and without those files, `boot.tar.zst` unpacked onto
-   the ESP, and `shared.list` (SHA-256, mode, owner, size, path) of the
-   files copied from the live root at install, each checked as it is
-   written. Only regular files with one link, no extended attributes and
+   the ESP, and `shared.list` (SHA-256, mode, owner, size, modification
+   time, path) of the files copied from the live root at install, each
+   checked as it is written and given the built system's owner, mode and
+   time. *Amended 2026-12-05:* the time was the live file's until the
+   live root held another build of a package the image has (Arch's
+   Plymouth under Simurvan's, ADR 0049): byte-identical data files, other
+   build dates, and `pacman -Qkk plymouth` refused the install. The list
+   is now format 2 (a header line, `<seconds>.<nanoseconds>` per file), and
+   a list without the header is refused. Only regular files with one link, no extended attributes and
    at least 16 KiB are shared. The three files are in the signed manifest
    and checked again right before the install. The ISO's own packages are
    in the image, so step 9 downloads nothing. `@factory` and `rollback

@@ -5,6 +5,19 @@ versioning: [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added (release step R2 part 1: the safety net; ADR 0050)
+- A login on tty1 whatever stops the login screen: when greetd fails (Arch's start limit) its `OnFailure=` starts `simurvan-text-login.service`, and `simurvan-login-watch.service` gives the login screen 90 s from greetd's start before it does the same (a hung greeter, a hung greetd, a compositor stuck in the kernel). The text login stops greetd, sets tty1 back to text mode (the boot screen leaves it in graphics mode since ADR 0049) and shows agetty under a note that says why, names the GPU and how to report it (`/usr/share/simurvan/bin/login-fallback`).
+- The greeter records each boot's login (`/run/simurvan/login/state`: graphical, or text and why); `simurvan doctor` warns after a text login, with the reason and where to report it.
+- `machine.txt` says per card how the desktop draws (`render`): in software (llvmpipe) on a driver Mesa has no 3D driver for (QEMU's displays, the firmware's framebuffer, ASPEED, Matrox, Hyper-V, VirtualBox's VBoxVGA) and on a virtio GPU without virgl, with the GPU otherwise.
+- ISO E2E `gpu` job: `ramfb` (no GPU at all: the firmware's framebuffer through simpledrm) joins the matrix, and a `login-fallback` case proves both ends (greetd failing, then a greeter that hangs) by the guest and by the screen's pixels. Every matrix case holds machine.txt's `render` line to Mesa's renderer on the card. About two minutes more (estimate).
+- `tests/login_fallback_test.sh` (CI, shell job).
+
+### Changed (ADR 0050)
+- doctor's `graphics` says "drawn in software by the CPU: bochs-drm has no 3D (Mesa's llvmpipe)" where that is so, instead of "drawn with the GPU".
+- The greeter's text login is a clean screen with why and how to report it; agreety's `/etc/issue`, which it expands only in part ("Arch Linux{PRETTY_NAME}"), is no longer shown.
+- The greeter waits at most 5 s for a Hyprland it killed, then gives the text login all the same.
+- `client-env --gpu` names a card with no PCI ids by its driver alone (`simple-framebuffer`, was `simple-framebuffer :`): such a machine's watchdog memory starts over once.
+
 ### Added (release step R1: the package pipeline proved end to end; ADR 0043, ADR 0045, ADR 0042)
 - `packaging/repo-audit.sh`: what the published channels serve, read back from where installs read it and held to the commit. `channel testing` and `channel testing-nonfree`: each database and file list signed by `REPO_KEY_FPR` (the key from `packaging/simurvan-keyring` alone), every package the database names downloaded, its SHA-256 and size the database's and its signature `REPO_KEY_FPR`'s; `[simurvan]` free (no `NONFREE_PACKAGES`, no `LicenseRef-*`), `simurvan-keyring`, `simurvan-snapshot`, `quickshell` and `hyprland` at their recipes' versions, `simurvan` built from a commit of this history; `[simurvan-nonfree]` exactly `NONFREE_PACKAGES` at their recipes' versions, the modules depending on exactly the snapshot's `linux` (read from that day's `core.db`) and on the published user space, every module file under that kernel's `/usr/lib/modules/<release>/`. `table testing`: every x86_64 row of the hardware table (each GPU generation's path: `nvidia-open`, `nvidia-580xx`, AMD, Intel; nouveau installs nothing) resolved by pacman from the snapshot and `testing-nonfree` through the installer's own section, signatures required, the nonfree packages from `[simurvan-nonfree]`, and every row package that depends on `linux` carrying its modules for the snapshot's kernel.
 - The Packages workflow's `audit` job runs all three after `publish` and `nonfree`, whatever they did, and daily: a failed publisher, or a snapshot move whose NVIDIA modules are not built yet, is red there instead of on a machine.
@@ -22,9 +35,6 @@ versioning: [SemVer](https://semver.org).
 
 ### Added (tests, ADR 0049)
 - `tests/handoff_patches_test.sh` (CI, arch job): both patches applied to the exact sources the PKGBUILDs build (Plymouth after Arch's cherry-pick) without fuzz, what each patched source does, greetd's tests on it (the new key's among them), the probe strings the patches add, and the wiring (build, ISO, image, installer, Packages, ISO E2E cache, snapshot moves). `tests/handoff_test.sh` reads the probes on Simurvan's builds; `tests/greeter_test.sh` checks the text login asks for text mode first, and goes on without logind; `tests/move_snapshot_test.sh` covers Plymouth's and greetd's rebuilds and new versions; `iso-guest.sh` checks the installed builds and Simurvan's renderer in the initramfs.
-
-### Changed (ISO build diagnosis, ADR 0045)
-- `iso/make-image.sh` prints the 15 largest files `root.tar.zst` carries (with their package) and the tar's size by directory. Main's release ISO went from 1938 to 1998 MiB (root 605M to 663M, same 652 packages) at PR #129 and failed the 64 MiB margin guard; the cause is read from this output before anything is dropped.
 
 ### Changed (CI only, ADR 0037 amendment of 2026-12-05)
 - The ISO E2E install job logs the runner's CPU (`tests/ci/host-cpu.sh`) and `iso-x86_64.sh` writes it as the first row of `timings.tsv` (`cpu`, class, cores, model; also on the `e2e/iso-<run>` branch). The speed summary names the CPU class above the VM table and on the chains line, so runs are compared by CPU class: the same tree's install job took 897 s on an Intel Xeon 6975P-C and 1044 s on an AMD EPYC 7763.

@@ -71,5 +71,26 @@ run "" ""
 exits "nothing measured" 0
 has "install not measured" "| Install (the installer's own count) | not measured | $IB s | not checked |"
 has "login not measured" "| Login to the shell's layers | not measured | $LB ms | not checked |"
+# The runner's CPU (tests/ci/host-cpu.sh): its row is read, never taken
+# for a VM, and every seconds line says the CPU class.
+out=$(python3 "$ROOT/tests/ci/speed-summary.py" --jobs "$F/jobs.json" --runs "$F/runs.json" --run-id 2 \
+    --timings "$F/timings-cpu.tsv" --installed-seconds 121) || { echo "FAIL speed-summary.py with a cpu row exited $?"; exit 1; }
+has "the CPU class" "Runner CPU class: **AMD EPYC 7763** (4 cores, AMD EPYC 7763 64-Core Processor)."
+has "chains on the class" "Canary chain 265 s, kernel chain 150 s, side by side, on AMD EPYC 7763."
+has "install VM with a cpu row" "| install | 430 | ended |"
+no_cpu_vm() { ! grep -qE '^\| cpu \|' <<<"$out"; }
+ok "the cpu row is not a VM" no_cpu_vm
+out=$(python3 "$ROOT/tests/ci/speed-summary.py" --jobs "$F/jobs.json" --runs "$F/runs.json" --run-id 2 \
+    --timings "$F/timings.tsv" --installed-seconds 121) || { echo "FAIL speed-summary.py without a cpu row exited $?"; exit 1; }
+has "no cpu row" "Runner CPU class: not logged (no cpu row in timings.tsv)."
+has "chains with no class" "Canary chain 265 s, kernel chain 150 s, side by side."
+# What tests/ci/host-cpu.sh writes is what the summary reads.
+CPUROWS=$(mktemp)
+printf 'processor\t: 0\nmodel name\t: Intel(R) Xeon(R) 6975P-C\nprocessor\t: 1\nmodel name\t: Intel(R) Xeon(R) 6975P-C\n' >"$CPUROWS.info"
+{ CPUINFO=$CPUROWS.info bash "$ROOT/tests/ci/host-cpu.sh"; printf 'install\t400\tended\n'; } >"$CPUROWS"
+out=$(python3 "$ROOT/tests/ci/speed-summary.py" --jobs "$F/jobs.json" --runs "$F/runs.json" --timings "$CPUROWS")
+rm -f -- "$CPUROWS" "$CPUROWS.info"
+has "host-cpu.sh's row read" "Runner CPU class: **Intel Xeon 6975P-C** (2 cores, Intel(R) Xeon(R) 6975P-C)."
+has "the VM after it" "| install | 400 | ended |"
 echo "speed-summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

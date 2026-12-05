@@ -131,12 +131,17 @@ cat >"$W/bin/systemctl" <<'EOF2'
 n=$(cat "$FAKE/quit-reads" 2>/dev/null || echo 0)
 echo $((n + 1)) >"$FAKE/quit-reads"
 # "activating N": activating for the first N reads, then the case's values.
+# "pending N": not started yet (inactive, no times) for the first N reads.
 read -r st a b c d <"$FAKE/quit"
 if [[ $st == activating ]] && ((n < a)); then
     printf 'ActiveState=activating\nResult=success\nInactiveExitTimestampMonotonic=7157139\nActiveEnterTimestampMonotonic=0\n'
     exit 0
 fi
-[[ $st == activating ]] && read -r st a b c d < <(sed -n 2p "$FAKE/quit")
+if [[ $st == pending ]] && ((n < a)); then
+    printf 'ActiveState=inactive\nResult=success\nInactiveExitTimestampMonotonic=0\nActiveEnterTimestampMonotonic=0\n'
+    exit 0
+fi
+[[ $st == activating || $st == pending ]] && read -r st a b c d < <(sed -n 2p "$FAKE/quit")
 printf 'ActiveState=%s\nResult=%s\nInactiveExitTimestampMonotonic=%s\nActiveEnterTimestampMonotonic=%s\n' "$st" "$a" "$b" "$c"
 EOF2
 chmod +x "$W/bin/systemctl"
@@ -152,7 +157,9 @@ quit_case "run 47446034111's boot 12 (123 ms) passes" 0 'succeeded in 123 ms, 71
 quit_case "still running at first, then done, passes" 0 'succeeded in 123 ms' 'activating 3' 'active success 7157139 7280450'
 quit_case "slower than the limit fails" 1 'took 6000 ms (limit 5000 ms' 'active success 1000000 7000000'
 quit_case "Plymouth's 20 s time limit hit fails" 1 'did not succeed: ActiveState=failed Result=timeout' 'failed timeout 7157139 0'
-quit_case "never started fails" 1 'did not succeed' 'inactive success 0 0'
+quit_case "not started yet when the test starts, then done, passes" 0 'succeeded in 123 ms' 'pending 3' 'active success 7157139 7280450'
+quit_case "never started fails" 1 'never started in 1 s' 'inactive success 0 0'
+quit_case "stopped again after it ran is read as it is" 1 'did not succeed' 'inactive success 7157139 7280450'
 quit_case "still running after the wait fails" 1 'still running after 1 s' 'activating 999' 'active success 1 2'
 quit_case "an end before the start fails" 1 'did not succeed' 'active success 7280450 7157139'
 

@@ -109,17 +109,25 @@ e2e_journal_export() { # e2e_journal_export OUT ROOT JDIR: every boot in the per
 # kernel chain stage 12: started 7.157 s, finished 7.280 s).
 e2e_boot_screen_quit() { # e2e_boot_screen_quit LIMIT_MS [WAIT_S]: prints the verdict; 0 when it let go in time
     local limit=$1 wait=${2:-30} i out state result start end
+    # This test's unit is not ordered after plymouth-quit.service, and can
+    # start before it (run 47446034111, canary stage 3: the test at 6.839 s,
+    # the quit at 6.916 s): a unit not started yet (inactive, no start time)
+    # is waited for like one still running, never read as a failure.
     for ((i = 0; i <= wait * 10; i++)); do
         out=$(systemctl show -p ActiveState,Result,InactiveExitTimestampMonotonic,ActiveEnterTimestampMonotonic plymouth-quit.service 2>&1)
         state=$(sed -n 's/^ActiveState=//p' <<<"$out")
-        [[ $state == activating ]] || break
+        start=$(sed -n 's/^InactiveExitTimestampMonotonic=//p' <<<"$out")
+        [[ $state == activating || ($state == inactive && ! $start =~ ^[1-9][0-9]*$) ]] || break
         sleep 0.1
     done
     result=$(sed -n 's/^Result=//p' <<<"$out")
-    start=$(sed -n 's/^InactiveExitTimestampMonotonic=//p' <<<"$out")
     end=$(sed -n 's/^ActiveEnterTimestampMonotonic=//p' <<<"$out")
     if [[ $state == activating ]]; then
         echo "plymouth-quit.service still running after ${wait} s"
+        return 1
+    fi
+    if [[ $state == inactive && ! $start =~ ^[1-9][0-9]*$ ]]; then
+        echo "plymouth-quit.service never started in ${wait} s"
         return 1
     fi
     if [[ $state != active || $result != success || ! $start =~ ^[1-9][0-9]*$ || ! $end =~ ^[1-9][0-9]*$ ]] || ((end < start)); then

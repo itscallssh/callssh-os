@@ -1493,7 +1493,7 @@ stage=$(cat "$STATE/stage" 2>/dev/null || echo 1)
 JOURNAL_NAME=$chain-stage$stage
 # Every boot: the boot screen let go at once (greetd waits for it; a hung
 # quit would hold the login screen back up to Plymouth's 20 s). Measured
-# 80 to 170 ms on all 13 boots of run 47446034111, console=ttyS0 or not.
+# 76 to 168 ms on all 13 boots of run 47446034111, console=ttyS0 or not.
 if v=$(e2e_boot_screen_quit 5000); then pass "the boot screen let go: $v"; else fail "boot screen quit" "$v"; fi
 if [[ $chain == kernel ]]; then
     case $stage in

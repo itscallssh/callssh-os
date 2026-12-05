@@ -153,6 +153,7 @@ check "the watch waits without holding up the boot (Type=exec)" key "$WATCH" 'Ty
 check "the watch runs login-fallback watch" key "$WATCH" 'ExecStart=/usr/share/simurvan/bin/login-fallback watch'
 check "the watch comes after greetd" key "$WATCH" 'After=greetd.service'
 check "greetd's failure starts the text login" key "$DROPIN" 'OnFailure=simurvan-text-login.service'
+check "greetd's own restarts don't fire OnFailure= (only giving up does)" key "$DROPIN" 'RestartMode=direct'
 check "greetd brings the watch" key "$DROPIN" 'Wants=simurvan-login-watch.service'
 check "greetd makes the record's directory, the greeter's" key "$DROPIN" 'ExecStartPre=-/usr/bin/install -d -o greeter -g greeter -m 0755 /run/simurvan/login'
 check "the watch's deadline is the 90 s its unit and ADR 0050 say" bash -c 'grep -qF "DEADLINE=\${SIMURVAN_LOGIN_DEADLINE:-90}" "$1" && grep -q "within 90 s" "$2"' _ "$LF" "$WATCH"

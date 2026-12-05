@@ -93,6 +93,14 @@ else
     say "FAIL the install medium check: $medium"
     journalctl -b -u simurvan-medium-check.service --no-pager -o short-monotonic 2>&1 | tail -n 20
 fi
+# The medium's driver cache (ADR 0045, release step R1), read as the
+# install reads it and held to the table: not empty, nothing left out in
+# it; the line says how many of the table's packages it carries.
+if dc=$(/usr/local/bin/simurvan-installer --driver-cache 2>&1); then
+    say "PASS the medium's driver cache: $dc"
+else
+    say "FAIL the medium's driver cache: $dc"
+fi
 B=http://10.0.2.2:8000
 { e2e_fetch "$B/answers" /root/answers && e2e_fetch "$B/guest.tar" /root/guest.tar; } ||
     { say "FAIL fetch test files"; e2e_finish; }

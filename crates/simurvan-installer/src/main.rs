@@ -9,6 +9,7 @@
 //! simurvan-installer --medium-manifest DIR         print the manifest of DIR (iso/build.sh)
 //! simurvan-installer --table-packages ARCH         the hardware table's packages (iso/driver-cache.sh)
 //! simurvan-installer --medium-verify DIR KEYRING   check DIR as a medium (iso/build.sh)
+//! simurvan-installer --driver-cache                this medium's driver cache, checked (ISO E2E)
 //! ```
 
 mod tui;
@@ -63,6 +64,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         }
+        // The ISO E2E (iso-live.sh, release step R1): the medium's driver
+        // cache, read as the install reads it (the manifest's signature,
+        // the index as built) and held to the table (ADR 0045).
+        ["--driver-cache"] => driver_cache(),
         ["--medium-manifest", dir] => medium::write_manifest(Path::new(dir)).map(|t| print!("{t}")),
         ["--medium-verify", dir, keyring] => medium_verify(dir, keyring),
         ["-h" | "--help"] => {
@@ -83,6 +88,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `--driver-cache`: the cache on the medium the live system booted from,
+/// opened as the install opens it, then held to the embedded table.
+fn driver_cache() -> Result<(), String> {
+    use simurvan_install_core::driver_cache;
+    let m = Machine::system();
+    let cache = driver_cache::open_at(&m, &m.path(medium::BOOTMNT))?
+        .ok_or_else(|| format!("this medium has no {}", driver_cache::DIR))?;
+    let table = simurvan_install_core::hardware_plan::Table::embedded()
+        .map_err(|e| e.to_string())?
+        .arch_packages(std::env::consts::ARCH);
+    println!("{}", cache.index.audit(&table, &driver_cache::leave_out())?);
+    Ok(())
 }
 
 #[allow(

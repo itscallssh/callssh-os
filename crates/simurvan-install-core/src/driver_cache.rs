@@ -203,6 +203,57 @@ impl Index {
     }
 }
 
+impl Index {
+    /// What a medium's cache holds, held to the table it was built from
+    /// (release step R1: the ISO E2E says it, `simurvan-installer
+    /// --driver-cache`): `table` is the table's packages for the machine's
+    /// architecture, `leave_out` [`leave_out`]. One line on success.
+    ///
+    /// # Errors
+    ///
+    /// A cache with nothing in it; one that carries a package the table
+    /// does not give, or one [`leave_out`] leaves out; one that names a
+    /// file twice for two packages.
+    pub fn audit(&self, table: &[String], leave_out: &[String]) -> Result<String, String> {
+        if self.needs.is_empty() || self.files.is_empty() {
+            return Err(format!(
+                "{DIR} is empty: an offline install would get no driver"
+            ));
+        }
+        if let Some(p) = self.needs.keys().find(|p| !table.contains(p)) {
+            return Err(format!(
+                "{DIR} carries {p}, which no row of the table gives"
+            ));
+        }
+        if let Some(p) = self
+            .files
+            .keys()
+            .chain(self.needs.keys())
+            .find(|p| leave_out.contains(p))
+        {
+            return Err(format!(
+                "{DIR} carries {p}, which iso/driver-cache.conf leaves out"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        if let Some(f) = self.files.values().find(|f| !seen.insert(*f)) {
+            return Err(format!("{DIR} names {f} for two packages"));
+        }
+        let waiting: Vec<&String> = table.iter().filter(|p| leave_out.contains(p)).collect();
+        Ok(format!(
+            "{} of the table's packages in {} files, snapshot {}; for the first boot with a network: {}",
+            self.needs.len(),
+            self.files.len(),
+            self.snapshot,
+            waiting
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ))
+    }
+}
+
 /// The cache on a medium, its index checked against the signed manifest.
 #[derive(Debug, Clone)]
 pub struct Cache {
@@ -333,6 +384,83 @@ mod tests {
 
     fn ix() -> Index {
         Index::parse(INDEX_TEXT).unwrap_or_default()
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_built_cache_passes_its_audit_and_says_what_waits() {
+        let table = names(&["intel-media-driver", "nvidia-open", "thermald"]);
+        let out = ix().audit(&table, &names(&["nvidia-open"]));
+        assert_eq!(
+            out,
+            Ok(
+                "2 of the table's packages in 3 files, snapshot 2026/11/29; \
+                for the first boot with a network: nvidia-open"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn an_empty_cache_fails_its_audit() {
+        let empty = Index::parse("format 1\nsnapshot 2026/11/29\n").unwrap_or_default();
+        assert_eq!(empty.snapshot, "2026/11/29");
+        let e = empty
+            .audit(&names(&["thermald"]), &[])
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("is empty"), "{e}");
+    }
+
+    #[test]
+    fn a_cache_with_what_the_table_does_not_give_or_leaves_out_fails() {
+        let e = ix()
+            .audit(&names(&["intel-media-driver"]), &[])
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("carries thermald, which no row"), "{e}");
+        let table = names(&["intel-media-driver", "thermald"]);
+        let e = ix()
+            .audit(&table, &names(&["intel-gmmlib"]))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            e.contains("carries intel-gmmlib, which iso/driver-cache.conf leaves out"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_real_leave_out_is_audited_against_the_real_table() {
+        // What the ISO E2E runs, short of a medium: the embedded table and
+        // iso/driver-cache.conf, with an index naming one package of each.
+        let table = crate::hardware_plan::Table::embedded()
+            .map(|t| t.arch_packages("x86_64"))
+            .unwrap_or_default();
+        let lo = leave_out();
+        assert!(lo.iter().all(|p| table.contains(p)), "{lo:?}");
+        let mut good = Index {
+            snapshot: "2026/11/29".to_owned(),
+            ..Index::default()
+        };
+        good.files.insert(
+            "thermald".to_owned(),
+            "thermald-1-1-x86_64.pkg.tar.zst".to_owned(),
+        );
+        good.needs
+            .insert("thermald".to_owned(), names(&["thermald"]));
+        assert!(good.audit(&table, &lo).is_ok());
+        let mut bad = good.clone();
+        bad.files.insert(
+            "nvidia-utils".to_owned(),
+            "nvidia-utils-1-1-x86_64.pkg.tar.zst".to_owned(),
+        );
+        bad.needs
+            .insert("nvidia-utils".to_owned(), names(&["nvidia-utils"]));
+        assert!(bad.audit(&table, &lo).is_err());
     }
 
     #[test]

@@ -52,7 +52,7 @@ nonfree_paths() {
         printf '\n'
         bash "$pacman_repo" --print-nonfree
     } >"$w/pacman.conf" 2>"$w/err" || { fail "nvidia paths" "pacman-repo.sh --print-nonfree: $(cat "$w/err")"; rm -rf -- "$w"; return; }
-    nf() { pacman --config "$w/pacman.conf" --dbpath "$w/db" "$@" </dev/null; }
+    nf() { pacman --config "$w/pacman.conf" --dbpath "$w/db" --disable-sandbox "$@" </dev/null; }
     if nf -Sy >"$w/sy" 2>&1; then
         pass "[$NONFREE_NAME] synced on the installed system with its own section (signatures required, the system's keyring)"
     else
